@@ -162,7 +162,6 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
-import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import org.aquamarine5.brainspark.chaoxingsignfaker.R
 import org.aquamarine5.brainspark.chaoxingsignfaker.api.ChaoxingFaceHelper
 import org.aquamarine5.brainspark.chaoxingsignfaker.api.ChaoxingHttpClient
@@ -291,8 +290,8 @@ private fun ConsistentDeviceCodeHelpDialog(
             ) {
                 Text(
                     buildAnnotatedString {
-                        append("▪ 为了给代签用户绑定统一的设备码，请让代签用户更新到随地大小签最新版本，然后此机去重新扫描随地大小签的用户页二维码或重新根据链接导入以绑定设备码。绑定设备码后，无论是在机主的学习通应用上、机主的随地大小签上和已经绑定过设备码的随地大小签进行代签上都会被学习通认为是同一台设备，不会在教师端检测出\"更换了签到设备\"。\n")
-                        append("▪ 没有绑定设备码的用户在使用随地大小签代签时，会在之后的所有签到上固定每个用户不同的随机设备码。随机设备码只能保证每次都使用随地大小签时不出现\"更换了签到设备\"，但如果代签用户在自己的学习通应用上、或其他随地大小签用户为此用户签到过一次，则还是会出现\"更换了签到设备\"的异常。\n")
+                        append("▪ 为了给代签用户绑定统一的设备码，请让代签用户更新到 StarSign 最新版本，然后此机去重新扫描 StarSign 的用户页二维码或重新根据链接导入以绑定设备码。绑定设备码后，无论是在机主的学习通应用上、机主的 StarSign 上和已经绑定过设备码的 StarSign 进行代签上都会被学习通认为是同一台设备，不会在教师端检测出\"更换了签到设备\"。\n")
+                        append("▪ 没有绑定设备码的用户在使用 StarSign 代签时，会在之后的所有签到上固定每个用户不同的随机设备码。随机设备码只能保证每次都使用 StarSign 时不出现\"更换了签到设备\"，但如果代签用户在自己的学习通应用上、或其他 StarSign 用户为此用户签到过一次，则还是会出现\"更换了签到设备\"的异常。\n")
                         append("▪ 已绑定设备码的代签用户会有")
                         appendInlineContent(checkIconId, "[已绑定统一设备码标识]")
                         append("的标识，没有绑定统一设备码而是使用固定的随机设备码的用户会用")
@@ -1770,7 +1769,7 @@ fun OtherUserScreen(
                                 Text(
                                     when {
                                         isDeviceCodeDuplicated -> "此用户之前设置了设备码，但签到时仍然出现了同一个设备码重复签到的情况，为避免后续签到失败，已回退此用户的设备码为随机设备码。"
-                                        isDeviceInformationOutdated -> "在随地大小签版本更新后，支持同步了更多的设备信息，需要重新导入此用户以更新。"
+                                        isDeviceInformationOutdated -> "在 StarSign 版本更新后，支持同步了更多的设备信息，需要重新导入此用户以更新。"
                                         isDeviceCodeConsistent -> "此用户已设置统一的设备码。"
                                         else -> "此用户还没有设置统一的设备码，可能签到时在老师端会显示\"更改了签到设备\"。"
                                     },
@@ -2008,7 +2007,7 @@ fun OtherUserScreen(
                                     }
                                     Spacer(modifier = Modifier.height(4.dp))
                                     Text(
-                                        "使用其他设备打开随地大小签扫描二维码以添加该代签用户",
+                                        "使用其他设备打开 StarSign 扫描二维码以添加该代签用户",
                                         fontSize = 12.sp,
                                         lineHeight = 14.sp,
                                         textAlign = TextAlign.Center,
@@ -2089,28 +2088,10 @@ fun OtherUserScreen(
                     }
                     FilledTonalButton(onClick = {
                         if (inputUrl.isNotBlank()) {
-                            val url =
-                                Regex("""https?://[^\s，。、]+""").find(inputUrl)?.value?.toHttpUrlOrNull()
-                            if (url == null) {
-                                hapticFeedback.performHapticFeedback(HapticFeedbackType.Reject)
-                                Toast.makeText(context, "链接格式错误", Toast.LENGTH_SHORT).show()
-                                return@FilledTonalButton
-                            }
-                            val phone = url.queryParameter("phone")
-                            val pwd = url.queryParameter("pwd")
-                            val name = url.queryParameter("name")
-                            val faceObjectIds = url.queryParameter("face")
-                                ?.split(',')
-                                ?.filter { it.isNotBlank() }
-                                ?.distinct()
-                                .orEmpty()
-                            val deviceCode =
-                                url.queryParameter("dc")?.takeIf { it.isNotEmpty() }
-                            val uniqueId =
-                                url.queryParameter("uid")?.takeIf { it.isNotEmpty() }
-                            val deviceModel =
-                                url.queryParameter("dm")?.takeIf { it.isNotEmpty() }
-                            if (phone == null || pwd == null || name == null) {
+                            val sharedEntity = runCatching {
+                                ChaoxingOtherUserSharedEntity.parseFromShareText(inputUrl)
+                            }.getOrNull()
+                            if (sharedEntity == null) {
                                 hapticFeedback.performHapticFeedback(HapticFeedbackType.Reject)
                                 Toast.makeText(context, "链接格式错误", Toast.LENGTH_SHORT).show()
                                 return@FilledTonalButton
@@ -2119,15 +2100,7 @@ fun OtherUserScreen(
                                 runCatching {
                                     ChaoxingOtherUserHelper.saveOtherUser(
                                         context,
-                                        ChaoxingOtherUserSharedEntity(
-                                            phone,
-                                            pwd,
-                                            name,
-                                            faceObjectIds,
-                                            deviceCode,
-                                            uniqueId,
-                                            deviceModel,
-                                        )
+                                        sharedEntity
                                     )
                                 }.onSuccess { result ->
                                     hapticFeedback.performHapticFeedback(HapticFeedbackType.Confirm)
@@ -2204,7 +2177,7 @@ fun OtherUserScreen(
                                         importSharedEntity,
                                         if (attachFacePhotos) selectedSharedFaceObjectIds else emptyList(),
                                     )
-                                }，点击链接下载随地大小签或复制文本打开软件即可将此账号添加并为他代签。"
+                                }，复制文本后打开 StarSign 导入即可将此账号添加并为他代签。"
                             )
                             putExtra(
                                 Intent.EXTRA_TITLE,
@@ -2269,7 +2242,7 @@ fun OtherUserScreen(
                             textDecoration = TextDecoration.Underline
                         )
                     ) {
-                        append("随地大小签")
+                        append("StarSign")
                     }
                     append(" 扫描二维码\n以将你的账号添加到其他设备中")
                 },
@@ -2294,13 +2267,13 @@ fun OtherUserScreen(
                     text = {
                         Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
                             Text(buildAnnotatedString {
-                                append("▪ 在1.17.0的新版本里，你可以拍摄或上传自己的人脸识别照片，并通过支持的方式（二维码或链接形式均支持，账密方式暂不支持自动添加）把你的账户信息附带着你的人脸识别照片分享给其他使用随地大小签的用户，这样对方就可以在他的设备为你代签有人脸认证的签到了！\n")
+                                append("▪ 在1.17.0的新版本里，你可以拍摄或上传自己的人脸识别照片，并通过支持的方式（二维码或链接形式均支持，账密方式暂不支持自动添加）把你的账户信息附带着你的人脸识别照片分享给其他使用 StarSign 的用户，这样对方就可以在他的设备为你代签有人脸认证的签到了！\n")
                                 withStyle(SpanStyle(fontWeight = FontWeight.Bold)) {
                                     append("▪ 注意：如果勾选此选项，则代表你的人脸识别照片会被分享给对方，对方可以看见你分享的所有人脸识别照片，并且无法远程删除。")
                                 }
-                                append("\n▪ 若你不想分享某张人脸识别照片，点击【展开人脸识别照片】后选择不想分享的照片，在对话框点击【取消附带此张照片】即可。随地大小签推荐用户分享尽可能多的照片以避免被服务器判断为异常请求。")
-                                append("\n▪ 如果你没有分享你的人脸识别照片给对方，随地大小签可以选择调取你在学习通服务器设置的第一张人脸识别照片信息作为模板，进行风格化处理后作为你的签到人脸识别照片。对方不会看见你的这张照片。")
-                                append("\n▪ 所有的人脸识别照片都会存储到本地，并上传到学习通服务器上以进行签到操作，但随地大小签并不会收集你的照片信息。")
+                                append("\n▪ 若你不想分享某张人脸识别照片，点击【展开人脸识别照片】后选择不想分享的照片，在对话框点击【取消附带此张照片】即可。StarSign 推荐用户分享尽可能多的照片以避免被服务器判断为异常请求。")
+                                append("\n▪ 如果你没有分享你的人脸识别照片给对方，StarSign 可以选择调取你在学习通服务器设置的第一张人脸识别照片信息作为模板，进行风格化处理后作为你的签到人脸识别照片。对方不会看见你的这张照片。")
+                                append("\n▪ 所有的人脸识别照片都会存储到本地，并上传到学习通服务器上以进行签到操作，但 StarSign 并不会收集你的照片信息。")
                             })
                         }
                     },
@@ -2625,10 +2598,10 @@ fun OtherUserScreen(
                     }, text = {
                         Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
                             Text(buildString {
-                                append("▪ 在这里你可以管理自己和任何代签用户的人脸识别照片，每次签到时会随机选择一张存储的人脸识别照片进行签到。每个人最多可以上传${ChaoxingFaceHelper.MAX_FACE_IMAGES}张照片，仅支持竖屏照片。随地大小签推荐每个用户上传尽可能多的人脸识别照片，以避免同一张照片多次复用被服务器判断为异常签到。")
-                                append("\n▪ 你可以使用二维码或链接方式把你的人脸识别照片分享给其他使用随地大小签的用户，这样对方就可以在他的设备为你代签有人脸认证的签到。但目前不支持将代签用户的人脸识别照片分享给其他人。")
-                                append("\n▪ 如果你没有分享你的人脸识别照片给对方，随地大小签可以选择调取你在学习通服务器设置的第一张人脸识别照片信息作为模板，进行风格化处理后作为你的签到人脸识别照片。对方不会看见你的这张照片。")
-                                append("\n▪ 所有的人脸识别照片都会存储到本地，并上传到学习通服务器上以进行签到操作，但随地大小签并不会收集你的照片信息。")
+                                append("▪ 在这里你可以管理自己和任何代签用户的人脸识别照片，每次签到时会随机选择一张存储的人脸识别照片进行签到。每个人最多可以上传${ChaoxingFaceHelper.MAX_FACE_IMAGES}张照片，仅支持竖屏照片。StarSign 推荐每个用户上传尽可能多的人脸识别照片，以避免同一张照片多次复用被服务器判断为异常签到。")
+                                append("\n▪ 你可以使用二维码或链接方式把你的人脸识别照片分享给其他使用 StarSign 的用户，这样对方就可以在他的设备为你代签有人脸认证的签到。但目前不支持将代签用户的人脸识别照片分享给其他人。")
+                                append("\n▪ 如果你没有分享你的人脸识别照片给对方，StarSign 可以选择调取你在学习通服务器设置的第一张人脸识别照片信息作为模板，进行风格化处理后作为你的签到人脸识别照片。对方不会看见你的这张照片。")
+                                append("\n▪ 所有的人脸识别照片都会存储到本地，并上传到学习通服务器上以进行签到操作，但 StarSign 并不会收集你的照片信息。")
                             })
                         }
                     },

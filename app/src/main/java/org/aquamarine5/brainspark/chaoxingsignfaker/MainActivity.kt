@@ -767,7 +767,7 @@ class MainActivity : ComponentActivity() {
                                             if (destination is LoginDestination || destination is WelcomeDestination) {
                                                 Toast.makeText(
                                                     applicationContext,
-                                                    "请先登录 ChaoxingSignFaker",
+                                                    "请先登录 StarSign",
                                                     Toast.LENGTH_SHORT
                                                 ).show()
                                                 return@LaunchedEffect
@@ -790,7 +790,7 @@ class MainActivity : ComponentActivity() {
                                             if (destination is LoginDestination || destination is WelcomeDestination) {
                                                 Toast.makeText(
                                                     applicationContext,
-                                                    "请先登录 ChaoxingSignFaker",
+                                                    "请先登录 StarSign",
                                                     Toast.LENGTH_SHORT
                                                 ).show()
                                                 return@LaunchedEffect
@@ -798,7 +798,7 @@ class MainActivity : ComponentActivity() {
                                             runCatching {
                                                 val client = ChaoxingHttpClient.instance
                                                 requirePredictable(client != null) {
-                                                    "请先登录 ChaoxingSignFaker"
+                                                    "请先登录 StarSign"
                                                 }
                                                 val classId = request.classId
                                                 requirePredictable(classId != null && classId > 0) {

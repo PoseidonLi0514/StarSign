@@ -81,7 +81,7 @@
 
                 <data
                     android:host="import"
-                    android:scheme="cxsignfaker" />
+                    android:scheme="starsign" />
             </intent-filter>
         </activity>
 

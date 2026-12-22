@@ -69,33 +69,33 @@
 
 ## 3. [P2] App 内可见品牌文案、链接与文件导出目录
 
-- **现状**：之前仅修改了桌面显示名（`💰ZXD`）与工程名（`StarSign`），App 内部界面、协议声明、外部跳转与导出路径仍保留大量原项目名称与作者联系方式。
+- **现状**：已完成 P2 全部项：App 内可见品牌文案替换为 `StarSign`、移除原联系/反馈邮箱入口、设置页 GitHub 链接与底部版本栏更新为 StarSign / `developed by Marvin Lee.`、代签分享链接切换为零部署自定义 Scheme `starsign://import`（应用内扫码与粘贴仍兼容旧链接），以及调试日志导出目录改为 `Download/StarSign/`。
 
 ### 3.1 关键入口页与关于/设置页品牌替换
-- [ ] **首次启动欢迎/免责页**（`app/src/main/java/.../screen/WelcomeScreen.kt:59-113`）：
-  - 替换标题「欢迎使用随地大小签APP」及正文「随地大小签（ChaoxingSignFaker）」；
-  - 将开源协议说明从 `GPL-3.0` 与实际仓库的 `AGPL-3.0`（`LICENSE` / `README.md`）对齐，按 AGPL-3.0 保留原上游归属声明；
-  - 第三方信息共享清单中已随 P0 移除友盟/Sentry 说明，P2 时随欢迎页整体文案统一复核。
-- [ ] **登录页**（`app/src/main/java/.../screen/LoginScreen.kt:104-113,255-311`）：
-  - 替换顶部标题「随地大小签（ChaoxingSignFaker）」、反馈邮箱 `aquamarine5forever@gmail.com` 与底部版本信息文案。
-- [ ] **设置页**（`app/src/main/java/.../screen/SettingScreen.kt:389-506`）：
-  - GitHub 按钮链接改为 `https://github.com/PoseidonLi0514/StarSign`（文案同步更新，可附一行致谢原上游项目）；
-  - 联系作者邮件按钮改为自有联系方式或改为跳 GitHub Issues；
-  - 底部版权/版本栏 `ChaoxingSignFaker ... developed by @aquamarine5` 改为 StarSign 信息（注明基于 ChaoxingSignFaker 重构）。
+- [x] **首次启动欢迎/免责页**（`app/src/main/java/.../screen/WelcomeScreen.kt`）：
+  - 已将标题与正文中的「随地大小签（ChaoxingSignFaker）」替换为 `StarSign`；
+  - 已将开源协议说明与实际仓库的 `AGPL-3.0` 对齐，保留原上游 `ChaoxingSignFaker（@aquamarine5）` 归属声明，并同步更正为不主动收集或上报统计与遥测信息；
+  - 第三方信息共享清单仅保留百度地图 SDK。
+- [x] **登录页**（`app/src/main/java/.../screen/LoginScreen.kt`）：
+  - 已替换顶部标题为 `StarSign`、移除反馈邮箱按钮及旧邮箱引用，并更新底部版本信息文案为 `StarSign`。
+- [x] **设置页**（`app/src/main/java/.../screen/SettingScreen.kt`）：
+  - GitHub 按钮链接已改为 `https://github.com/PoseidonLi0514/StarSign`（文案同步更新）；
+  - 已移除联系作者邮件按钮（连同登录页移除后一并清理未引用的 `res/drawable/ic_mail.xml`）；
+  - 底部版权/版本栏已改为 `StarSign <versionName> (<versionCode>), buildDate: <date>, developed by Marvin Lee.`。
 
 ### 3.2 提示文案、分享链接与导出目录统一
-- [ ] 替换其余界面中的「随地大小签 / ChaoxingSignFaker」提示文案：
-  - `MainActivity.kt:915,938,946`（`请先登录 ChaoxingSignFaker`）
-  - `ChaoxingExternalCourseProvider.kt:54`（`请先打开 ChaoxingSignFaker 登录学习通`）
-  - `screen/OtherUserScreen.kt`（第 295-296、1777、2015、2214、2279、2304-2310、2635-2638 行）
-  - `screen/PasswordSignScreen.kt:559`、`screen/QRCodeSignScreen.kt:759`
-  - `components/CommonCardTip.kt:97`（含旧邮箱）、`components/FaceRecognitionNewFeatureTips.kt:48`、`components/OtherUserSelectorComponent.kt:361,365`
-- [ ] 评估代签分享链接与 Deep Link Scheme：
-  - `app/src/main/AndroidManifest.xml:90-91` 当前为 `cxsignfaker://import`；
-  - `api/ChaoxingOtherUserHelper.kt:149` 当前生成 `http://cdn.aquamarine5.fun/?phone=...`；
-  - 决定是否保留对 `cxsignfaker://` 的兼容导入，同时新增/切换为自有 scheme（如 `starsign://import`）并去掉分享文本里的上游下载页域名。
-- [ ] 日志导出目录改名：
-  - `utilities/SignRouteDebugLogger.kt:37` 与 `utilities/UaHeaderDebugLogger.kt:30` 的 `EXPORT_SUB_DIR` 从 `"ChaoxingSignFaker"` 改为 `"StarSign"`（导出至 `Download/StarSign/`），同步更新日志头部标题。
+- [x] 替换其余界面中的「随地大小签 / ChaoxingSignFaker」提示文案：
+  - `MainActivity.kt`（`请先登录 StarSign`）
+  - `ChaoxingExternalCourseProvider.kt`（`请先打开 StarSign 登录学习通`）
+  - `screen/OtherUserScreen.kt`（设备码说明、更新提示、二维码提示、分享文本中的品牌名及人脸照片说明弹窗）
+  - `screen/PasswordSignScreen.kt`、`screen/QRCodeSignScreen.kt`
+  - `components/CommonCardTip.kt`（已移除旧邮箱与反馈引导）、`components/FaceRecognitionNewFeatureTips.kt`、`components/OtherUserSelectorComponent.kt`
+- [x] 切换代签分享链接与 Deep Link Scheme（零部署方案）：
+  - `app/src/main/AndroidManifest.xml` 已将 `ImportOtherUserActivity` 的 scheme 改为 `starsign://import`（避免与原版共存时抢占 `cxsignfaker://import`）；
+  - `api/ChaoxingOtherUserHelper.kt` 已改为生成 `starsign://import?phone=...`，去掉上游域名 `http://cdn.aquamarine5.fun/`；
+  - `entity/ChaoxingOtherUserSharedEntity.kt` 抽出统一 `parseFromShareText` / `parseFromShareUrl` 解析器（回退读取二维码 `rawValue` 并改用 `Uri.parse`），`screen/OtherUserScreen.kt` 粘贴导入复用该解析器并同步更新分享文本（应用内扫码与粘贴仍兼容 `starsign://`、`cxsignfaker://` 与 `http(s)://` 旧链接）。
+- [x] 日志导出目录改名：
+  - `utilities/SignRouteDebugLogger.kt` 与 `utilities/UaHeaderDebugLogger.kt` 的 `EXPORT_SUB_DIR` 已从 `"ChaoxingSignFaker"` 改为 `"StarSign"`（导出至 `Download/StarSign/`），并同步更新日志头部标题。
 
 ---
 

@@ -146,7 +146,7 @@ object ChaoxingOtherUserHelper {
             val deviceModel = sharedEntity.deviceModel?.trim()
                 ?.takeIf { ChaoxingDeviceInfoHelper.isValidDeviceModel(it) }
                 ?: ChaoxingDeviceInfoHelper.getOrRandomDeviceModel(context, sharedEntity.phoneNumber)
-            "http://cdn.aquamarine5.fun/?phone=${sharedEntity.phoneNumber}&pwd=${
+            "starsign://import?phone=${sharedEntity.phoneNumber}&pwd=${
                 Uri.encode(sharedEntity.encryptedPassword)
             }&name=${
                 Uri.encode(sharedEntity.userName)

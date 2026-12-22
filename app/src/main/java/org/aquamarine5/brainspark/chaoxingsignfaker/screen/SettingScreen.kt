@@ -414,7 +414,7 @@ fun SettingScreen(
                     context.startActivity(
                         Intent(
                             Intent.ACTION_VIEW,
-                            "https://github.com/aquamarine5/ChaoxingSignFaker".toUri()
+                            "https://github.com/PoseidonLi0514/StarSign".toUri()
                         )
                     )
                 }.onFailure {
@@ -435,14 +435,14 @@ fun SettingScreen(
                 Icon(painterResource(R.drawable.ic_github), contentDescription = "github")
                 Spacer(modifier = Modifier.width(8.dp))
                 Text(buildAnnotatedString {
-                    append("前往Github给作者点一个Star吧\n前往：")
+                    append("前往 GitHub 给项目点一个 Star 吧\n前往：")
                     withStyle(
                         SpanStyle(
                             fontFamily = FontGilroy,
                             fontSize = 14.sp
                         )
                     ) {
-                        append("aquamarine5")
+                        append("PoseidonLi0514")
                     }
                     withStyle(SpanStyle(fontWeight = FontWeight.Bold)) {
                         append("/")
@@ -453,63 +453,7 @@ fun SettingScreen(
                             fontSize = 14.sp
                         )
                     ) {
-                        append("ChaoxingSignFaker")
-                    }
-                })
-            }
-        }
-
-        Spacer(modifier = Modifier.height(8.dp))
-
-        Button(
-            onClick = {
-                runCatching {
-                    hapticFeedback.performHapticFeedback(HapticFeedbackType.ContextClick)
-                    context.startActivity(Intent(Intent.ACTION_SEND).apply {
-                        setData("mailto:aquamarine5forever@gmail.com".toUri())
-                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                        putExtra(Intent.EXTRA_EMAIL, "aquamarine5forever@gmail.com")
-                        putExtra(Intent.EXTRA_CC, "aquamarine5forever@gmail.com")
-                        putExtra(Intent.EXTRA_SUBJECT, "Send to ChaoxingSignFaker:\n")
-                        putExtra(Intent.EXTRA_TEXT, "Your content:")
-                    })
-                }.onFailure {
-                    snackbarHostState.displaySnackbar("无法打开邮件应用", coroutineScope)
-                    it.logUnexpectedError()
-                }
-            },
-            shape = RoundedCornerShape(18.dp),
-            modifier = Modifier.fillMaxWidth(),
-            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFC08EAF))
-        ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(3.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Icon(painterResource(R.drawable.ic_mail), contentDescription = "mail")
-                Spacer(modifier = Modifier.width(8.dp))
-                Text(buildAnnotatedString {
-                    append("想要联系作者？\n发送邮件到：")
-                    withStyle(
-                        SpanStyle(
-                            fontFamily = FontGilroy,
-                            fontSize = 14.sp
-                        )
-                    ) {
-                        append("aquamarine5forever")
-                    }
-                    withStyle(SpanStyle(fontWeight = FontWeight.Bold)) {
-                        append("@")
-                    }
-                    withStyle(
-                        SpanStyle(
-                            fontFamily = FontGilroy,
-                            fontSize = 14.sp
-                        )
-                    ) {
-                        append("gmail.com")
+                        append("StarSign")
                     }
                 })
             }
@@ -517,9 +461,9 @@ fun SettingScreen(
 
         Spacer(modifier = Modifier.height(8.dp))
         Text(
-            "ChaoxingSignFaker ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})," +
+            "StarSign ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})," +
                     " buildDate: ${BuildConfig.releaseDate}," +
-                    " developed by @aquamarine5, All Rights Reserved.",
+                    " developed by Marvin Lee.",
             fontSize = 10.sp,
             lineHeight = 12.sp,
             color = Color.Gray,

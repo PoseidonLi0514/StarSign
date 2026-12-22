@@ -94,5 +94,5 @@ fun OldSignVersionWarningTips() = CommonCardTip(
     icon = R.drawable.ic_warning,
     containerColor = Orange,
     contentColor = Color.Black,
-    text = "目前随地大小签测试性的支持了旧版本的签到，可能存在各种问题。由于旧版本签到的测试样本不足，如果在使用期间遇到任何问题，请发送邮件给aquamarine5forever@gmail.com"
+    text = "目前 StarSign 测试性地支持了旧版本的签到，由于测试样本不足，使用期间可能存在各种问题。"
 )

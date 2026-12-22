@@ -556,7 +556,7 @@ fun PasswordSignScreen(
                                                     }
                                                 } else {
                                                     Text(
-                                                        "由于随地大小签是一个完整在本机发送网络请求的软件，无法做到暴力大量发送网络请求破解签到码，目前只有在知道签到码的情况下才可以进行签到。",
+                                                        "由于 StarSign 是一个完整在本机发送网络请求的软件，无法做到暴力大量发送网络请求破解签到码，目前只有在知道签到码的情况下才可以进行签到。",
                                                         color = Color.White,
                                                         fontSize = 13.sp,
                                                         lineHeight = 18.sp,

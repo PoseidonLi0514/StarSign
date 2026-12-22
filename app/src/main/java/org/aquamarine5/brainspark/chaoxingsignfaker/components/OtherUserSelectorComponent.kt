@@ -358,11 +358,11 @@ fun OtherUserSelectorComponent(
                 )
             }, text = {
                 Text(buildAnnotatedString {
-                    append("随地大小签在签到前的检测中判断此用户不在签到班级或已签到过，因此拒绝了此次签到操作，")
+                    append("StarSign 在签到前的检测中判断此用户不在签到班级或已签到过，因此拒绝了此次签到操作，")
                     withStyle(SpanStyle(color = Color.Red)) {
                         append("此时直接重试签到依然会被同样的检测拒绝")
                     }
-                    append("。\n如果你认为随地大小签的判断存在问题，请点击【强制重试签到】按钮，随地大小签会忽略所有应用内的判断条件，直接进行签到，")
+                    append("。\n如果你认为 StarSign 的判断存在问题，请点击【强制重试签到】按钮，StarSign 会忽略所有应用内的判断条件，直接进行签到，")
                     withStyle(SpanStyle(color = Color.Red)) {
                         append("但这会导致老师的已签名单中出现不在这个班级的学生，或产生重复的签到记录")
                     }

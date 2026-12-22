@@ -27,7 +27,7 @@ data class UaHeaderLogExportResult(
 object UaHeaderDebugLogger {
     private const val TAG = "UaHeaderDebug"
     private const val LOG_FILE_NAME = "ua_header_debug.log"
-    private const val EXPORT_SUB_DIR = "ChaoxingSignFaker"
+    private const val EXPORT_SUB_DIR = "StarSign"
     private const val MAX_MEMORY_LINES = 2000
     private const val MAX_LOG_FILE_BYTES = 2 * 1024 * 1024L
     private const val TRIM_KEEP_BYTES = 1024 * 1024
@@ -170,7 +170,7 @@ object UaHeaderDebugLogger {
                 if (content.isBlank()) 0 else content.lineSequence().count { it.isNotEmpty() }
             val clientInfo = chaoxingClientInfo
             val header = buildString {
-                appendLine("# ChaoxingSignFaker UA & WebView Header Routing Debug Log")
+                appendLine("# StarSign UA & WebView Header Routing Debug Log")
                 appendLine("# ExportedAt: ${LocalDateTime.now().format(timeFormatter)}")
                 appendLine("# HostDevice: Android ${Build.VERSION.RELEASE} (SDK ${Build.VERSION.SDK_INT}), ${Build.BRAND} ${Build.MODEL} Build/${Build.ID}")
                 appendLine("# ClientPreset: identity=${clientInfo.identity}, displayName=${clientInfo.displayName}, packageName=${clientInfo.packageName}, isCustom=${clientInfo.isCustom}, appVersion=${clientInfo.appVersionName}, versionCode=${clientInfo.clientVersionCode}")

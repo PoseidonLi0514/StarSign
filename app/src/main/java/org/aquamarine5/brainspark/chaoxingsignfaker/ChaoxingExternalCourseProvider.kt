@@ -51,7 +51,7 @@ class ChaoxingExternalCourseProvider : ContentProvider() {
         runCatching {
             val client = ChaoxingHttpClient.instance ?: runBlocking {
                 requirePredictable(datastore.agreeTerms && datastore.hasLoginSession()) {
-                    "请先打开 ChaoxingSignFaker 登录学习通"
+                    "请先打开 StarSign 登录学习通"
                 }
                 ChaoxingHttpClient.loadFromDataStore(datastore, context)
             }

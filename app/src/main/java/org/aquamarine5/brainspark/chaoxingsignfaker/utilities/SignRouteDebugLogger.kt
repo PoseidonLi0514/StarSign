@@ -34,7 +34,7 @@ data class SignRouteLogExportResult(
 object SignRouteDebugLogger {
     private const val TAG = "SignRouteDebug"
     private const val LOG_FILE_NAME = "sign_route_debug.log"
-    private const val EXPORT_SUB_DIR = "ChaoxingSignFaker"
+    private const val EXPORT_SUB_DIR = "StarSign"
     private const val MAX_MEMORY_LINES = 2000
     private const val MAX_LOG_FILE_BYTES = 2 * 1024 * 1024L
     private const val TRIM_KEEP_BYTES = 1024 * 1024
@@ -128,7 +128,7 @@ object SignRouteDebugLogger {
             val content = readAllLogText()
             val lineCount = if (content.isBlank()) 0 else content.lineSequence().count { it.isNotEmpty() }
             val header = buildString {
-                appendLine("# ChaoxingSignFaker SignRoute & ConnectionPool Debug Log")
+                appendLine("# StarSign SignRoute & ConnectionPool Debug Log")
                 appendLine("# ExportedAt: ${LocalDateTime.now().format(timeFormatter)}")
                 appendLine("# Android: ${Build.VERSION.RELEASE} (SDK ${Build.VERSION.SDK_INT}), Device: ${Build.BRAND} ${Build.MODEL}")
                 appendLine("# Lines: $lineCount")

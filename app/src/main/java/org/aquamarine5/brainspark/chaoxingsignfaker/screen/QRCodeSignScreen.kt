@@ -756,7 +756,7 @@ fun QRCodeSignScreen(
                                     CommonCardTip(
                                         R.drawable.ic_info,
                                         Color.DarkGray,
-                                        "自己不在课堂现场时，必须需要另一名在场的用户为你代签，随地大小签不支持破解二维码签到。",
+                                        "自己不在课堂现场时，必须需要另一名在场的用户为你代签，StarSign 不支持破解二维码签到。",
                                     )
                                     if (destination.startTime != null)
                                         SignPotentialWarningTips(
