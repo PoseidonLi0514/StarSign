@@ -1,0 +1,42 @@
+# 抓包日志与调试输出
+captures/
+logs/
+*.log
+*.har
+*.pcap
+*.pcapng
+*.cap
+*.chls
+*.chlsj
+*.saz
+*.mitm
+*capture*.md
+*capture*.txt
+*capture*.json
+captured_*
+
+# Android / Gradle / Kotlin
+.gradle/
+.kotlin/
+build/
+*/build/
+.cxx/
+.externalNativeBuild/
+local.properties
+*.apk
+*.aab
+*.ap_
+*.dex
+*.jks
+*.keystore
+
+# IDE / 编辑器
+*.iml
+.idea/
+.vscode/
+
+# 临时文件与本地参考目录
+.temp/
+ref/
+.DS_Store
+Thumbs.db
