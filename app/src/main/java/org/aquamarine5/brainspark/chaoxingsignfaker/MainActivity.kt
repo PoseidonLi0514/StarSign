@@ -90,6 +90,7 @@ import coil3.network.okhttp.OkHttpNetworkFetcherFactory
 import coil3.request.crossfade
 import com.baidu.location.LocationClient
 import com.baidu.mapapi.SDKInitializer
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -99,6 +100,7 @@ import org.aquamarine5.brainspark.chaoxingsignfaker.api.ChaoxingCourseHelper
 import org.aquamarine5.brainspark.chaoxingsignfaker.api.ChaoxingFaceHelper
 import org.aquamarine5.brainspark.chaoxingsignfaker.api.ChaoxingHttpClient
 import org.aquamarine5.brainspark.chaoxingsignfaker.api.ChaoxingHttpRequesterPool
+import org.aquamarine5.brainspark.chaoxingsignfaker.components.AppUpdateDialog
 import org.aquamarine5.brainspark.chaoxingsignfaker.components.CenterCircularProgressIndicator
 import org.aquamarine5.brainspark.chaoxingsignfaker.components.CloneSessionTips
 import org.aquamarine5.brainspark.chaoxingsignfaker.components.FavoriteLocationSettingComponent
@@ -141,6 +143,8 @@ import org.aquamarine5.brainspark.chaoxingsignfaker.screen.WelcomeScreen
 import org.aquamarine5.brainspark.chaoxingsignfaker.screen.isAllowExternalQuerySettingTipsRequested
 import org.aquamarine5.brainspark.chaoxingsignfaker.screen.isAlwaysForceSign
 import org.aquamarine5.brainspark.chaoxingsignfaker.ui.theme.ChaoxingSignFakerTheme
+import org.aquamarine5.brainspark.chaoxingsignfaker.update.AppUpdateCheckResult
+import org.aquamarine5.brainspark.chaoxingsignfaker.update.AppUpdateManager
 import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.ChaoxingAnalyser
 import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.ChaoxingPredictableException
 import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.LocalImageLoader
@@ -175,7 +179,37 @@ class MainActivity : ComponentActivity() {
             val hapticFeedback = LocalHapticFeedback.current
             val navController = rememberNavController()
             var destination by remember { mutableStateOf<Any?>(null) }
+            var pendingAutoUpdate by remember {
+                mutableStateOf<AppUpdateCheckResult.UpdateAvailable?>(null)
+            }
+            var isAutoUpdateChecked by remember { mutableStateOf(false) }
             LaunchedEffect(destination) {
+                if (!isAutoUpdateChecked && destination != null && destination != WelcomeDestination) {
+                    isAutoUpdateChecked = true
+                    if (AppUpdateManager.isConfigured) {
+                        runCatching {
+                            val isAutoCheckDisabled = withContext(Dispatchers.IO) {
+                                applicationContext.chaoxingDataStore.data.first()
+                                    .preferences.isDisableAutoCheckUpdate
+                            }
+                            if (!isAutoCheckDisabled) {
+                                AppUpdateManager.checkForUpdate(
+                                    context = applicationContext,
+                                    isManual = false
+                                )
+                            } else {
+                                null
+                            }
+                        }.onSuccess { result ->
+                            if (result is AppUpdateCheckResult.UpdateAvailable) {
+                                pendingAutoUpdate = result
+                            }
+                        }.onFailure { throwable ->
+                            if (throwable is CancellationException) throw throwable
+                            throwable.logUnexpectedError("StarSignUpdate")
+                        }
+                    }
+                }
                 val loginDestination = destination as? LoginDestination ?: return@LaunchedEffect
                 if (ChaoxingHttpClient.instance != null) return@LaunchedEffect
                 if (navController.currentBackStackEntry?.destination?.hasRoute(LoginDestination::class) == true) return@LaunchedEffect
@@ -190,6 +224,12 @@ class MainActivity : ComponentActivity() {
             val snackbarHostState = remember { SnackbarHostState() }
             ChaoxingSignFakerTheme {
                 CompositionLocalProvider(LocalSnackbarHostState provides snackbarHostState) {
+                    pendingAutoUpdate?.let { updateInfo ->
+                        AppUpdateDialog(
+                            updateInfo = updateInfo,
+                            onDismiss = { pendingAutoUpdate = null }
+                        )
+                    }
                     Scaffold(
                         snackbarHost = {
                             SnackbarHost(

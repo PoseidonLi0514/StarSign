@@ -89,6 +89,8 @@ message Preferences{
   bool alwaysForceSign = 7;
   bool isIgnoreAllConsistentDeviceCodeComponents = 8;
   bool isAllowExternalProviderFetchInformation = 9;
+  uint32 ignoredUpdateVersionCode = 10;
+  bool isDisableAutoCheckUpdate = 11;
 }
 
 message ChaoxingCourseClass{

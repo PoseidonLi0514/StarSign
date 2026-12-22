@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <!-- 仅暴露应用内自动更新缓存目录，供系统安装器通过 FileProvider 读取 APK -->
+    <cache-path
+        name="updates"
+        path="updates/" />
+</paths>

@@ -1,0 +1,17 @@
+# 复制为 local.properties 后按本机环境填写（local.properties 已加入 .gitignore，不会提交到仓库）
+
+# Android SDK 路径（Android Studio 会自动写入）
+sdk.dir=C\:\\Users\\<your-user>\\AppData\\Local\\Android\\Sdk
+
+# StarSign 正式签名配置（本地打 Release 包及签名一致的 Debug 包时必填）
+signing.storeFile=D\:/path/to/starsign-release.jks
+signing.storePassword=your-store-password
+signing.keyAlias=your-key-alias
+signing.keyPassword=your-key-password
+
+# 百度地图 Android SDK AK（需绑定 io.starsign.app 与上述签名证书 SHA1）
+baidu.apiKey=your-baidu-map-ak
+
+# Cloudflare R2 自动更新基础地址（指向独立子目录且不带末尾斜杠，留空则禁用应用内更新检查）
+# 例如：https://dl.example.com/starsign（客户端会请求 ${update.baseUrl}/stable.json）
+update.baseUrl=https://your-r2-domain.example.com/starsign

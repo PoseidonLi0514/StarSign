@@ -11,16 +11,58 @@ plugins {
     id("org.jetbrains.kotlin.plugin.serialization") version "2.4.21"
 }
 
+def versionProperties = new Properties()
+def versionPropertiesFile = rootProject.file("version.properties")
+if (!versionPropertiesFile.exists()) {
+    throw new GradleException("Missing version.properties at ${versionPropertiesFile.absolutePath}")
+}
+versionPropertiesFile.withInputStream { versionProperties.load(it) }
+
+def versionMajor = versionProperties.getProperty("VERSION_MAJOR").trim().toInteger()
+def versionMinor = versionProperties.getProperty("VERSION_MINOR").trim().toInteger()
+def versionPatch = versionProperties.getProperty("VERSION_PATCH").trim().toInteger()
+def versionStage = versionProperties.getProperty("VERSION_STAGE").trim().toInteger()
+def versionSuffix = (versionProperties.getProperty("VERSION_SUFFIX") ?: "").trim()
+if (versionMinor !in 0..99 || versionPatch !in 0..99 || versionStage !in 0..99) {
+    throw new GradleException("VERSION_MINOR/VERSION_PATCH/VERSION_STAGE 必须位于 0..99 范围内")
+}
+def appVersionCode = versionMajor * 1_000_000 + versionMinor * 10_000 + versionPatch * 100 + versionStage
+def appVersionName = "${versionMajor}.${versionMinor}.${versionPatch}${versionSuffix}"
+
 def localProperties = new Properties()
 def localPropertiesFile = rootProject.file("local.properties")
 if (localPropertiesFile.exists()) {
     localPropertiesFile.withInputStream { localProperties.load(it) }
 }
-def customKeystorePath = localProperties.getProperty("signing.storeFile") ?: System.getenv("KEYSTORE_PATH") ?: "../jks/my-release.jks"
-def customKeystorePassword = localProperties.getProperty("signing.storePassword") ?: System.getenv("keystorePassword")
-def customKeyAlias = localProperties.getProperty("signing.keyAlias") ?: System.getenv("KEYSTORE_ALIAS") ?: "myrelease"
-def customKeyPassword = localProperties.getProperty("signing.keyPassword") ?: System.getenv("keystorePassword")
-def baiduApiKey = localProperties.getProperty("baidu.apiKey") ?: System.getenv("BAIDU_API_KEY") ?: ""
+
+def readConfigValue = { String propKey, List<String> envKeys ->
+    def propValue = localProperties.getProperty(propKey)?.trim()
+    if (propValue) return propValue
+    for (String envKey : envKeys) {
+        def envValue = System.getenv(envKey)?.trim()
+        if (envValue) return envValue
+    }
+    return null
+}
+
+def customKeystorePath = readConfigValue("signing.storeFile", ["SIGNING_STORE_FILE", "KEYSTORE_PATH"])
+def customKeystorePassword = readConfigValue("signing.storePassword", ["SIGNING_STORE_PASSWORD", "keystorePassword"])
+def customKeyAlias = readConfigValue("signing.keyAlias", ["SIGNING_KEY_ALIAS", "KEYSTORE_ALIAS"])
+def customKeyPassword = readConfigValue("signing.keyPassword", ["SIGNING_KEY_PASSWORD", "keystorePassword"])
+def customKeystoreFile = customKeystorePath ? rootProject.file(customKeystorePath) : null
+def hasCustomReleaseSigning = customKeystoreFile != null &&
+        customKeystoreFile.exists() &&
+        customKeystorePassword != null &&
+        customKeyAlias != null &&
+        customKeyPassword != null
+
+def baiduApiKey = readConfigValue("baidu.apiKey", ["BAIDU_API_KEY"]) ?: ""
+def updateBaseUrl = (readConfigValue("update.baseUrl", ["UPDATE_BASE_URL"]) ?: "").replaceAll("/+\$", "")
+def escapedUpdateBaseUrl = updateBaseUrl.replace("\\", "\\\\").replace("\"", "\\\"")
+
+base {
+    archivesName = "StarSign-v${appVersionName}-arm64-v8a"
+}
 
 android {
     namespace = "org.aquamarine5.brainspark.chaoxingsignfaker"
@@ -34,8 +76,9 @@ android {
         applicationId = "io.starsign.app"
         minSdk = 26
         targetSdk = 37
-        versionCode = 1_2001_1130
-        versionName = "1.20.1-stable-261130"
+        versionCode = appVersionCode
+        versionName = appVersionName
+        buildConfigField("String", "UPDATE_BASE_URL", "\"${escapedUpdateBaseUrl}\"")
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         manifestPlaceholders = [
@@ -44,11 +87,13 @@ android {
     }
 
     signingConfigs {
-        register("customRelease") {
-            storeFile rootProject.file(customKeystorePath)
-            storePassword customKeystorePassword
-            keyAlias customKeyAlias
-            keyPassword customKeyPassword
+        if (hasCustomReleaseSigning) {
+            register("customRelease") {
+                storeFile customKeystoreFile
+                storePassword customKeystorePassword
+                keyAlias customKeyAlias
+                keyPassword customKeyPassword
+            }
         }
     }
     buildFeatures {
@@ -65,11 +110,13 @@ android {
                     getDefaultProguardFile("proguard-android-optimize.txt"),
                     "proguard-rules.pro"
             )
-            signingConfig signingConfigs.customRelease
+            if (hasCustomReleaseSigning) {
+                signingConfig signingConfigs.customRelease
+            }
             buildConfigField("String", "releaseDate", "\"${new Date().format('yyyy-MM-dd HH:mm:ss')}\"")
         }
         debug {
-            if (customKeystorePassword != null) {
+            if (hasCustomReleaseSigning) {
                 signingConfig signingConfigs.customRelease
             }
             buildConfigField("String", "releaseDate", "\"${new Date().format('yyyy-MM-dd HH:mm:ss')}\"")

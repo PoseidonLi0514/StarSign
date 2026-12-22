@@ -28,6 +28,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -71,10 +72,13 @@ import org.aquamarine5.brainspark.chaoxingsignfaker.BuildConfig
 import org.aquamarine5.brainspark.chaoxingsignfaker.R
 import org.aquamarine5.brainspark.chaoxingsignfaker.api.ChaoxingHttpClient
 import org.aquamarine5.brainspark.chaoxingsignfaker.components.AnalyserCard
+import org.aquamarine5.brainspark.chaoxingsignfaker.components.AppUpdateDialog
 import org.aquamarine5.brainspark.chaoxingsignfaker.components.CurrentDataStoreDialog
 import org.aquamarine5.brainspark.chaoxingsignfaker.components.CustomizeClientCard
 import org.aquamarine5.brainspark.chaoxingsignfaker.components.SnackbarAlertDialog
 import org.aquamarine5.brainspark.chaoxingsignfaker.ui.theme.FontGilroy
+import org.aquamarine5.brainspark.chaoxingsignfaker.update.AppUpdateCheckResult
+import org.aquamarine5.brainspark.chaoxingsignfaker.update.AppUpdateManager
 import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.LocalImageLoader
 import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.LocalSnackbarHostState
 import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.OnlyAppDevelopedMode
@@ -84,6 +88,7 @@ import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.chaoxingDataStore
 import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.displaySnackbar
 import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.isDevelopedMode
 import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.logUnexpectedError
+import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.snackbarReport
 
 @Serializable
 object SettingGraphDestination
@@ -119,6 +124,11 @@ fun SettingScreen(
         var isCommandDialogVisible by remember { mutableStateOf(false) }
         var isIgnoreAllConsistentDeviceCodeComponents by remember { mutableStateOf(false) }
         var isAllowExternalProviderFetchInformation by remember { mutableStateOf(false) }
+        var isAutoCheckUpdateEnabled by remember { mutableStateOf(true) }
+        var isCheckingUpdate by remember { mutableStateOf(false) }
+        var manualUpdateResult by remember {
+            mutableStateOf<AppUpdateCheckResult.UpdateAvailable?>(null)
+        }
         var isExternalProviderInformationTipsDialogVisible by remember { mutableStateOf(false) }
         LaunchedEffect(Unit) {
             context.chaoxingDataStore.data.first().apply {
@@ -126,11 +136,18 @@ fun SettingScreen(
                     preferences.isIgnoreAllConsistentDeviceCodeComponents
                 isAllowExternalProviderFetchInformation =
                     preferences.isAllowExternalProviderFetchInformation
+                isAutoCheckUpdateEnabled = !preferences.isDisableAutoCheckUpdate
             }
             if (isAllowExternalQuerySettingTipsRequested) {
                 isAllowExternalQuerySettingTipsRequested = false
                 isExternalProviderInformationTipsDialogVisible = true
             }
+        }
+        manualUpdateResult?.let { updateInfo ->
+            AppUpdateDialog(
+                updateInfo = updateInfo,
+                onDismiss = { manualUpdateResult = null }
+            )
         }
         if (isCommandDialogVisible) {
             var inputCommand by remember { mutableStateOf("") }
@@ -300,6 +317,96 @@ fun SettingScreen(
         AnalyserCard()
         Spacer(modifier = Modifier.height(8.dp))
         CustomizeClientCard()
+        Spacer(modifier = Modifier.height(8.dp))
+        Button(
+            enabled = !isCheckingUpdate,
+            onClick = {
+                hapticFeedback.performHapticFeedback(HapticFeedbackType.ContextClick)
+                if (!AppUpdateManager.isConfigured) {
+                    snackbarHostState.displaySnackbar(
+                        "当前构建未配置自动更新源（update.baseUrl）",
+                        coroutineScope
+                    )
+                    return@Button
+                }
+                isCheckingUpdate = true
+                coroutineScope.launch {
+                    runCatching {
+                        AppUpdateManager.checkForUpdate(
+                            context = context,
+                            isManual = true
+                        )
+                    }.onSuccess { result ->
+                        isCheckingUpdate = false
+                        when (result) {
+                            is AppUpdateCheckResult.UpdateAvailable -> {
+                                manualUpdateResult = result
+                            }
+                            is AppUpdateCheckResult.UpToDate -> {
+                                snackbarHostState.displaySnackbar(
+                                    "当前已是最新版本 v${BuildConfig.VERSION_NAME}",
+                                    coroutineScope
+                                )
+                            }
+                            AppUpdateCheckResult.Disabled -> {
+                                snackbarHostState.displaySnackbar(
+                                    "当前构建未配置自动更新源",
+                                    coroutineScope
+                                )
+                            }
+                            is AppUpdateCheckResult.Ignored -> Unit
+                        }
+                    }.onFailure { throwable ->
+                        isCheckingUpdate = false
+                        throwable.snackbarReport(
+                            snackbarHostState,
+                            coroutineScope,
+                            "检查更新失败：",
+                            hapticFeedback
+                        )
+                    }
+                }
+            },
+            shape = RoundedCornerShape(18.dp),
+            modifier = Modifier.fillMaxWidth(),
+            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF5D7EC9))
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(3.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                if (isCheckingUpdate) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(24.dp),
+                        strokeWidth = 2.5.dp,
+                        color = MaterialTheme.colorScheme.onPrimary
+                    )
+                } else {
+                    Icon(
+                        painterResource(R.drawable.ic_refresh_rounded),
+                        contentDescription = "check update",
+                        modifier = Modifier.size(24.dp)
+                    )
+                }
+                Spacer(modifier = Modifier.width(8.dp))
+                Column {
+                    Text(
+                        text = if (isCheckingUpdate) "正在检查更新..." else "检查应用更新",
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold,
+                        lineHeight = 18.sp
+                    )
+                    Text(
+                        text = "当前版本：v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})",
+                        fontSize = 11.sp,
+                        lineHeight = 13.sp
+                    )
+                }
+            }
+        }
+        Spacer(modifier = Modifier.height(8.dp))
         Button(
             onClick = {
                 runCatching {
@@ -572,6 +679,44 @@ fun SettingScreen(
                             )
                         }
                     }
+                })
+            }
+
+            Spacer(modifier = Modifier.height(2.dp))
+            fun setAutoCheckUpdate(checked: Boolean) {
+                isAutoCheckUpdateEnabled = checked
+                hapticFeedback.performHapticFeedback(HapticFeedbackType.ContextClick)
+                coroutineScope.launch(Dispatchers.IO) {
+                    AppUpdateManager.setAutoCheckUpdateEnabled(context, checked)
+                }
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(
+                    painterResource(R.drawable.ic_package_open),
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(24.dp)
+                )
+                Text(
+                    "启动时自动检查更新",
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(horizontal = 8.dp)
+                        .clickable {
+                            setAutoCheckUpdate(!isAutoCheckUpdateEnabled)
+                        },
+                    lineHeight = 15.sp
+                )
+                VerticalDivider(
+                    modifier = Modifier
+                        .height(32.dp)
+                        .padding(horizontal = 6.dp)
+                )
+                Switch(isAutoCheckUpdateEnabled, onCheckedChange = { checked ->
+                    setAutoCheckUpdate(checked)
                 })
             }
 

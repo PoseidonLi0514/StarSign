@@ -52,16 +52,18 @@
 
 ---
 
-## 2. [P1] 版本号、签名体系与发版打包包装
+## 2. [P1] 版本号、签名体系、发版打包与 Cloudflare R2 自动更新
 
 - **现状**：
-  - `app/build.gradle:95-96` 仍沿用上游版本号 `versionCode = 1_2001_1130`、`versionName = "1.20.1-stable-261130"`。
-  - `app/build.gradle:78-81,101-108` 的 `customRelease` 默认回退路径仍为 `../jks/my-release.jks` / alias `myrelease`。
-  - 默认打包产物名为 `app-debug.apk` / `app-release.apk`，辨识度不高。
-- [ ] 重置独立版本体系（例如 `versionCode = 1` / `10000`，`versionName = "0.1.0-alpha"` 或 `"1.0.0-dev"`，并制定后续递增规则）。
-- [ ] 生成 StarSign 自有正式签名证书（`.jks`），在 `local.properties` 配置好 `signing.*`（确保 `.jks` 与密钥不入库），并检查 `release` 签名与混淆打包（`assembleRelease`）可正常通过。
-- [ ] 配置规范的输出 APK 命名（如 `StarSign-v0.1.0-debug.apk` / `StarSign-v0.1.0-release.apk`）。
-- [ ] 补充 `local.properties.example`（列出 `sdk.dir`、签名参数与百度地图 AK 等必填项模板，方便换机器构建）。
+  - 已新增 `version.properties` 单点管理独立版本号，当前为 `0.1.0`（`versionCode = 10099`，公式 `MAJOR * 1_000_000 + MINOR * 10_000 + PATCH * 100 + STAGE`，`STAGE = 99` 为正式版）。
+  - `app/build.gradle` 已清理上游默认签名回退路径 `../jks/my-release.jks` / `myrelease`，改为仅使用 `local.properties` 或环境变量注入的自有签名配置，并设置 `base.archivesName = "StarSign-v${appVersionName}-arm64-v8a"` 与 `BuildConfig.UPDATE_BASE_URL`。
+  - 已接入基于 Cloudflare R2 静态清单的应用内自动更新（`update/AppUpdateManifest.kt`、`update/AppUpdateManager.kt`、`components/AppUpdateDialog.kt`），支持冷启动静默检查、设置页手动检查与开关、SHA-256 校验、FileProvider 拉起安装及浏览器兜底下载。
+  - 已配置 `.github/workflows/release-r2.yml`，支持推 `v*` Tag 或手动触发自动编译签名 Release APK 并发布至 R2 独立子目录（默认前缀 `starsign/`，隔离同桶其他服务）。
+- [x] 重置独立版本体系（`version.properties`：`0.1.0` / `versionCode = 10099`，并确立后续递增规则）。
+- [x] 整理 StarSign 自有签名配置（清理上游默认回退路径、通过 `local.properties` / 环境变量注入，并验证 `assembleRelease` 混淆与签名打包通过）。
+- [x] 配置规范的输出 APK 命名（`StarSign-v0.1.0-arm64-v8a-debug.apk` / `StarSign-v0.1.0-arm64-v8a-release.apk`）。
+- [x] 补充 `local.properties.example`（列出 `sdk.dir`、签名参数、百度地图 AK 与 `update.baseUrl`）。
+- [x] 接入 Cloudflare R2 自动更新客户端与 GitHub Actions 发版流水线（`.github/workflows/release-r2.yml`）。
 
 ---
 

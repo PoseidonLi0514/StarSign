@@ -1,0 +1,361 @@
+name: Release APK to Cloudflare R2
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      changelog:
+        description: "更新日志（留空则自动根据上次 Tag 以来的提交记录生成）"
+        required: false
+        default: ""
+        type: string
+      force_update:
+        description: "是否标记为强制更新（谨慎开启）"
+        required: false
+        default: false
+        type: boolean
+      min_supported_version_code:
+        description: "最低兼容 versionCode（低于此值的旧版强制更新，0 表示不限制）"
+        required: false
+        default: "0"
+        type: string
+      dry_run:
+        description: "演练模式：仅编译校验并产出构建产物，不上传到 R2 且不创建 GitHub Release"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-r2-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build-and-publish:
+    runs-on: ubuntu-latest
+    env:
+      # 兼容 Cloudflare R2 与新版 AWS CLI v2.23+ 的校验和行为
+      AWS_DEFAULT_REGION: auto
+      AWS_REQUEST_CHECKSUM_CALCULATION: when_required
+      AWS_RESPONSE_CHECKSUM_VALIDATION: when_required
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Parse version.properties and validate tag
+        id: version
+        shell: python3 {0}
+        env:
+          GITHUB_REF_TYPE: ${{ github.ref_type }}
+          GITHUB_REF_NAME: ${{ github.ref_name }}
+        run: |
+          import os
+          import pathlib
+
+          props = {}
+          for line in pathlib.Path("version.properties").read_text(encoding="utf-8").splitlines():
+              line = line.strip()
+              if not line or line.startswith("#") or "=" not in line:
+                  continue
+              k, v = line.split("=", 1)
+              props[k.strip()] = v.strip()
+
+          major = int(props["VERSION_MAJOR"])
+          minor = int(props["VERSION_MINOR"])
+          patch = int(props["VERSION_PATCH"])
+          stage = int(props["VERSION_STAGE"])
+          suffix = props.get("VERSION_SUFFIX", "")
+
+          if not (0 <= minor <= 99 and 0 <= patch <= 99 and 0 <= stage <= 99):
+              raise SystemExit("VERSION_MINOR/VERSION_PATCH/VERSION_STAGE 必须位于 0..99")
+
+          version_code = major * 1_000_000 + minor * 10_000 + patch * 100 + stage
+          version_name = f"{major}.{minor}.{patch}{suffix}"
+          expected_tag = f"v{version_name}"
+
+          if os.environ.get("GITHUB_REF_TYPE") == "tag":
+              actual_tag = os.environ.get("GITHUB_REF_NAME", "")
+              if actual_tag != expected_tag:
+                  raise SystemExit(
+                      f"Tag ({actual_tag}) 与 version.properties ({expected_tag}) 不一致，已中止发版。"
+                  )
+
+          apk_filename = f"StarSign-v{version_name}-arm64-v8a-release.apk"
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+              out.write(f"version_name={version_name}\n")
+              out.write(f"version_code={version_code}\n")
+              out.write(f"tag={expected_tag}\n")
+              out.write(f"apk_filename={apk_filename}\n")
+
+          print(f"Resolved StarSign release: v{version_name} (versionCode={version_code})")
+
+      - name: Validate required Secrets and Variables
+        id: config
+        shell: bash
+        env:
+          DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run || false }}
+          SIGNING_KEYSTORE_BASE64: ${{ secrets.SIGNING_KEYSTORE_BASE64 }}
+          SIGNING_STORE_PASSWORD: ${{ secrets.SIGNING_STORE_PASSWORD }}
+          SIGNING_KEY_ALIAS: ${{ secrets.SIGNING_KEY_ALIAS }}
+          SIGNING_KEY_PASSWORD: ${{ secrets.SIGNING_KEY_PASSWORD }}
+          BAIDU_API_KEY: ${{ secrets.BAIDU_API_KEY }}
+          UPDATE_BASE_URL: ${{ vars.UPDATE_BASE_URL || secrets.UPDATE_BASE_URL }}
+          R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          R2_BUCKET: ${{ vars.R2_BUCKET || secrets.R2_BUCKET }}
+          R2_PREFIX: ${{ vars.R2_PREFIX || secrets.R2_PREFIX || 'starsign' }}
+        run: |
+          set -euo pipefail
+          missing=()
+          for key in SIGNING_KEYSTORE_BASE64 SIGNING_STORE_PASSWORD SIGNING_KEY_ALIAS SIGNING_KEY_PASSWORD BAIDU_API_KEY UPDATE_BASE_URL; do
+            if [ -z "${!key}" ]; then
+              missing+=("$key")
+            fi
+          done
+          if [ "$DRY_RUN" != "true" ]; then
+            for key in R2_ACCOUNT_ID R2_ACCESS_KEY_ID R2_SECRET_ACCESS_KEY R2_BUCKET; do
+              if [ -z "${!key}" ]; then
+                missing+=("$key")
+              fi
+            done
+          fi
+          if [ "${#missing[@]}" -gt 0 ]; then
+            echo "::error::缺少必填 Secrets/Variables: ${missing[*]}"
+            exit 1
+          fi
+
+          normalized_base_url="${UPDATE_BASE_URL%/}"
+          normalized_prefix="${R2_PREFIX#/}"
+          normalized_prefix="${normalized_prefix%/}"
+          if [ -z "$normalized_prefix" ]; then
+            echo "::error::R2_PREFIX 不能为空，避免覆盖 R2 Bucket 根目录下的其他服务文件"
+            exit 1
+          fi
+
+          echo "update_base_url=${normalized_base_url}" >> "$GITHUB_OUTPUT"
+          echo "r2_bucket=${R2_BUCKET}" >> "$GITHUB_OUTPUT"
+          echo "r2_prefix=${normalized_prefix}" >> "$GITHUB_OUTPUT"
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Decode signing keystore
+        shell: bash
+        env:
+          SIGNING_KEYSTORE_BASE64: ${{ secrets.SIGNING_KEYSTORE_BASE64 }}
+        run: |
+          set -euo pipefail
+          printf '%s' "$SIGNING_KEYSTORE_BASE64" | tr -d '\r\n ' | base64 --decode > "$RUNNER_TEMP/starsign-release.jks"
+          chmod 600 "$RUNNER_TEMP/starsign-release.jks"
+
+      - name: Build signed Release APK
+        shell: bash
+        env:
+          SIGNING_STORE_FILE: ${{ runner.temp }}/starsign-release.jks
+          SIGNING_STORE_PASSWORD: ${{ secrets.SIGNING_STORE_PASSWORD }}
+          SIGNING_KEY_ALIAS: ${{ secrets.SIGNING_KEY_ALIAS }}
+          SIGNING_KEY_PASSWORD: ${{ secrets.SIGNING_KEY_PASSWORD }}
+          BAIDU_API_KEY: ${{ secrets.BAIDU_API_KEY }}
+          UPDATE_BASE_URL: ${{ steps.config.outputs.update_base_url }}
+        run: |
+          set -euo pipefail
+          chmod +x ./gradlew
+          ./gradlew :app:assembleRelease --no-daemon
+
+      - name: Verify APK signature and generate stable.json
+        id: artifact
+        shell: python3 {0}
+        env:
+          VERSION_NAME: ${{ steps.version.outputs.version_name }}
+          VERSION_CODE: ${{ steps.version.outputs.version_code }}
+          APK_FILENAME: ${{ steps.version.outputs.apk_filename }}
+          INPUT_CHANGELOG: ${{ github.event_name == 'workflow_dispatch' && inputs.changelog || '' }}
+          INPUT_FORCE_UPDATE: ${{ github.event_name == 'workflow_dispatch' && inputs.force_update || false }}
+          INPUT_MIN_SUPPORTED: ${{ github.event_name == 'workflow_dispatch' && inputs.min_supported_version_code || '0' }}
+        run: |
+          import datetime
+          import hashlib
+          import json
+          import os
+          import pathlib
+          import shutil
+          import subprocess
+
+          release_dir = pathlib.Path("app/build/outputs/apk/release")
+          apks = sorted(release_dir.glob("*.apk"))
+          if not apks:
+              raise SystemExit(f"未在 {release_dir} 找到 Release APK")
+          unsigned_apks = [p for p in apks if "unsigned" in p.name.lower()]
+          if unsigned_apks and len(unsigned_apks) == len(apks):
+              raise SystemExit(f"检测到未签名的 Release APK: {[p.name for p in unsigned_apks]}")
+
+          source_apk = next((p for p in apks if "unsigned" not in p.name.lower()), apks[0])
+          out_dir = pathlib.Path("dist")
+          out_dir.mkdir(parents=True, exist_ok=True)
+
+          apk_filename = os.environ["APK_FILENAME"]
+          target_apk = out_dir / apk_filename
+          shutil.copy2(source_apk, target_apk)
+
+          h = hashlib.sha256()
+          with target_apk.open("rb") as f:
+              for chunk in iter(lambda: f.read(65536), b""):
+                  h.update(chunk)
+          sha256_hex = h.hexdigest()
+          size_bytes = target_apk.stat().st_size
+
+          (out_dir / f"{apk_filename}.sha256").write_text(
+              f"{sha256_hex}  {apk_filename}\n",
+              encoding="utf-8",
+          )
+
+          changelog = os.environ.get("INPUT_CHANGELOG", "").strip()
+          if not changelog:
+              tags_out = subprocess.check_output(
+                  ["git", "tag", "--sort=-creatordate"], text=True
+              ).splitlines()
+              current_tag = f"v{os.environ['VERSION_NAME']}"
+              prev_tags = [t for t in tags_out if t != current_tag]
+              log_range = f"{prev_tags[0]}..HEAD" if prev_tags else "HEAD~15..HEAD"
+              commits = subprocess.run(
+                  ["git", "log", log_range, "--no-merges", "--pretty=format:- %s"],
+                  text=True,
+                  capture_output=True,
+              ).stdout.strip()
+              changelog = commits or "- 常规版本更新与体验优化"
+
+          published_at = datetime.datetime.now(
+              datetime.timezone(datetime.timedelta(hours=8))
+          ).isoformat(timespec="seconds")
+
+          version_name = os.environ["VERSION_NAME"]
+          version_code = int(os.environ["VERSION_CODE"])
+          force_update = os.environ.get("INPUT_FORCE_UPDATE", "false").lower() == "true"
+          min_supported = int(os.environ.get("INPUT_MIN_SUPPORTED", "0") or "0")
+
+          apk_relative_path = f"releases/v{version_name}/{apk_filename}"
+          manifest = {
+              "schemaVersion": 1,
+              "channel": "stable",
+              "versionCode": version_code,
+              "versionName": version_name,
+              "minSupportedVersionCode": min_supported,
+              "forceUpdate": force_update,
+              "publishedAt": published_at,
+              "changelog": changelog,
+              "apk": {
+                  "url": apk_relative_path,
+                  "size": size_bytes,
+                  "sha256": sha256_hex,
+              },
+          }
+          manifest_path = out_dir / "stable.json"
+          manifest_path.write_text(
+              json.dumps(manifest, ensure_ascii=False, indent=2) + "\n",
+              encoding="utf-8",
+          )
+
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+              out.write(f"apk_path={target_apk}\n")
+              out.write(f"apk_relative_path={apk_relative_path}\n")
+              out.write(f"sha256={sha256_hex}\n")
+              out.write(f"size={size_bytes}\n")
+              out.write(f"manifest_path={manifest_path}\n")
+
+          print(f"Prepared {target_apk} ({size_bytes} bytes, sha256={sha256_hex})")
+
+      - name: Upload APK and stable.json to Cloudflare R2
+        if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.dry_run) }}
+        shell: bash
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          R2_ENDPOINT: https://${{ secrets.R2_ACCOUNT_ID }}.r2.cloudflarestorage.com
+          R2_BUCKET: ${{ steps.config.outputs.r2_bucket }}
+          R2_PREFIX: ${{ steps.config.outputs.r2_prefix }}
+          APK_PATH: ${{ steps.artifact.outputs.apk_path }}
+          APK_REL_PATH: ${{ steps.artifact.outputs.apk_relative_path }}
+          MANIFEST_PATH: ${{ steps.artifact.outputs.manifest_path }}
+        run: |
+          set -euo pipefail
+          # 1. 先上传不可变 APK，确认成功后再刷新 stable.json，防止客户端读到新清单时 APK 尚未就绪
+          aws s3 cp "$APK_PATH" "s3://${R2_BUCKET}/${R2_PREFIX}/${APK_REL_PATH}" \
+            --endpoint-url "$R2_ENDPOINT" \
+            --content-type "application/vnd.android.package-archive" \
+            --cache-control "public, max-age=31536000, immutable"
+
+          # 2. 上传清单文件（禁止长缓存，保证新版本立即可见）
+          aws s3 cp "$MANIFEST_PATH" "s3://${R2_BUCKET}/${R2_PREFIX}/stable.json" \
+            --endpoint-url "$R2_ENDPOINT" \
+            --content-type "application/json; charset=utf-8" \
+            --cache-control "no-cache, max-age=0, must-revalidate"
+
+      - name: Verify published stable.json from public URL
+        if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.dry_run) }}
+        shell: python3 {0}
+        env:
+          UPDATE_BASE_URL: ${{ steps.config.outputs.update_base_url }}
+          EXPECTED_VERSION_CODE: ${{ steps.version.outputs.version_code }}
+          EXPECTED_SHA256: ${{ steps.artifact.outputs.sha256 }}
+        run: |
+          import json
+          import os
+          import time
+          import urllib.request
+
+          url = f"{os.environ['UPDATE_BASE_URL']}/stable.json?t={int(time.time())}"
+          req = urllib.request.Request(
+              url,
+              headers={
+                  "Cache-Control": "no-cache",
+                  "User-Agent": "StarSign-Release-Verifier/1.0",
+              },
+          )
+          with urllib.request.urlopen(req, timeout=20) as resp:
+              data = json.loads(resp.read().decode("utf-8"))
+
+          if int(data.get("versionCode", -1)) != int(os.environ["EXPECTED_VERSION_CODE"]):
+              raise SystemExit(
+                  f"公网校验失败：期望 versionCode={os.environ['EXPECTED_VERSION_CODE']}，实际={data.get('versionCode')}"
+              )
+          if data.get("apk", {}).get("sha256", "").lower() != os.environ["EXPECTED_SHA256"].lower():
+              raise SystemExit("公网校验失败：stable.json 中的 sha256 与本次构建不一致")
+
+          print(f"Verified public manifest OK: {url}")
+
+      - name: Upload workflow artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: StarSign-v${{ steps.version.outputs.version_name }}
+          path: dist/*
+          retention-days: 30
+
+      - name: Create GitHub Release (on Tag push)
+        if: ${{ github.ref_type == 'tag' }}
+        uses: softprops/action-gh-release@v2
+        with:
+          name: StarSign v${{ steps.version.outputs.version_name }}
+          generate_release_notes: true
+          files: |
+            dist/${{ steps.version.outputs.apk_filename }}
+            dist/${{ steps.version.outputs.apk_filename }}.sha256
+            dist/stable.json
+
+      - name: Cleanup temporary keystore
+        if: always()
+        shell: bash
+        run: rm -f "$RUNNER_TEMP/starsign-release.jks"
