@@ -57,5 +57,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "ChaoxingSignFaker"
+rootProject.name = "StarSign"
 include(":app")
