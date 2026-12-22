@@ -14,7 +14,6 @@ import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
 import android.os.Debug
-import android.os.Process
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
@@ -169,7 +168,6 @@ import org.aquamarine5.brainspark.stackbricks.rememberStackbricksStatus
 import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
 import kotlin.reflect.typeOf
-import kotlin.system.exitProcess
 
 class MainActivity : ComponentActivity() {
     companion object {
@@ -511,26 +509,6 @@ class MainActivity : ComponentActivity() {
                                                                 )
                                                             }.onFailure {
                                                                 it.sentryReport()
-                                                            }
-                                                        }
-                                                        launch {
-                                                            if (UMengHelper.md5(
-                                                                    packageManager.getApplicationLabel(
-                                                                        versionData.applicationInfo!!
-                                                                    ).toString()
-                                                                ) != "181b23fb3bfa29181fcde41f72757e97" && UMengHelper.md5(
-                                                                    packageName
-                                                                ) != "717670698be98532464cfc122894908b"
-                                                            ) {
-                                                                UMengHelper.onIllegalChannelEvent(
-                                                                    this@MainActivity,
-                                                                    versionData
-                                                                )
-                                                                MobclickAgent.onKillProcess(this@MainActivity)
-                                                                Process.killProcess(Process.myPid())
-                                                                exitProcess(0)
-                                                                @Suppress("KotlinUnreachableCode")
-                                                                throw ChaoxingPredictableException.ApplicationIllegalChannelException()
                                                             }
                                                         }
                                                     }.getOrElse {

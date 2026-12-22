@@ -89,7 +89,7 @@ android {
             //noinspection ChromeOsAbiSupport
             abiFilters "arm64-v8a"
         }
-        applicationId = "org.aquamarine5.brainspark.chaoxingsignfaker"
+        applicationId = "io.starsign.app"
         minSdk = 26
         targetSdk = 37
         versionCode = 1_2001_1130
