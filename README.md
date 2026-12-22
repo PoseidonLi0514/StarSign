@@ -1,4 +1,8 @@
-# StarSign
+<div align="center">
+  <img src="app/src/main/res/mipmap-xxxhdpi/ic_launcher_round.png" width="128" height="128" alt="StarSign Logo" />
+  <h1>StarSign</h1>
+  <p>面向个人学习与架构研究重构的 Android 客户端（Kotlin / Jetpack Compose / Material 3）</p>
+</div>
 
 > [!CAUTION]
 > **仅供技术学习与架构研究，严禁违规与商业用途。**  
@@ -21,21 +25,86 @@
 
 ## 项目简介
 
-**StarSign** 是针对开源项目 [ChaoxingSignFaker](https://github.com/aquamarine5/ChaoxingSignFaker) 的一次彻底重构尝试。
+**StarSign** 是基于开源项目 [ChaoxingSignFaker](https://github.com/aquamarine5/ChaoxingSignFaker) 独立分支并持续重构演进的 Android 客户端。
 
 ### 为什么重构
 
-原项目在长期功能迭代过程中逐渐变得臃肿，模块边界不够清晰、核心逻辑耦合度偏高，导致后续维护、排障和扩展的成本越来越大。
+原项目在长期功能迭代过程中逐渐积累了较多外部服务依赖与高耦合模块，维护、排障和扩展的成本持续增加。`StarSign` 致力于剥离与核心能力无关的上游服务与遥测依赖，建立独立、纯净、清晰可维护的构建与代码体系。
 
-`StarSign` 计划跳出历史包袱，以更清晰的分层架构、更精简的代码组织与更好的可维护性进行重新设计与实现。
+### 当前进展
 
-### 当前状态
+- **独立身份与共存隔离**：包名切换为 `io.starsign.app`，隔离 Provider `authorities`、自定义权限、Intent Action 与 `starsign://import` Deep Link，可与原版共存安装；日志导出目录统一至 `Download/StarSign/`。
+- **纯净隐私去耦**：已彻底剥离原上游 Sentry、友盟（UMeng）、Stackbricks、Supabase 排行榜与远程黑名单，统计卡片改为纯本地 Proto DataStore 存储。
+- **独立版本与更新体系**：通过 `version.properties` 单点管理版本（当前 `v0.1.0`），支持基于 Cloudflare R2 静态清单的应用内自动更新与 SHA-256 校验。
+- **星空金紫视觉包装**：配套自适应与 Android 13+ Monochrome 单色主题图标、Android 12+ 原生 SplashScreen 星空金紫启动屏，以及支持浅/深色模式的 StarSign 星空金紫 Material 3 主题（Android 12+ 可在设置页按需切换系统动态取色）。
 
-项目刚刚初始化，目前处于架构设计与重构准备阶段。
+---
 
-## 开源协议
+## 本地构建说明
 
-本项目沿用 **GNU Affero General Public License v3.0 ([AGPL-3.0](./LICENSE))** 许可证开源发布。
+### 环境要求
 
-- 复用原项目（`@aquamarine5`）的代码将保留原有版权与许可声明，并注明修改说明。
-- 任何基于本项目的修改、衍生或再分发，均须遵守 [AGPL-3.0](./LICENSE) 协议条款（公开对应完整源代码并保留许可证文本）。
+- **JDK**：Java 21（推荐 Temurin 21）
+- **Android SDK**：`compileSdk = 37`，`minSdk = 26`，目标 ABI `arm64-v8a`
+- **IDE**（可选）：Android Studio（支持 AGP 9.4 / Kotlin 2.4）
+
+### 配置 `local.properties`
+
+在仓库根目录复制示例文件为 `local.properties`（已被 `.gitignore` 忽略，切勿提交到版本库）：
+
+```bash
+cp local.properties.example local.properties
+```
+
+按本机环境填写配置项（亦可通过对应环境变量注入，便于 CI 构建）：
+
+| `local.properties` 键 | 对应环境变量 | 必填性 | 说明 |
+| --- | --- | --- | --- |
+| `sdk.dir` | `ANDROID_HOME` | 本地构建必填 | Android SDK 路径（Android Studio 会自动写入） |
+| `signing.storeFile` | `SIGNING_STORE_FILE` | 正式签名包必填 | 自有 `.jks` 签名证书路径（留空则 Debug 包使用默认调试签名） |
+| `signing.storePassword` | `SIGNING_STORE_PASSWORD` | 正式签名包必填 | Keystore 密码 |
+| `signing.keyAlias` | `SIGNING_KEY_ALIAS` | 正式签名包必填 | 签名别名 |
+| `signing.keyPassword` | `SIGNING_KEY_PASSWORD` | 正式签名包必填 | Key 密码 |
+| `baidu.apiKey` | `BAIDU_API_KEY` | 地图/定位功能必填 | 百度地图 Android SDK AK（需绑定 `io.starsign.app` 与当前证书 SHA1） |
+| `update.baseUrl` | `UPDATE_BASE_URL` | 可选 | Cloudflare R2 自动更新基础 URL（不带末尾斜杠，留空则禁用应用内更新检查） |
+
+### 编译与打包命令
+
+**Windows（PowerShell）：**
+
+```powershell
+# 仅校验 Kotlin 编译
+.\gradlew.bat :app:compileDebugKotlin
+
+# 构建 Debug APK
+.\gradlew.bat :app:assembleDebug
+
+# 构建正式签名混淆 Release APK（需先配置 signing.*）
+.\gradlew.bat :app:assembleRelease
+```
+
+**macOS / Linux：**
+
+```bash
+./gradlew :app:assembleDebug
+./gradlew :app:assembleRelease
+```
+
+编译产物位于 `app/build/outputs/apk/<buildType>/`，默认按 `version.properties` 命名为：
+
+- Debug：`StarSign-v<version>-arm64-v8a-debug.apk`
+- Release：`StarSign-v<version>-arm64-v8a-release.apk`
+
+### GitHub Actions 自动化工作流
+
+- **日常 CI 与预览出包**（[`.github/workflows/build.yml`](./.github/workflows/build.yml)）：在推送 `main` 或发起 PR 时自动执行无私密密钥的 Debug 编译并上传预览 APK 与 SHA-256 到 Actions Artifacts（支持手动触发）。
+- **正式发版流水线**（[`.github/workflows/release-r2.yml`](./.github/workflows/release-r2.yml)）：推送与 `version.properties` 一致的 `v*` Tag（或手动触发）后，自动构建签名 Release APK，生成 `stable.json` 并发布至 Cloudflare R2 更新源与 GitHub Release（内置 `dry_run` 演练模式）。
+
+---
+
+## 致谢与开源协议
+
+- **特别致谢**：本项目基于开源项目 [ChaoxingSignFaker](https://github.com/aquamarine5/ChaoxingSignFaker)（作者 `@aquamarine5` / Brainspark）进行重构与演进，衷心感谢原作者在协议研究与基础框架实现上的开源贡献。
+- **开源协议**：本项目沿用 **GNU Affero General Public License v3.0 ([AGPL-3.0](./LICENSE))** 许可证开源发布。
+  - 复用原项目（`@aquamarine5`）的代码均保留原有版权与许可声明，并标注重构与修改说明。
+  - 任何基于本项目的修改、衍生或再分发，均须遵守 [AGPL-3.0](./LICENSE) 协议条款（公开对应完整源代码并保留许可证文本）。

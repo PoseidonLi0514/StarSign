@@ -1,0 +1,56 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- StarSign Android 13+ 单色主题图标（位于 108dp 自适应画布中央安全区内） -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- 八瓣星徽外环 -->
+    <path
+        android:pathData="M 54.00,24.60 C 57.85,24.60 60.54,29.65 63.57,30.90 C 66.59,32.16 72.07,30.49 74.79,33.21 C 77.51,35.93 75.84,41.41 77.10,44.43 C 78.35,47.46 83.40,50.15 83.40,54.00 C 83.40,57.85 78.35,60.54 77.10,63.57 C 75.84,66.59 77.51,72.07 74.79,74.79 C 72.07,77.51 66.59,75.84 63.57,77.10 C 60.54,78.35 57.85,83.40 54.00,83.40 C 50.15,83.40 47.46,78.35 44.43,77.10 C 41.41,75.84 35.93,77.51 33.21,74.79 C 30.49,72.07 32.16,66.59 30.90,63.57 C 29.65,60.54 24.60,57.85 24.60,54.00 C 24.60,50.15 29.65,47.46 30.90,44.43 C 32.16,41.41 30.49,35.93 33.21,33.21 C 35.93,30.49 41.41,32.16 44.43,30.90 C 47.46,29.65 50.15,24.60 54.00,24.60 Z"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeWidth="3.0"
+        android:strokeLineJoin="round" />
+
+    <!-- 内圈星环 -->
+    <path
+        android:pathData="M 54.00,32.80 A 21.20,21.20 0 1,0 54.00,75.20 A 21.20,21.20 0 1,0 54.00,32.80 Z"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeWidth="1.5" />
+
+    <!-- 倾斜星轨椭圆 -->
+    <path
+        android:pathData="M 69.72,45.64 A 17.80,6.40 -28.0 1,0 38.28,62.36 A 17.80,6.40 -28.0 1,0 69.72,45.64 Z"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeWidth="1.9" />
+
+    <!-- 中央四芒星徽 -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M 54.00,41.20 Q 54.35,53.65 66.80,54.00 Q 54.35,54.35 54.00,66.80 Q 53.65,54.35 41.20,54.00 Q 53.65,53.65 54.00,41.20 Z" />
+
+    <!-- 左上辅星 -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M 41.50,38.10 Q 41.70,42.30 45.90,42.50 Q 41.70,42.70 41.50,46.90 Q 41.30,42.70 37.10,42.50 Q 41.30,42.30 41.50,38.10 Z" />
+
+    <!-- 右下星点 -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M 66.50,61.80 Q 66.65,64.85 69.70,65.00 Q 66.65,65.15 66.50,68.20 Q 66.35,65.15 63.30,65.00 Q 66.35,64.85 66.50,61.80 Z" />
+
+    <!-- 四主方位菱形星钻 -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M 54.00,27.90 L 55.80,29.70 L 54.00,31.50 L 52.20,29.70 Z" />
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M 78.30,52.20 L 80.10,54.00 L 78.30,55.80 L 76.50,54.00 Z" />
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M 54.00,76.50 L 55.80,78.30 L 54.00,80.10 L 52.20,78.30 Z" />
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M 29.70,52.20 L 31.50,54.00 L 29.70,55.80 L 27.90,54.00 Z" />
+</vector>

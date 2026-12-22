@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- StarSign 应用基础主题（深色模式） -->
+<resources>
+
+    <style name="Theme.StarSign" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/star_window_background_dark</item>
+        <item name="android:colorPrimary">@color/star_primary_dark</item>
+        <item name="android:colorAccent">@color/star_gold</item>
+    </style>
+</resources>

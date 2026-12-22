@@ -1,0 +1,146 @@
+name: CI Build Debug APK
+
+on:
+  push:
+    branches:
+      - main
+    paths-ignore:
+      - "**.md"
+      - "LICENSE"
+      - ".gitignore"
+  pull_request:
+    branches:
+      - main
+    paths-ignore:
+      - "**.md"
+      - "LICENSE"
+      - ".gitignore"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-debug:
+    name: Build Debug APK
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve version metadata
+        id: meta
+        shell: python3 {0}
+        env:
+          GITHUB_SHA: ${{ github.sha }}
+        run: |
+          import os
+          import pathlib
+
+          props = {}
+          for line in pathlib.Path("version.properties").read_text(encoding="utf-8").splitlines():
+              line = line.strip()
+              if not line or line.startswith("#") or "=" not in line:
+                  continue
+              k, v = line.split("=", 1)
+              props[k.strip()] = v.strip()
+
+          major = int(props["VERSION_MAJOR"])
+          minor = int(props["VERSION_MINOR"])
+          patch = int(props["VERSION_PATCH"])
+          stage = int(props["VERSION_STAGE"])
+          suffix = props.get("VERSION_SUFFIX", "")
+
+          version_code = major * 1_000_000 + minor * 10_000 + patch * 100 + stage
+          version_name = f"{major}.{minor}.{patch}{suffix}"
+          short_sha = os.environ["GITHUB_SHA"][:7]
+          apk_filename = f"StarSign-v{version_name}-arm64-v8a-debug-{short_sha}.apk"
+          artifact_name = f"StarSign-v{version_name}-debug-{short_sha}"
+
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+              out.write(f"version_name={version_name}\n")
+              out.write(f"version_code={version_code}\n")
+              out.write(f"short_sha={short_sha}\n")
+              out.write(f"apk_filename={apk_filename}\n")
+              out.write(f"artifact_name={artifact_name}\n")
+
+          print(f"Resolved CI build: v{version_name} ({version_code}) @ {short_sha}")
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Build Debug APK (no private secrets)
+        shell: bash
+        run: |
+          set -euo pipefail
+          chmod +x ./gradlew
+          ./gradlew :app:assembleDebug --no-daemon
+
+      - name: Package Debug APK and SHA-256
+        shell: python3 {0}
+        env:
+          VERSION_NAME: ${{ steps.meta.outputs.version_name }}
+          VERSION_CODE: ${{ steps.meta.outputs.version_code }}
+          SHORT_SHA: ${{ steps.meta.outputs.short_sha }}
+          APK_FILENAME: ${{ steps.meta.outputs.apk_filename }}
+        run: |
+          import hashlib
+          import os
+          import pathlib
+          import shutil
+
+          debug_dir = pathlib.Path("app/build/outputs/apk/debug")
+          apks = sorted(debug_dir.glob("*.apk"))
+          if not apks:
+              raise SystemExit(f"未在 {debug_dir} 找到 Debug APK")
+
+          source_apk = apks[0]
+          out_dir = pathlib.Path("dist-debug")
+          out_dir.mkdir(parents=True, exist_ok=True)
+
+          apk_filename = os.environ["APK_FILENAME"]
+          target_apk = out_dir / apk_filename
+          shutil.copy2(source_apk, target_apk)
+
+          digest = hashlib.sha256()
+          with target_apk.open("rb") as f:
+              for chunk in iter(lambda: f.read(65536), b""):
+                  digest.update(chunk)
+          sha256_hex = digest.hexdigest()
+          size_bytes = target_apk.stat().st_size
+          size_mb = size_bytes / (1024 * 1024)
+
+          (out_dir / f"{apk_filename}.sha256").write_text(
+              f"{sha256_hex}  {apk_filename}\n",
+              encoding="utf-8",
+          )
+
+          summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
+          if summary_path:
+              with open(summary_path, "a", encoding="utf-8") as s:
+                  s.write("### StarSign 日常 Debug 构建产物\n\n")
+                  s.write(f"- **版本**：`v{os.environ['VERSION_NAME']}` (`{os.environ['VERSION_CODE']}`)\n")
+                  s.write(f"- **提交**：`{os.environ['SHORT_SHA']}`\n")
+                  s.write(f"- **产物文件**：`{apk_filename}`（{size_mb:.2f} MiB / {size_bytes} bytes）\n")
+                  s.write(f"- **SHA-256**：`{sha256_hex}`\n")
+                  s.write("\n> 注：本工作流仅构建无私密密钥的 Debug 预览包（未注入正式签名密钥、百度地图 AK 与 R2 更新源）。\n")
+
+          print(f"Packaged {target_apk} ({size_bytes} bytes, sha256={sha256_hex})")
+
+      - name: Upload Debug APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.meta.outputs.artifact_name }}
+          path: dist-debug/*
+          retention-days: 14

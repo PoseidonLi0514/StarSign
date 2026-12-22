@@ -54,6 +54,7 @@ import org.aquamarine5.brainspark.chaoxingsignfaker.R
 import org.aquamarine5.brainspark.chaoxingsignfaker.api.ChaoxingDeviceInfoHelper
 import org.aquamarine5.brainspark.chaoxingsignfaker.api.ChaoxingHttpClient
 import org.aquamarine5.brainspark.chaoxingsignfaker.entity.ChaoxingClientInfo
+import org.aquamarine5.brainspark.chaoxingsignfaker.ui.theme.LocalStarSignCardPalette
 import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.LocalSnackbarHostState
 import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.chaoxingDataStore
 import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.displaySnackbar
@@ -107,6 +108,7 @@ fun CustomizeClientCard(onClose: (() -> Unit)? = null) {
     val hapticFeedback = LocalHapticFeedback.current
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
+    val cardPalette = LocalStarSignCardPalette.current
 
     Button(
         onClick = {
@@ -115,7 +117,10 @@ fun CustomizeClientCard(onClose: (() -> Unit)? = null) {
         },
         shape = RoundedCornerShape(18.dp),
         modifier = Modifier.fillMaxWidth(),
-        colors = ButtonDefaults.buttonColors(containerColor = Color(0xffeea08c))
+        colors = ButtonDefaults.buttonColors(
+            containerColor = cardPalette.customizeClientContainer,
+            contentColor = cardPalette.customizeClientContent
+        )
     ) {
         Row(
             modifier = Modifier
@@ -125,7 +130,7 @@ fun CustomizeClientCard(onClose: (() -> Unit)? = null) {
         ) {
             Icon(
                 painterResource(R.drawable.ic_settings),
-                contentDescription = "sponsor",
+                contentDescription = "customize client",
                 modifier = Modifier.size(40.dp)
             )
             Spacer(modifier = Modifier.width(8.dp))

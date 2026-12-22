@@ -8,11 +8,12 @@ package org.aquamarine5.brainspark.chaoxingsignfaker.screen
 
 import android.content.ClipboardManager
 import android.content.Intent
+import android.os.Build
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -77,6 +78,7 @@ import org.aquamarine5.brainspark.chaoxingsignfaker.components.CurrentDataStoreD
 import org.aquamarine5.brainspark.chaoxingsignfaker.components.CustomizeClientCard
 import org.aquamarine5.brainspark.chaoxingsignfaker.components.SnackbarAlertDialog
 import org.aquamarine5.brainspark.chaoxingsignfaker.ui.theme.FontGilroy
+import org.aquamarine5.brainspark.chaoxingsignfaker.ui.theme.LocalStarSignCardPalette
 import org.aquamarine5.brainspark.chaoxingsignfaker.update.AppUpdateCheckResult
 import org.aquamarine5.brainspark.chaoxingsignfaker.update.AppUpdateManager
 import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.LocalImageLoader
@@ -118,6 +120,7 @@ fun SettingScreen(
         val hapticFeedback = LocalHapticFeedback.current
         val coroutineScope = rememberCoroutineScope()
         val snackbarHostState = LocalSnackbarHostState.current
+        val cardPalette = LocalStarSignCardPalette.current
         val displayUserEntity =
             (ChaoxingHttpClient.cloneInstance ?: ChaoxingHttpClient.instance)?.userEntity
         var isShowSignoffDialog by remember { mutableStateOf(false) }
@@ -125,6 +128,7 @@ fun SettingScreen(
         var isIgnoreAllConsistentDeviceCodeComponents by remember { mutableStateOf(false) }
         var isAllowExternalProviderFetchInformation by remember { mutableStateOf(false) }
         var isAutoCheckUpdateEnabled by remember { mutableStateOf(true) }
+        var isUseDynamicColor by remember { mutableStateOf(false) }
         var isCheckingUpdate by remember { mutableStateOf(false) }
         var manualUpdateResult by remember {
             mutableStateOf<AppUpdateCheckResult.UpdateAvailable?>(null)
@@ -137,6 +141,7 @@ fun SettingScreen(
                 isAllowExternalProviderFetchInformation =
                     preferences.isAllowExternalProviderFetchInformation
                 isAutoCheckUpdateEnabled = !preferences.isDisableAutoCheckUpdate
+                isUseDynamicColor = preferences.isUseDynamicColor
             }
             if (isAllowExternalQuerySettingTipsRequested) {
                 isAllowExternalQuerySettingTipsRequested = false
@@ -239,7 +244,11 @@ fun SettingScreen(
             Card(
                 shape = RoundedCornerShape(18.dp),
                 modifier = Modifier.fillMaxWidth(),
-                colors = CardDefaults.cardColors(containerColor = Color(0xFFF0ADA0))
+                border = BorderStroke(1.dp, cardPalette.accountBorder),
+                colors = CardDefaults.cardColors(
+                    containerColor = cardPalette.accountContainer,
+                    contentColor = cardPalette.accountContent
+                )
             ) {
                 Row(
                     modifier = Modifier
@@ -264,14 +273,20 @@ fun SettingScreen(
                             .padding(8.dp, 0.dp)
                             .weight(1f),
                         fontWeight = FontWeight.Bold,
-                        color = if (isSystemInDarkTheme()) Color.Black else Color.White
+                        color = cardPalette.accountContent
                     )
                     IconButton(
                         onClick = {
                             hapticFeedback.performHapticFeedback(HapticFeedbackType.ContextClick)
                             isShowSignoffDialog = true
                         }
-                    ) { Icon(painterResource(R.drawable.ic_log_out), null, tint = Color.White) }
+                    ) {
+                        Icon(
+                            painterResource(R.drawable.ic_log_out),
+                            null,
+                            tint = cardPalette.accountContent
+                        )
+                    }
                 }
             }
         }
@@ -284,7 +299,10 @@ fun SettingScreen(
             },
             shape = RoundedCornerShape(18.dp),
             modifier = Modifier.fillMaxWidth(),
-            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF7FB0DC))
+            colors = ButtonDefaults.buttonColors(
+                containerColor = cardPalette.favoriteLocationContainer,
+                contentColor = cardPalette.favoriteLocationContent
+            )
         ) {
             Row(
                 modifier = Modifier
@@ -369,7 +387,10 @@ fun SettingScreen(
             },
             shape = RoundedCornerShape(18.dp),
             modifier = Modifier.fillMaxWidth(),
-            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF5D7EC9))
+            colors = ButtonDefaults.buttonColors(
+                containerColor = cardPalette.updateContainer,
+                contentColor = cardPalette.updateContent
+            )
         ) {
             Row(
                 modifier = Modifier
@@ -381,7 +402,7 @@ fun SettingScreen(
                     CircularProgressIndicator(
                         modifier = Modifier.size(24.dp),
                         strokeWidth = 2.5.dp,
-                        color = MaterialTheme.colorScheme.onPrimary
+                        color = cardPalette.updateContent
                     )
                 } else {
                     Icon(
@@ -424,7 +445,10 @@ fun SettingScreen(
             },
             shape = RoundedCornerShape(18.dp),
             modifier = Modifier.fillMaxWidth(),
-            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF55BB8A))
+            colors = ButtonDefaults.buttonColors(
+                containerColor = cardPalette.githubContainer,
+                contentColor = cardPalette.githubContent
+            )
         ) {
             Row(
                 modifier = Modifier
@@ -466,7 +490,7 @@ fun SettingScreen(
                     " developed by Marvin Lee.",
             fontSize = 10.sp,
             lineHeight = 12.sp,
-            color = Color.Gray,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.clickable {
                 isCommandDialogVisible = true
             }
@@ -662,6 +686,59 @@ fun SettingScreen(
                 Switch(isAutoCheckUpdateEnabled, onCheckedChange = { checked ->
                     setAutoCheckUpdate(checked)
                 })
+            }
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                Spacer(modifier = Modifier.height(2.dp))
+                fun setUseDynamicColor(checked: Boolean) {
+                    isUseDynamicColor = checked
+                    hapticFeedback.performHapticFeedback(HapticFeedbackType.ContextClick)
+                    coroutineScope.launch(Dispatchers.IO) {
+                        context.chaoxingDataStore.updateData {
+                            it.toBuilder().setPreferences(
+                                it.preferences.toBuilder().setIsUseDynamicColor(checked).build()
+                            ).build()
+                        }
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        painterResource(R.drawable.ic_palette),
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(24.dp)
+                    )
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(horizontal = 8.dp)
+                            .clickable {
+                                setUseDynamicColor(!isUseDynamicColor)
+                            }
+                    ) {
+                        Text(
+                            "跟随系统动态取色",
+                            lineHeight = 16.sp
+                        )
+                        Text(
+                            "关闭时使用 StarSign 星空金紫主题",
+                            fontSize = 11.sp,
+                            lineHeight = 13.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    VerticalDivider(
+                        modifier = Modifier
+                            .height(32.dp)
+                            .padding(horizontal = 6.dp)
+                    )
+                    Switch(isUseDynamicColor, onCheckedChange = { checked ->
+                        setUseDynamicColor(checked)
+                    })
+                }
             }
 
             Spacer(modifier = Modifier.height(2.dp))

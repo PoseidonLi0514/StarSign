@@ -102,9 +102,9 @@
 ## 4. [P3] 视觉包装细节、无用资源瘦身与仓库工程化
 
 ### 4.1 图标与启动/主题视觉包装
-- [ ] **Android 13+ Monochrome 单色主题图标**：在 `mipmap-anydpi-v26/ic_launcher*.xml` 补充 `<monochrome>` 矢量层，适配支持桌面主题取色的系统。
-- [ ] **XML 主题名与冷启动页**：将 `app/src/main/res/values/themes.xml` 及 `AndroidManifest.xml` 中的 `Theme.ChaoxingSignFaker` 改为 `Theme.StarSign`，并可配置与星空图标呼应的深紫冷启动背景 / Android 12+ `SplashScreen`（避免白屏闪烁）。
-- [ ] **应用默认配色与资源**：检查 `ui/theme/Theme.kt`、`Color.kt` 与 `res/values/colors.xml`（当前为默认模板紫色），按需定一套贴合 StarSign 星空金紫风格的 fallback 配色（Android 12+ 仍可保留 Dynamic Color）。
+- [x] **Android 13+ Monochrome 单色主题图标**：新增 `res/drawable/ic_launcher_monochrome.xml`（八瓣星徽 + 倾斜星轨 + 四芒星矢量），并在 `mipmap-anydpi-v26/ic_launcher*.xml` 补充 `<monochrome>` 层适配桌面主题取色。
+- [x] **XML 主题名与冷启动页**：将 `res/values/themes.xml` 及 `AndroidManifest.xml` 中的 `Theme.ChaoxingSignFaker` 改为 `Theme.StarSign`，新增 `Theme.StarSign.Splash`、`res/values-night/themes.xml`、`res/values-v31/themes.xml`、`res/drawable/ic_splash_starlight.xml` 与 `res/drawable/bg_launch_splash.xml`（深紫星空底 `#1C1836` + 鎏金星徽），并在 `MainActivity.onCreate()` 启动后平滑切换回常规主题，兼容 Android 8–11 与 Android 12+ 原生 `SplashScreen`。
+- [x] **应用默认配色与主题美化**：重构 `ui/theme/Color.kt`、`ui/theme/Theme.kt`（更名为 `StarSignTheme`）与 `res/values/colors.xml`，定制贴合 StarSign 星空金紫风格的完整 Material 3 浅/深色配色与设置页统一星空色板（`LocalStarSignCardPalette`），修复原有 `onPrimary` 与深色卡片对比度问题，同时在 `datastore.proto` 与设置页新增 Android 12+「跟随系统动态取色」开关（默认展示 StarSign 星空金紫主题，按需一键切换系统 Dynamic Color），并补全 `ImportOtherUserActivity` 主题包裹与 Edge-to-Edge。
 
 ### 4.2 清理已弃用的上游视觉/静态资源
 - [x] 清理未再挂载的赞助组件与静态图（已确认 UI 无调用，随 P0 清理上游域名与友盟引用一并删除）：
@@ -114,5 +114,5 @@
 
 ### 4.3 仓库外包装与自动化（可选）
 - [ ] 整理根目录历史参考文档（`captured_sign_fields.md`、`qrcode_location_sign_capture.md`、`UNFIXED_SIGN_RISKS.md`、`UPSTREAM_1_21_SIGNING_DIFF.md`），可归档至 `docs/` 目录保持仓库根目录清爽。
-- [ ] 更新 `README.md`：补充 StarSign 图标展示、当前构建说明（含 `local.properties` 配置说明）与致谢原项目说明。
-- [ ] 如需自动出包，补充 `.github/workflows/build.yml`（PR/Tag 自动编译 Debug/Release APK，不上传私密密钥）。
+- [x] 更新 `README.md`：补充 StarSign 图标展示、当前重构进展、本地构建与 `local.properties` 配置说明、GitHub Actions 流水线说明及致谢原项目说明。
+- [x] 补充 `.github/workflows/build.yml`：Push/PR 到 `main`（忽略纯文档改动）及手动触发时自动执行无私密密钥的 Debug APK 编译与 SHA-256 校验，上传 Actions Artifacts 并输出构建摘要。

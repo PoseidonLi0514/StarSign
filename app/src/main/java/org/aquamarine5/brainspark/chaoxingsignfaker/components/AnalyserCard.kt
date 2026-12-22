@@ -11,7 +11,6 @@ import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
@@ -33,7 +32,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
@@ -41,6 +39,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import org.aquamarine5.brainspark.chaoxingsignfaker.R
 import org.aquamarine5.brainspark.chaoxingsignfaker.ui.theme.FontGilroy
+import org.aquamarine5.brainspark.chaoxingsignfaker.ui.theme.LocalStarSignCardPalette
 import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.ChaoxingAnalyser
 
 /**
@@ -57,10 +56,14 @@ fun AnalyserCard() {
             ChaoxingAnalyser.setupStateAnalyser(context)
         }
     }
+    val cardPalette = LocalStarSignCardPalette.current
     Card(
         shape = RoundedCornerShape(18.dp),
         modifier = Modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(containerColor = Color(0xFF22A2C3))
+        colors = CardDefaults.cardColors(
+            containerColor = cardPalette.analyserContainer,
+            contentColor = cardPalette.analyserContent
+        )
     ) {
         Row(
             modifier = Modifier
@@ -69,8 +72,7 @@ fun AnalyserCard() {
                 .padding(3.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            val analyserContentColor =
-                if (isSystemInDarkTheme()) Color.Black else Color.White
+            val analyserContentColor = cardPalette.analyserContent
             CompositionLocalProvider(LocalContentColor provides analyserContentColor) {
                 Icon(
                     painterResource(R.drawable.ic_chart_column),

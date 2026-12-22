@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Android 12+ 原生 SplashScreen 星空金紫启动屏配置 -->
+<resources>
+
+    <style name="Theme.StarSign.Splash" parent="Theme.StarSign">
+        <item name="android:windowSplashScreenBackground">@color/star_splash_background</item>
+        <item name="android:windowSplashScreenAnimatedIcon">@drawable/ic_splash_starlight</item>
+        <item name="android:windowSplashScreenAnimationDuration">300</item>
+        <item name="android:statusBarColor">@color/star_splash_background</item>
+        <item name="android:navigationBarColor">@color/star_splash_background</item>
+        <item name="android:windowLightStatusBar">false</item>
+    </style>
+</resources>

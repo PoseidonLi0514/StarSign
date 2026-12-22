@@ -59,6 +59,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -93,6 +94,7 @@ import com.baidu.mapapi.SDKInitializer
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
@@ -142,7 +144,7 @@ import org.aquamarine5.brainspark.chaoxingsignfaker.screen.WelcomeDestination
 import org.aquamarine5.brainspark.chaoxingsignfaker.screen.WelcomeScreen
 import org.aquamarine5.brainspark.chaoxingsignfaker.screen.isAllowExternalQuerySettingTipsRequested
 import org.aquamarine5.brainspark.chaoxingsignfaker.screen.isAlwaysForceSign
-import org.aquamarine5.brainspark.chaoxingsignfaker.ui.theme.ChaoxingSignFakerTheme
+import org.aquamarine5.brainspark.chaoxingsignfaker.ui.theme.StarSignTheme
 import org.aquamarine5.brainspark.chaoxingsignfaker.update.AppUpdateCheckResult
 import org.aquamarine5.brainspark.chaoxingsignfaker.update.AppUpdateManager
 import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.ChaoxingAnalyser
@@ -168,6 +170,8 @@ class MainActivity : ComponentActivity() {
     private var isPendingOpenAllowExternalQuerySetting by mutableStateOf(false)
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        // 冷启动后从启动屏主题切换回常规应用主题
+        setTheme(R.style.Theme_StarSign)
         super.onCreate(savedInstanceState)
         SignRouteDebugLogger.init(applicationContext)
         UaHeaderDebugLogger.init(applicationContext)
@@ -222,7 +226,10 @@ class MainActivity : ComponentActivity() {
                 }
             }
             val snackbarHostState = remember { SnackbarHostState() }
-            ChaoxingSignFakerTheme {
+            val isUseDynamicColor by remember {
+                applicationContext.chaoxingDataStore.data.map { it.preferences.isUseDynamicColor }
+            }.collectAsState(initial = false)
+            StarSignTheme(dynamicColor = isUseDynamicColor) {
                 CompositionLocalProvider(LocalSnackbarHostState provides snackbarHostState) {
                     pendingAutoUpdate?.let { updateInfo ->
                         AppUpdateDialog(

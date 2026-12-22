@@ -91,6 +91,7 @@ message Preferences{
   bool isAllowExternalProviderFetchInformation = 9;
   uint32 ignoredUpdateVersionCode = 10;
   bool isDisableAutoCheckUpdate = 11;
+  bool isUseDynamicColor = 12;
 }
 
 message ChaoxingCourseClass{
