@@ -9,13 +9,13 @@ package org.aquamarine5.brainspark.chaoxingsignfaker.utilities
 import android.content.ActivityNotFoundException
 import android.content.Context
 import android.os.NetworkOnMainThreadException
+import android.util.Log
 import android.widget.Toast
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
 import androidx.compose.ui.hapticfeedback.HapticFeedback
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import io.sentry.Sentry
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -135,7 +135,7 @@ fun Throwable.toastReport(
             Toast.LENGTH_LONG
         ).show()
     } else if (this !is ChaoxingPredictableException) {
-        sentryReport()
+        logUnexpectedError()
         Toast.makeText(
             context,
             "${prefixTips?.plus(" ") ?: ""}预期外错误:${this.getPredictableMessage()}",
@@ -194,7 +194,7 @@ fun Throwable.snackbarReport(
             }
         }
     } else if (this !is ChaoxingPredictableException) {
-        sentryReport()
+        logUnexpectedError()
         if (shouldDismiss)
             snackbarHostState?.currentSnackbarData?.dismiss()
         coroutineScope.launch {
@@ -208,7 +208,7 @@ fun Throwable.snackbarReport(
             }
         }
     } else if (this.cause != null && this.cause !is ChaoxingPredictableException) {
-        Sentry.captureException(this)
+        logUnexpectedError()
         this.cause?.let {
             if (shouldDismiss)
                 snackbarHostState?.currentSnackbarData?.dismiss()
@@ -239,12 +239,16 @@ fun Throwable.snackbarReport(
     }
 }
 
-fun Throwable.sentryReport() {
+/**
+ * 记录非预期异常到本地 Logcat，并确保协程取消异常继续向上传播。
+ * 已移除远程崩溃上报（Sentry），不会向外部服务发送任何日志或设备信息。
+ */
+fun Throwable.logUnexpectedError(tag: String = "StarSign") {
     if (this is CancellationException) throw this
     if (this is ChaoxingPredictableException) return
     if (this is ActivityNotFoundException) return
     if (getThisOrCauseNetworkExceptionMessage() != null) return
-    Sentry.captureException(this)
+    Log.e(tag, message ?: javaClass.simpleName, this)
 }
 
 val Throwable.isSessionObsoletedCausing: Boolean

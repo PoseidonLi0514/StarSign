@@ -15,10 +15,7 @@ import android.os.Build
 import android.provider.Settings
 import android.util.Base64
 import com.alibaba.fastjson2.JSONObject
-import com.umeng.commonsdk.UMConfigure
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.suspendCancellableCoroutine
-import kotlinx.coroutines.withTimeout
 import org.aquamarine5.brainspark.chaoxingsignfaker.components.chaoxingClientInfo
 import org.aquamarine5.brainspark.chaoxingsignfaker.datastore.ChaoxingSignFakerDataStore
 import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.UaHeaderDebugLogger
@@ -34,8 +31,6 @@ import java.util.Locale
 import java.util.UUID
 import javax.crypto.Cipher
 import javax.crypto.spec.SecretKeySpec
-import kotlin.coroutines.resume
-import kotlin.time.Duration.Companion.seconds
 
 object ChaoxingDeviceInfoHelper {
     private const val DEVICE_INFO_PUBLIC_KEY =
@@ -220,26 +215,11 @@ object ChaoxingDeviceInfoHelper {
         return encryptDeviceCode(virtualOaid)
     }
 
-    private suspend fun getLocalMachineUniqueId(context: Context): String {
-        val uniqueId = runCatching {
-            withTimeout(1.seconds) {
-                suspendCancellableCoroutine { continuation ->
-                    UMConfigure.getOaid(context.applicationContext) { deviceId ->
-                        if (continuation.isActive) continuation.resume(deviceId.orEmpty())
-                    }
-                }
-            }
-        }.getOrElse {
-            return ""
-        }
-        return if (uniqueId.isNotBlank() &&
-            !INVALID_UNIQUE_ID_REGEX.matches(uniqueId.replace("-", ""))
-        ) {
-            uniqueId
-        } else {
-            ""
-        }
-    }
+    /**
+     * 已移除友盟 SDK（UMConfigure.getOaid），不再采集本机 OAID；
+     * 返回空字符串由 getCachedLocalMachineDeviceCode 回退至持久化的虚拟 OAID 加密设备码。
+     */
+    private fun getLocalMachineUniqueId(@Suppress("UNUSED_PARAMETER") context: Context): String = ""
 
     @SuppressLint("HardwareIds")
     private fun buildDeviceInfo(

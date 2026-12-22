@@ -57,14 +57,6 @@
 
             </intent-filter>
             <intent-filter>
-                <action android:name="android.intent.action.VIEW" />
-
-                <category android:name="android.intent.category.DEFAULT" />
-                <category android:name="android.intent.category.BROWSABLE" />
-
-                <data android:scheme="um.67d42c1c48ac1b4f87e7edae" />
-            </intent-filter>
-            <intent-filter>
                 <action android:name="${applicationId}.action.OPEN_SIGN" />
 
                 <category android:name="android.intent.category.DEFAULT" />
@@ -106,35 +98,6 @@
         <meta-data
             android:name="com.baidu.lbsapi.API_KEY"
             android:value="${BAIDU_API_KEY}" />
-
-        <meta-data
-            android:name="io.sentry.dsn"
-            android:value="https://8fc14f446faf3ed51b16aafb0fa11799@o4505418205364224.ingest.us.sentry.io/4508976320020480" />
-
-        <meta-data
-            android:name="io.sentry.send-default-pii"
-            android:value="false" />
-        <meta-data
-            android:name="io.sentry.traces.user-interaction.enable"
-            android:value="false" />
-        <meta-data
-            android:name="io.sentry.attach-screenshot"
-            android:value="false" />
-        <meta-data
-            android:name="io.sentry.attach-view-hierarchy"
-            android:value="true" />
-        <meta-data
-            android:name="io.sentry.traces.sample-rate"
-            android:value="0.0" />
-        <meta-data
-            android:name="io.sentry.traces.profiling.sample-rate"
-            android:value="0.0" />
-        <meta-data
-            android:name="io.sentry.traces.profiling.enable-app-start"
-            android:value="false" />
-        <meta-data
-            android:name="io.sentry.tombstone.enable"
-            android:value="true" />
     </application>
 
 </manifest>

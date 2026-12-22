@@ -86,7 +86,7 @@ import org.aquamarine5.brainspark.chaoxingsignfaker.signer.ChaoxingSigner
 import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.ChaoxingPredictableException
 import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.FaceRecognitionImageStatus
 import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.LocalSnackbarHostState
-import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.UMengHelper
+import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.ChaoxingAnalyser
 import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.chaoxingDataStore
 import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.rememberFaceRecognitionData
 import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.saveSelectedLocation
@@ -490,7 +490,7 @@ fun LocationSignScreen(
                             destination = destination,
                             onSigningFinished = { value, _, isOtherUser ->
                                 coroutineScope.launch {
-                                    UMengHelper.onSignLocationEvent(
+                                    ChaoxingAnalyser.onLocationSignEvent(
                                         context,
                                         isOtherUser
                                     )

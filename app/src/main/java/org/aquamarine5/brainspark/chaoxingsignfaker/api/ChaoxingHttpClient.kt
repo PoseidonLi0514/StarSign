@@ -42,7 +42,7 @@ import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.checkPredictable
 import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.checkResponseThrowException
 import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.displaySnackbar
 import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.requirePredictable
-import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.sentryReport
+import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.logUnexpectedError
 import java.security.MessageDigest
 import java.util.Base64
 import java.util.UUID
@@ -400,7 +400,7 @@ class ChaoxingHttpClient internal constructor(
                                         ).show()
                                     }
                                     if (it !is PackageManager.NameNotFoundException)
-                                        it.sentryReport()
+                                        it.logUnexpectedError()
                                     get()
                                 }
                             }

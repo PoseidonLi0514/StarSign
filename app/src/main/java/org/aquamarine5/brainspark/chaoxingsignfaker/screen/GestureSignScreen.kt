@@ -92,7 +92,7 @@ import org.aquamarine5.brainspark.chaoxingsignfaker.signer.ChaoxingGestureSigner
 import org.aquamarine5.brainspark.chaoxingsignfaker.signer.ChaoxingSignHandler
 import org.aquamarine5.brainspark.chaoxingsignfaker.signer.ChaoxingSigner
 import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.LocalSnackbarHostState
-import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.UMengHelper
+import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.ChaoxingAnalyser
 import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.chaoxingDataStore
 import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.displaySnackbar
 import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.saveSelectedLocation
@@ -639,7 +639,7 @@ fun GestureSignScreen(
                             },
                             onSigningFinished = { _, _, isOtherUser ->
                                 coroutineScope.launch {
-                                    UMengHelper.onSignGestureEvent(context, isOtherUser)
+                                    ChaoxingAnalyser.onGestureSignEvent(context, isOtherUser)
                                 }
                                 locationData?.saveSelectedLocation(
                                     context, destination.classId, coroutineScope

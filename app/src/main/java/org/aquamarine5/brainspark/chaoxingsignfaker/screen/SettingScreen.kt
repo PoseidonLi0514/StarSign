@@ -80,26 +80,16 @@ import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.LocalSnackbarHostS
 import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.OnlyAppDevelopedMode
 import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.SignRouteDebugLogger
 import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.UaHeaderDebugLogger
-import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.UMengHelper
 import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.chaoxingDataStore
 import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.displaySnackbar
 import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.isDevelopedMode
-import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.sentryReport
-import org.aquamarine5.brainspark.stackbricks.StackbricksComponent
-import org.aquamarine5.brainspark.stackbricks.StackbricksEventTrigger
-import org.aquamarine5.brainspark.stackbricks.StackbricksService
-import org.aquamarine5.brainspark.stackbricks.StackbricksVersionData
+import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.logUnexpectedError
 
 @Serializable
 object SettingGraphDestination
 
 @Serializable
 object SettingDestination
-
-private const val BYPASS_BLOCKED_CHECKING_KEY = "ggg1215love"
-
-@OnlyAppDevelopedMode
-private const val COMMAND_SET_RANK_COUNT_PREFIX = "setRankCount"
 
 @OnlyAppDevelopedMode
 private const val COMMAND_ALWAYS_FORCE_SIGN_PREFIX = "alwaysForceSign "
@@ -110,7 +100,6 @@ var isAllowExternalQuerySettingTipsRequested by mutableStateOf(false)
 
 @Composable
 fun SettingScreen(
-    stackbricksService: StackbricksService,
     naviToLoginScreen: () -> Unit,
     naviToFavoriteLocationSetting: () -> Unit = {}
 ) {
@@ -127,14 +116,12 @@ fun SettingScreen(
         val displayUserEntity =
             (ChaoxingHttpClient.cloneInstance ?: ChaoxingHttpClient.instance)?.userEntity
         var isShowSignoffDialog by remember { mutableStateOf(false) }
-        var isBypassBlockedChecking by remember { mutableStateOf(false) }
-        var isUnblockDialog by remember { mutableStateOf(false) }
+        var isCommandDialogVisible by remember { mutableStateOf(false) }
         var isIgnoreAllConsistentDeviceCodeComponents by remember { mutableStateOf(false) }
         var isAllowExternalProviderFetchInformation by remember { mutableStateOf(false) }
         var isExternalProviderInformationTipsDialogVisible by remember { mutableStateOf(false) }
         LaunchedEffect(Unit) {
             context.chaoxingDataStore.data.first().apply {
-                isBypassBlockedChecking = bypassBlockedChecking
                 isIgnoreAllConsistentDeviceCodeComponents =
                     preferences.isIgnoreAllConsistentDeviceCodeComponents
                 isAllowExternalProviderFetchInformation =
@@ -144,62 +131,31 @@ fun SettingScreen(
                 isAllowExternalQuerySettingTipsRequested = false
                 isExternalProviderInformationTipsDialogVisible = true
             }
-            launch(Dispatchers.IO) {
-                stackbricksService.deleteTemp()
-            }
         }
-        if (isUnblockDialog) {
-            var inputPassword by remember { mutableStateOf("") }
+        if (isCommandDialogVisible) {
+            var inputCommand by remember { mutableStateOf("") }
             SnackbarAlertDialog(onDismissRequest = {
-                isUnblockDialog = false
+                isCommandDialogVisible = false
             }, title = {
-                Text("输入密码：")
+                Text("输入调试命令：")
             }, text = {
-                TextField(inputPassword, onValueChange = {
-                    inputPassword = it
+                TextField(inputCommand, onValueChange = {
+                    inputCommand = it
                 }, label = {
-                    Text("密码")
+                    Text("命令")
                 })
             }, dismissButton = {
                 OutlinedButton(onClick = {
                     hapticFeedback.performHapticFeedback(HapticFeedbackType.ContextClick)
-                    isUnblockDialog = false
+                    isCommandDialogVisible = false
                 }) {
                     Text("取消")
                 }
             }, confirmButton = {
                 val dialogSnackbarHost = LocalSnackbarHostState.current
                 Button(onClick = {
-                    if (inputPassword == BYPASS_BLOCKED_CHECKING_KEY) {
-                        hapticFeedback.performHapticFeedback(HapticFeedbackType.Confirm)
-                        coroutineScope.launch(Dispatchers.IO) {
-                            isBypassBlockedChecking = true
-                            dialogSnackbarHost.displaySnackbar(
-                                "成功解锁@BypassBlockedChecking",
-                                coroutineScope
-                            )
-                            context.chaoxingDataStore.updateData {
-                                it.toBuilder().setBypassBlockedChecking(true).build()
-                            }
-                        }
-                    } else if (inputPassword.startsWith(COMMAND_SET_RANK_COUNT_PREFIX)) {
-                        inputPassword.substringAfter(COMMAND_SET_RANK_COUNT_PREFIX).toIntOrNull()
-                            ?.let { count ->
-                                coroutineScope.launch(Dispatchers.IO) {
-                                    context.chaoxingDataStore.updateData {
-                                        it.toBuilder().setPreferences(
-                                            it.preferences.toBuilder()
-                                                .setDisplayRankCount(count.coerceAtLeast(5))
-                                        ).build()
-                                    }
-                                    dialogSnackbarHost.displaySnackbar(
-                                        "已设置排行榜显示数量为$count",
-                                        coroutineScope
-                                    )
-                                }
-                            }
-                    } else if (inputPassword.startsWith(COMMAND_ALWAYS_FORCE_SIGN_PREFIX)) {
-                        inputPassword.substringAfter(COMMAND_ALWAYS_FORCE_SIGN_PREFIX)
+                    if (inputCommand.startsWith(COMMAND_ALWAYS_FORCE_SIGN_PREFIX)) {
+                        inputCommand.substringAfter(COMMAND_ALWAYS_FORCE_SIGN_PREFIX)
                             .toBooleanStrictOrNull()
                             ?.let { value ->
                                 coroutineScope.launch(Dispatchers.IO) {
@@ -209,6 +165,7 @@ fun SettingScreen(
                                                 .setAlwaysForceSign(value)
                                         ).build()
                                     }
+                                    isAlwaysForceSign = value
                                     dialogSnackbarHost.displaySnackbar(
                                         "已设置${if (value) "总是强制签到" else "不总是强制签到"}",
                                         coroutineScope
@@ -217,7 +174,7 @@ fun SettingScreen(
                             }
                     } else {
                         dialogSnackbarHost.displaySnackbar(
-                            "密码错误",
+                            "未知命令",
                             coroutineScope
                         )
                     }
@@ -226,49 +183,6 @@ fun SettingScreen(
                 }
             })
         }
-        StackbricksComponent(
-            stackbricksService,
-            trigger = object : StackbricksEventTrigger() {
-                override fun onChannelChanged(isTestChannel: Boolean) {
-                    UMengHelper.onStackbricksTestChannelChangedEvent(
-                        context,
-                        isTestChannel
-                    )
-                }
-
-                override fun onCheckUpdate(isTestChannel: Boolean) {
-                    UMengHelper.onStackbricksCheckUpdateEvent(context)
-                }
-
-                override fun onCheckUpdateOnLaunchChanged(isChecked: Boolean) {
-                    UMengHelper.onStackbricksCheckOnLaunchChangedEvent(
-                        context,
-                        isChecked
-                    )
-                }
-
-                override fun onDownloadPackage() {
-
-                }
-
-                override fun onInstallPackage(
-                    isTestChannel: Boolean,
-                    versionData: StackbricksVersionData
-                ) {
-                    if (isTestChannel)
-                        UMengHelper.onStackbricksInstallTestChannelEvent(
-                            context,
-                            versionData
-                        )
-                    else
-                        UMengHelper.onStackbricksInstallNewestEvent(
-                            context,
-                            versionData
-                        )
-                }
-            }
-        )
-        Spacer(modifier = Modifier.height(8.dp))
         if (isShowSignoffDialog) {
             SnackbarAlertDialog(
                 onDismissRequest = { isShowSignoffDialog = false },
@@ -398,7 +312,7 @@ fun SettingScreen(
                     )
                 }.onFailure {
                     snackbarHostState.displaySnackbar("无法打开链接", coroutineScope)
-                    it.sentryReport()
+                    it.logUnexpectedError()
                 }
             },
             shape = RoundedCornerShape(18.dp),
@@ -454,7 +368,7 @@ fun SettingScreen(
                     })
                 }.onFailure {
                     snackbarHostState.displaySnackbar("无法打开邮件应用", coroutineScope)
-                    it.sentryReport()
+                    it.logUnexpectedError()
                 }
             },
             shape = RoundedCornerShape(18.dp),
@@ -495,51 +409,15 @@ fun SettingScreen(
         }
 
         Spacer(modifier = Modifier.height(8.dp))
-        var clickCount by remember { mutableIntStateOf(0) }
         Text(
             "ChaoxingSignFaker ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})," +
-                    " channel: ${BuildConfig.umengChannel}," +
                     " buildDate: ${BuildConfig.releaseDate}," +
-                    " " +
-                    "${if (isBypassBlockedChecking) " BypassBlockedChecking," else ""} " +
-                    "developed by @aquamarine5, All Rights Reserved.",
+                    " developed by @aquamarine5, All Rights Reserved.",
             fontSize = 10.sp,
             lineHeight = 12.sp,
             color = Color.Gray,
             modifier = Modifier.clickable {
-                if (isBypassBlockedChecking || clickCount++ == 0) {
-                    val clipboard =
-                        context.getSystemService(ClipboardManager::class.java)?.primaryClip?.getItemAt(
-                            0
-                        )?.text
-                    if (clipboard == BYPASS_BLOCKED_CHECKING_KEY) {
-                        isBypassBlockedChecking = true
-                        snackbarHostState.displaySnackbar(
-                            "成功解锁@BypassBlockedChecking",
-                            coroutineScope
-                        )
-                        coroutineScope.launch(Dispatchers.IO) {
-                            context.chaoxingDataStore.updateData {
-                                it.toBuilder().setBypassBlockedChecking(true).build()
-                            }
-                        }
-                    } else {
-                        isUnblockDialog = true
-                    }
-                } else if (clickCount >= 2)
-                    Intent(
-                        Intent.ACTION_VIEW,
-                        "orpheus://playlist/13697614404".toUri()
-                    ).apply {
-                        flags = Intent.FLAG_ACTIVITY_NEW_TASK
-
-                        if (context.packageManager.resolveActivity(this, 0) != null) {
-                            context.startActivity(this)
-                        } else {
-                            this.data = "https://music.163.com/playlist?id=13697614404".toUri()
-                            context.startActivity(this)
-                        }
-                    }
+                isCommandDialogVisible = true
             }
         )
         var isUiDevelopedMode by remember { mutableStateOf(isDevelopedMode) }
@@ -788,7 +666,7 @@ fun SettingScreen(
                                 "导出日志失败：${throwable.message ?: throwable.javaClass.simpleName}",
                                 coroutineScope
                             )
-                            throwable.sentryReport()
+                            throwable.logUnexpectedError()
                         }
                     }
                 }) {
@@ -810,7 +688,7 @@ fun SettingScreen(
                                 "清空日志失败：${throwable.message ?: throwable.javaClass.simpleName}",
                                 coroutineScope
                             )
-                            throwable.sentryReport()
+                            throwable.logUnexpectedError()
                         }
                     }
                 }) {
@@ -832,7 +710,7 @@ fun SettingScreen(
                                 "导出 UA 日志失败：${throwable.message ?: throwable.javaClass.simpleName}",
                                 coroutineScope
                             )
-                            throwable.sentryReport()
+                            throwable.logUnexpectedError()
                         }
                     }
                 }) {
@@ -854,7 +732,7 @@ fun SettingScreen(
                                 "清空 UA 日志失败：${throwable.message ?: throwable.javaClass.simpleName}",
                                 coroutineScope
                             )
-                            throwable.sentryReport()
+                            throwable.logUnexpectedError()
                         }
                     }
                 }) {

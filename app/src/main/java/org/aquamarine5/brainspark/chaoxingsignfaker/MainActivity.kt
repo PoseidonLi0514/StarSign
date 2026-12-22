@@ -90,8 +90,6 @@ import coil3.network.okhttp.OkHttpNetworkFetcherFactory
 import coil3.request.crossfade
 import com.baidu.location.LocationClient
 import com.baidu.mapapi.SDKInitializer
-import com.umeng.analytics.MobclickAgent
-import io.sentry.android.core.SentryAndroid
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -143,30 +141,17 @@ import org.aquamarine5.brainspark.chaoxingsignfaker.screen.WelcomeScreen
 import org.aquamarine5.brainspark.chaoxingsignfaker.screen.isAllowExternalQuerySettingTipsRequested
 import org.aquamarine5.brainspark.chaoxingsignfaker.screen.isAlwaysForceSign
 import org.aquamarine5.brainspark.chaoxingsignfaker.ui.theme.ChaoxingSignFakerTheme
-import org.aquamarine5.brainspark.chaoxingsignfaker.ui.theme.Orange
 import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.ChaoxingAnalyser
-import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.ChaoxingParseDataException
 import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.ChaoxingPredictableException
 import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.LocalImageLoader
 import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.LocalSnackbarHostState
 import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.SignRouteDebugLogger
 import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.UaHeaderDebugLogger
-import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.UMengHelper
 import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.chaoxingDataStore
 import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.isDevelopedMode
+import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.logUnexpectedError
 import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.requirePredictable
-import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.sentryReport
 import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.toastReport
-import org.aquamarine5.brainspark.stackbricks.StackbricksPolicy
-import org.aquamarine5.brainspark.stackbricks.StackbricksService
-import org.aquamarine5.brainspark.stackbricks.providers.cloudflare.CloudflareConfiguration
-import org.aquamarine5.brainspark.stackbricks.providers.cloudflare.CloudflareMessageProvider
-import org.aquamarine5.brainspark.stackbricks.providers.cloudflare.CloudflarePackageProvider
-import org.aquamarine5.brainspark.stackbricks.providers.qiniu.QiniuConfiguration
-import org.aquamarine5.brainspark.stackbricks.providers.qiniu.QiniuMessageProvider
-import org.aquamarine5.brainspark.stackbricks.rememberStackbricksStatus
-import java.security.MessageDigest
-import java.util.concurrent.TimeUnit
 import kotlin.reflect.typeOf
 
 class MainActivity : ComponentActivity() {
@@ -185,69 +170,10 @@ class MainActivity : ComponentActivity() {
         pendingSignRequest = intent.parseExternalSignRequest()
         isPendingOpenAllowExternalQuerySetting =
             intent.isOpenSettingToAllowExternalQueryPermission()
-        @Suppress("DEPRECATION")
-        val versionData = packageManager.getPackageInfo(
-            packageName,
-            (PackageManager.GET_META_DATA or (if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) PackageManager.GET_SIGNING_CERTIFICATES else PackageManager.GET_SIGNATURES))
-        )
-        val verifiedSignature = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            versionData.signingInfo?.apkContentsSigners
-        } else {
-            @Suppress("DEPRECATION")
-            versionData.signatures
-        }?.joinToString {
-            MessageDigest.getInstance("SHA-256").digest(it.toByteArray())
-                .joinToString("") { (it.toInt() and 0xff).toString(16).padStart(2, '0') }
-        }
-        SentryAndroid.init(this) { options ->
-            if (Debug.isDebuggerConnected()) {
-                options.isEnabled = false
-            }
-
-            options.setTracePropagationTargets(emptyList<String>())
-
-            val versionName = versionData.versionName!!
-            if (versionName.contains("rc"))
-                options.environment = "rc"
-            else if (versionName.contains("beta"))
-                options.environment = "beta"
-            else if (versionName.contains("alpha")) {
-                options.environment = "alpha"
-                options.isAnrEnabled = false
-            } else
-                options.environment = "stable"
-            val ignoreExceptions = listOf(
-                "ChaoxingGetUserInfoException",
-                "NoAvailableManifestException",
-                "NoAvailablePackageException",
-                "ForgottenCoroutineScopeException",
-                "LeftCompositionCancellationException",
-                "SocketTimeoutException",
-                "UnknownHostException",
-                "ConnectException",
-                "SSLHandshakeException",
-                "SocketException"
-            )
-            options.beforeSend = { event, _ ->
-                event.setExtra("sign", verifiedSignature)
-                if (ignoreExceptions.contains(event.throwable?.javaClass?.simpleName)) {
-                    null
-                } else {
-                    (event.throwable as? ChaoxingParseDataException)?.let {
-                        event.setExtra("data", it.data ?: "empty")
-                    }
-                    event
-                }
-            }
-        }
-        UMengHelper.preInit(this)
         enableEdgeToEdge()
         setContent {
             val hapticFeedback = LocalHapticFeedback.current
             val navController = rememberNavController()
-            var isNewVersionAvailable by remember {
-                mutableStateOf(false)
-            }
             var destination by remember { mutableStateOf<Any?>(null) }
             LaunchedEffect(destination) {
                 val loginDestination = destination as? LoginDestination ?: return@LaunchedEffect
@@ -258,7 +184,7 @@ class MainActivity : ComponentActivity() {
                         popUpTo(navController.graph.id) { inclusive = true }
                     }
                 }.onFailure {
-                    it.sentryReport()
+                    it.logUnexpectedError()
                 }
             }
             val snackbarHostState = remember { SnackbarHostState() }
@@ -342,7 +268,7 @@ class MainActivity : ComponentActivity() {
                                                             }
                                                         }
                                                     }.onFailure {
-                                                        it.sentryReport()
+                                                        it.logUnexpectedError()
                                                         it.printStackTrace()
                                                     }
                                                 }
@@ -358,32 +284,12 @@ class MainActivity : ComponentActivity() {
 
                                                 Column {
                                                     Spacer(modifier = Modifier.size(1.5.dp))
-                                                    BadgedBox(badge = {
-                                                        if (item.name == "设置" && isNewVersionAvailable) {
-                                                            Box(contentAlignment = Alignment.Center) {
-                                                                Badge(
-                                                                    containerColor = MaterialTheme.colorScheme.primaryContainer,
-                                                                    modifier = Modifier
-                                                                        .size(16.dp)
-                                                                        .zIndex(0f)
-                                                                )
-                                                                Badge(
-                                                                    containerColor = Orange,
-                                                                    modifier = Modifier
-                                                                        .size(10.dp)
-                                                                        .zIndex(10f)
-                                                                )
-                                                            }
-                                                        }
-                                                    }) {
-                                                        Icon(
-                                                            painterResource(item.iconRes),
-                                                            contentDescription = item.name,
-                                                            modifier = Modifier.size(26.dp),
-                                                            tint = iconColor
-                                                        )
-                                                    }
-
+                                                    Icon(
+                                                        painterResource(item.iconRes),
+                                                        contentDescription = item.name,
+                                                        modifier = Modifier.size(26.dp),
+                                                        tint = iconColor
+                                                    )
                                                 }
                                             },
                                             label = {
@@ -403,48 +309,6 @@ class MainActivity : ComponentActivity() {
                             }
                         }
                     ) { innerPadding ->
-                        val state = rememberStackbricksStatus()
-                        val stackbricksService = remember {
-                            val client = OkHttpClient.Builder()
-                                .callTimeout(20, TimeUnit.MINUTES)
-                                .readTimeout(20, TimeUnit.MINUTES)
-                                .writeTimeout(20, TimeUnit.MINUTES)
-                                .retryOnConnectionFailure(true)
-                                .build()
-                            val cloudflareConfiguration = CloudflareConfiguration(
-                                possibleConfigurations = listOf(
-                                    "cdn2.aquamarine5.fun" to "chaoxingsignfaker_stackbricks_manifest.json",
-                                ),
-                                defaultBaseUrl = "https://cdn2.aquamarine5.fun",
-                                okHttpClient = client
-                            )
-                            val qiniuConfiguration = QiniuConfiguration(
-                                possibleConfigurations = listOf(
-                                    "cdn.aquamarine5.fun" to "chaoxingsignfaker_stackbricks_manifest.json",
-                                    "cdn.aquamarine5.top" to "chaoxingsignfaker_stackbricks_manifest.json",
-                                    "cdn.aquamarine5.vip" to "chaoxingsignfaker_stackbricks_manifest.json",
-                                ),
-                                referer = "http://cdn.aquamarine5.fun/",
-                                okHttpClient = client
-                            )
-                            StackbricksService(
-                                this,
-                                possibleMessageProvider = listOf(
-                                    QiniuMessageProvider(qiniuConfiguration),
-                                    CloudflareMessageProvider(cloudflareConfiguration),
-                                ),
-                                possiblePackageProvider = listOf(
-                                    CloudflarePackageProvider(cloudflareConfiguration),
-//                                    QiniuPackageProvider(qiniuConfiguration),
-                                ),
-                                state = state,
-                                stackbricksPolicy = StackbricksPolicy(
-                                    versionName = BuildConfig.VERSION_NAME,
-                                    isAllowedToDisableCheckUpdateOnLaunch = false,
-                                    isForceInstallValueCallback = false,
-                                ),
-                            )
-                        }
                         Column(
                             modifier = Modifier
                                 .background(MaterialTheme.colorScheme.background)
@@ -477,7 +341,6 @@ class MainActivity : ComponentActivity() {
                                             datastore.faceRecognitionConfiguresMap.mapValues { it.value.imagesList }
                                         )
                                         if (datastore.agreeTerms) {
-                                            UMengHelper.init(applicationContext)
                                             LocationClient.setAgreePrivacy(true)
                                             SDKInitializer.setAgreePrivacy(applicationContext, true)
                                         }
@@ -499,18 +362,7 @@ class MainActivity : ComponentActivity() {
                                                         )
                                                         return@runCatching SignGraphDestination
                                                     }.onSuccess {
-                                                        launch {
-                                                            runCatching {
-                                                                ChaoxingAnalyser.setupStateAnalyser(
-                                                                    datastore
-                                                                )
-                                                                ChaoxingAnalyser.checkAndUploadAnalyserRankData(
-                                                                    applicationContext
-                                                                )
-                                                            }.onFailure {
-                                                                it.sentryReport()
-                                                            }
-                                                        }
+                                                        ChaoxingAnalyser.setupStateAnalyser(datastore)
                                                     }.getOrElse {
                                                         it.printStackTrace()
                                                         withContext(Dispatchers.Main) {
@@ -622,27 +474,13 @@ class MainActivity : ComponentActivity() {
                                                 composable<CourseListDestination> { entry ->
                                                     CourseListScreen(
                                                         entry.toRoute(),
-                                                        stackbricksService,
                                                         navToDetailDestination = {
                                                             navController.navigate(it)
-                                                        },
-                                                        onNewVersionAvailable = {
-                                                            isNewVersionAvailable = true
                                                         },
                                                         navToSignActivityDestination = {
                                                             navController.navigate(it)
                                                         },
-                                                        navToSettingDestination = {
-                                                            navController.navigate(
-                                                                SettingDestination
-                                                            ) {
-                                                                popUpTo<CourseListDestination> {
-                                                                    inclusive = true
-                                                                    saveState = true
-                                                                }
-                                                                restoreState = true
-                                                            }
-                                                        }, navToLoginDestination = {
+                                                        navToLoginDestination = {
                                                             navController.navigate(
                                                                 LoginDestination(
                                                                     failureNetworkRedirectPhoneNumber = ChaoxingHttpClient.instance?.phoneNumber
@@ -812,7 +650,6 @@ class MainActivity : ComponentActivity() {
                                             navigation<SettingGraphDestination>(startDestination = SettingDestination) {
                                                 composable<SettingDestination> {
                                                     SettingScreen(
-                                                        stackbricksService,
                                                         naviToLoginScreen = {
                                                             navController.navigate(LoginDestination()) {
                                                                 popUpTo<SettingDestination> {
@@ -871,7 +708,7 @@ class MainActivity : ComponentActivity() {
                                             }
 
                                             composable<LoginDestination> {
-                                                LoginPage(it.toRoute(), stackbricksService) {
+                                                LoginPage(it.toRoute()) {
                                                     navController.navigate(CourseListDestination()) {
                                                         popUpTo<LoginDestination> {
                                                             inclusive = true
@@ -901,7 +738,7 @@ class MainActivity : ComponentActivity() {
                                                     launchSingleTop = true
                                                 }
                                             }.onFailure {
-                                                it.sentryReport()
+                                                it.logUnexpectedError()
                                                 it.printStackTrace()
                                             }
                                         }
@@ -1057,25 +894,5 @@ class MainActivity : ComponentActivity() {
             isPendingOpenAllowExternalQuerySetting = true
         }
         super.onNewIntent(intent)
-    }
-
-    override fun onResume() {
-        MobclickAgent.onResume(this)
-        super.onResume()
-    }
-
-    override fun onPause() {
-        MobclickAgent.onPause(this)
-        super.onPause()
-    }
-
-    override fun onStop() {
-        MobclickAgent.onKillProcess(this)
-        super.onStop()
-    }
-
-    override fun onDestroy() {
-        MobclickAgent.onKillProcess(this)
-        super.onDestroy()
     }
 }

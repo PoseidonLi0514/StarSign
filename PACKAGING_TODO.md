@@ -34,24 +34,21 @@
 - [x] 将 AK 改为从 `local.properties` / 环境变量读取并通过 `manifestPlaceholders` 注入 `AndroidManifest.xml`。
 
 ### 1.2 剥离上游自动更新源（Stackbricks）与上游域名白名单
-- **现状**：
-  - `MainActivity.kt:407-445` 与 `SettingScreen.kt:229` 接入了原上游的 `StackbricksService`，启动或手动检查更新会拉取 `cdn2.aquamarine5.fun` / `cdn.aquamarine5.{fun,top,vip}` 的 `chaoxingsignfaker_stackbricks_manifest.json`，可能误提示下载安装原版 APK。
-  - `app/build.gradle:10,22-72,185` 与 `settings.gradle:9-19,37-46` 保留了 `stackbricks` 插件、七牛/Cloudflare 发布配置及上游旧更新日志（且依赖 `GHP_TOKEN` 环境变量访问 GitHub Packages）。
-  - `app/src/main/res/xml/network_security_config.xml:8-12` 仍放行 `aquamarine5.{fun,top,vip}` 明文 HTTP。
-- [ ] 下线或替换为自有更新机制（例如暂先移除启动检查更新弹窗，或改为查询 `PoseidonLi0514/StarSign` 的 GitHub Releases）。
-- [ ] 清理 `app/build.gradle` 中的 `stackbricksConfig`（含原上游 changelog）及 `settings.gradle` 中不再需要的上游仓库凭证配置。
-- [ ] 清理 `app/src/main/res/xml/network_security_config.xml` 中的 `aquamarine5.*` 明文域名规则。
+- **现状**：已下线 Stackbricks 自动更新服务、Gradle 插件与七牛/Cloudflare 发布配置，移除了 `settings.gradle` 中的上游 GitHub Packages 凭证配置（`GHP_TOKEN`），移除了启动/登录/设置页的更新检查与弹窗，并清理了 `network_security_config.xml` 中对 `aquamarine5.*` 的明文 HTTP 放行规则（后续如需自动更新，可在 P1 确定版本与发版规范后再接入 `PoseidonLi0514/StarSign` 的 GitHub Releases）。
+- [x] 下线或替换为自有更新机制（已先移除 Stackbricks 更新源与启动检查更新弹窗）。
+- [x] 清理 `app/build.gradle` 中的 `stackbricksConfig`（含原上游 changelog）及 `settings.gradle` 中不再需要的上游仓库凭证配置。
+- [x] 清理 `app/src/main/res/xml/network_security_config.xml` 中的 `aquamarine5.*` 明文域名规则。
 
 ### 1.3 清理原上游遥测、崩溃上报、排行榜与远程黑名单
 - **现状**：
-  - **Sentry**：`app/src/main/AndroidManifest.xml:110-136` 硬编码原上游 DSN，`app/build.gradle:12,16-20` 绑定 `org = "aquamarine5"` / `projectName = "chaoxingsignfaker"`，崩溃日志会上报到原上游账号。
-  - **友盟（UMeng）**：`UMengHelper.kt:18` 硬编码 `API_KEY = "67d42c1c48ac1b4f87e7edae"`，`AndroidManifest.xml:65` 保留 `um.67d42c1c48ac1b4f87e7edae` scheme，`app/build.gradle:125,132,186-187` 仍携带友盟依赖与 `umengChannel`。
-  - **上游 Supabase 排行榜**：`ChaoxingAnalyser.kt:32-37` 硬编码上游 Supabase Endpoint/Key，`MainActivity.kt:504-507` 与 `SettingScreen.kt:386`（`AnalyserCard`）会读写上游排行榜数据库。
-  - **上游远程封禁名单**：`CourseListScreen.kt:475` 包裹了 `BlockedContent`，启动时请求 `http://cdn.aquamarine5.fun/chaoxingsignfaker_banlist.json`。
-- [ ] 移除或禁用原上游 Sentry DSN 与 Gradle 插件配置（如需崩溃收集，再替换为自有 DSN 或仅本地日志）。
-- [ ] 移除友盟 SDK 依赖、`UMengHelper` 上报调用及 `AndroidManifest.xml` 中的 `um.*` intent-filter（注意保留 `ChaoxingSigner.kt:651-654` 复用的纯 `md5` 工具方法，迁走或保留独立函数）。
-- [ ] 剥离 `ChaoxingAnalyser` 对上游 Supabase 的读写及设置页 `AnalyserCard`（或改为纯本地签到统计卡片）。
-- [ ] 移除 `BlockedContent` 对 `cdn.aquamarine5.fun/chaoxingsignfaker_banlist.json` 的远程拉取。
+  - **Sentry**：已移除 `app/build.gradle` 的 `io.sentry.android.gradle` 插件与 `sentry` 块、`AndroidManifest.xml` 中全部 `io.sentry.*` 配置与 `MainActivity.kt` 的 `SentryAndroid.init`，并将 `Throwable.sentryReport()` 替换为纯本地 Logcat 记录的 `Throwable.logUnexpectedError()`（保留协程 `CancellationException` 传播）。
+  - **友盟（UMeng）**：已移除 `com.umeng.umsdk:common` / `asms` 依赖、`BuildConfig.umengChannel`、`AndroidManifest.xml` 的 `um.*` intent-filter、所有 `UMengHelper` / `MobclickAgent` / `UMConfigure.getOaid` 调用（主账号设备码沿用既有持久化虚拟 OAID 加密回退机制），并将 `ChaoxingSigner` 复用的纯 `md5` 迁移至 `utilities/HashHelper.kt`。
+  - **上游 Supabase 排行榜**：已移除 `ChaoxingAnalyser` 对上游 Supabase 的全部读写与排行榜实体类，将 `AnalyserCard` 精简为纯本地签到次数统计卡片（数据仅读写本地 Proto DataStore）。
+  - **上游远程封禁名单**：已移除 `BlockedContent` 及其对 `cdn.aquamarine5.fun/chaoxingsignfaker_banlist.json` 的远程拉取，并清理了设置页已失效的 `BypassBlockedChecking` / `setRankCount` 隐藏命令。
+- [x] 移除或禁用原上游 Sentry DSN 与 Gradle 插件配置（改为仅本地日志记录）。
+- [x] 移除友盟 SDK 依赖、`UMengHelper` 上报调用及 `AndroidManifest.xml` 中的 `um.*` intent-filter（已将纯 `md5` 工具方法迁移至 `utilities/HashHelper.kt`）。
+- [x] 剥离 `ChaoxingAnalyser` 对上游 Supabase 的读写及设置页 `AnalyserCard`（已改为纯本地签到统计卡片）。
+- [x] 移除 `BlockedContent` 对 `cdn.aquamarine5.fun/chaoxingsignfaker_banlist.json` 的远程拉取。
 
 ---
 
@@ -76,7 +73,7 @@
 - [ ] **首次启动欢迎/免责页**（`app/src/main/java/.../screen/WelcomeScreen.kt:59-113`）：
   - 替换标题「欢迎使用随地大小签APP」及正文「随地大小签（ChaoxingSignFaker）」；
   - 将开源协议说明从 `GPL-3.0` 与实际仓库的 `AGPL-3.0`（`LICENSE` / `README.md`）对齐，按 AGPL-3.0 保留原上游归属声明；
-  - 根据第 1 节实际保留的 SDK 同步更新「第三方信息共享清单」（移除已删掉的友盟/Sentry 说明）。
+  - 第三方信息共享清单中已随 P0 移除友盟/Sentry 说明，P2 时随欢迎页整体文案统一复核。
 - [ ] **登录页**（`app/src/main/java/.../screen/LoginScreen.kt:104-113,255-311`）：
   - 替换顶部标题「随地大小签（ChaoxingSignFaker）」、反馈邮箱 `aquamarine5forever@gmail.com` 与底部版本信息文案。
 - [ ] **设置页**（`app/src/main/java/.../screen/SettingScreen.kt:389-506`）：
@@ -108,10 +105,10 @@
 - [ ] **应用默认配色与资源**：检查 `ui/theme/Theme.kt`、`Color.kt` 与 `res/values/colors.xml`（当前为默认模板紫色），按需定一套贴合 StarSign 星空金紫风格的 fallback 配色（Android 12+ 仍可保留 Dynamic Color）。
 
 ### 4.2 清理已弃用的上游视觉/静态资源
-- [ ] 清理未再挂载的赞助组件与静态图（已确认 UI 无调用）：
+- [x] 清理未再挂载的赞助组件与静态图（已确认 UI 无调用，随 P0 清理上游域名与友盟引用一并删除）：
   - `app/src/main/res/raw/img_sponsor.jpg`（约 114 KB）
   - `components/SponsorCard.kt`、`components/SponsorAlertDialog.kt`、`components/SponsorPopupDialog.kt`
-- [ ] 若第 1 节移除友盟/Sentry，同步清理未被引用的 `res/drawable/ic_umeng.xml`、`res/drawable/ic_sentry.xml` 等图标资源。
+- [x] 随第 1 节移除友盟/Sentry/Stackbricks/黑名单/排行榜，已同步清理未被引用的 `res/drawable/ic_umeng.xml`、`res/drawable/ic_sentry.xml`、`ic_user_lock.xml`、`ic_chart_line.xml`、`ic_circle_arrow_up.xml`、`ic_arrow_big_up_dash.xml`。
 
 ### 4.3 仓库外包装与自动化（可选）
 - [ ] 整理根目录历史参考文档（`captured_sign_fields.md`、`qrcode_location_sign_capture.md`、`UNFIXED_SIGN_RISKS.md`、`UPSTREAM_1_21_SIGNING_DIFF.md`），可归档至 `docs/` 目录保持仓库根目录清爽。

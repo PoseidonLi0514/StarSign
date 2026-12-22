@@ -27,7 +27,7 @@ import org.aquamarine5.brainspark.chaoxingsignfaker.datastore.ChaoxingSignFakerD
 import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.SignRouteDebugLogger
 import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.UaHeaderDebugLogger
 import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.chaoxingDataStore
-import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.sentryReport
+import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.logUnexpectedError
 import java.util.Locale
 import java.util.concurrent.TimeUnit
 
@@ -109,7 +109,7 @@ open class ChaoxingHttpRequester internal constructor(
             true
         }.getOrElse { throwable ->
             if (throwable is CancellationException) throw throwable
-            throwable.sentryReport()
+            throwable.logUnexpectedError()
             false
         }
     }

@@ -10,7 +10,6 @@ import android.content.Context
 import android.widget.Toast
 import com.alibaba.fastjson2.JSONArray
 import com.alibaba.fastjson2.JSONObject
-import io.sentry.Sentry
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl.Companion.toHttpUrl
@@ -20,6 +19,7 @@ import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.ChaoxingParseDataE
 import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.OnlyAppDevelopedMode
 import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.checkResponse
 import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.checkResponseThrowException
+import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.logUnexpectedError
 
 object ChaoxingCourseHelper {
     private val URL_COURSE_LIST =
@@ -135,13 +135,11 @@ object ChaoxingCourseHelper {
                     )
                 )
             }.getOrElse {
-                Sentry.captureException(
-                    ChaoxingParseDataException(
-                        "课程数据解析失败: ${it.message}",
-                        it,
-                        course.toJSONString()
-                    )
-                )
+                ChaoxingParseDataException(
+                    "课程数据解析失败: ${it.message}",
+                    it,
+                    course.toJSONString()
+                ).logUnexpectedError("ChaoxingCourseHelper")
             }
         }
     }

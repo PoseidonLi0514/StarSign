@@ -120,13 +120,13 @@ import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.ChaoxingPredictabl
 import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.FaceRecognitionImageStatus
 import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.LocalImageLoader
 import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.LocalSnackbarHostState
-import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.UMengHelper
+import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.ChaoxingAnalyser
 import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.chaoxingDataStore
 import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.displaySnackbar
 import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.isDevelopedMode
 import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.rememberFaceRecognitionData
 import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.saveSelectedLocation
-import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.sentryReport
+import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.logUnexpectedError
 import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.snackbarReport
 import kotlin.coroutines.resume
 import kotlin.time.Duration.Companion.seconds
@@ -477,7 +477,7 @@ fun QRCodeSignScreen(
                             },
                             onSigningFinished = { _, _, isOtherUser ->
                                 coroutineScope.launch {
-                                    UMengHelper.onSignQRCodeEvent(
+                                    ChaoxingAnalyser.onQRCodeSignEvent(
                                         context,
                                         isOtherUser
                                     )
@@ -1084,7 +1084,7 @@ fun QRCodeSignScreen(
                                                     "ChaoxingQRCodeSigner",
                                                     exception.rawValue
                                                 )
-                                            } ?: it.sentryReport()
+                                            } ?: it.logUnexpectedError()
                                             isQRCodeIllegal = true
                                             qrcodeIllegalText =
                                                 it.message ?: "二维码解析失败，不是正确码。"
@@ -1173,7 +1173,7 @@ fun QRCodeSignScreen(
                                         it.printStackTrace()
                                         (it as? ChaoxingQRCodeSigner.QRCodeParseException).let { exception ->
                                             if (exception == null)
-                                                it.sentryReport()
+                                                it.logUnexpectedError()
                                             else {
                                                 if (isDevelopedMode)
                                                     snackbarHost.displaySnackbar(

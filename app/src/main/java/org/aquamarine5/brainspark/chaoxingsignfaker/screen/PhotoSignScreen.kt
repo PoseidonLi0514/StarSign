@@ -91,7 +91,7 @@ import org.aquamarine5.brainspark.chaoxingsignfaker.entity.SignDestination
 import org.aquamarine5.brainspark.chaoxingsignfaker.signer.ChaoxingPhotoSigner
 import org.aquamarine5.brainspark.chaoxingsignfaker.signer.ChaoxingSignHandler
 import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.LocalSnackbarHostState
-import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.UMengHelper
+import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.ChaoxingAnalyser
 import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.decodePhotoBitmap
 import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.randomizeStylizeImage
 import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.snackbarReport
@@ -322,7 +322,7 @@ fun PhotoSignScreen(
                                         destination = destination,
                                         onSigningFinished = { _, _, isOtherUser ->
                                             coroutineScope.launch {
-                                                UMengHelper.onSignClickEvent(
+                                                ChaoxingAnalyser.onClickSignEvent(
                                                     context,
                                                     isOtherUser
                                                 )
@@ -541,7 +541,7 @@ fun PhotoSignScreen(
                                                 },
                                                 onSigningFinished = { _, _, isOtherUser ->
                                                     coroutineScope.launch {
-                                                        UMengHelper.onSignPhotoEvent(
+                                                        ChaoxingAnalyser.onPhotoSignEvent(
                                                             context,
                                                             isOtherUser
                                                         )
@@ -852,7 +852,7 @@ fun PhotoSignScreen(
                                                                         }
                                                                     }
                                                             } else isSignSuccess = true
-                                                            UMengHelper.onSignPhotoEvent(
+                                                            ChaoxingAnalyser.onPhotoSignEvent(
                                                                 context
                                                             )
                                                         }
