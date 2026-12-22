@@ -79,6 +79,7 @@ def customKeystorePath = localProperties.getProperty("signing.storeFile") ?: Sys
 def customKeystorePassword = localProperties.getProperty("signing.storePassword") ?: System.getenv("keystorePassword")
 def customKeyAlias = localProperties.getProperty("signing.keyAlias") ?: System.getenv("KEYSTORE_ALIAS") ?: "myrelease"
 def customKeyPassword = localProperties.getProperty("signing.keyPassword") ?: System.getenv("keystorePassword")
+def baiduApiKey = localProperties.getProperty("baidu.apiKey") ?: System.getenv("BAIDU_API_KEY") ?: ""
 
 android {
     namespace = "org.aquamarine5.brainspark.chaoxingsignfaker"
@@ -96,6 +97,9 @@ android {
         versionName = "1.20.1-stable-261130"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        manifestPlaceholders = [
+                BAIDU_API_KEY: baiduApiKey
+        ]
     }
 
     signingConfigs {

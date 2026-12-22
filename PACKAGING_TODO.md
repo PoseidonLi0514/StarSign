@@ -1,0 +1,119 @@
+# StarSign 外包装与品牌去耦 TODO
+
+> 说明：本清单**仅涵盖非核心业务逻辑的“外包装”事项**（品牌信息、图标/视觉、第三方服务/Key、构建与发版包装、界面可见文案与外部链接），与 [`TODO.md`](./TODO.md)（批量代签风控与底层协议修复）相互独立；暂不涉及核心代码架构拆包与目录骨架重构。
+
+## 已完成项
+- [x] 工程名改为 `StarSign`（`settings.gradle` `rootProject.name`）
+- [x] 桌面显示名改为 `💰ZXD`（`app/src/main/res/values/strings.xml` `app_name`）
+- [x] 替换应用图标，补全 Android 自适应图标（`mipmap-anydpi-v26/ic_launcher*.xml` + 五档分辨率 `ic_launcher` / `ic_launcher_round` / `ic_launcher_background` / `ic_launcher_foreground`）
+- [x] 应用包名 `applicationId` 切换为 `io.starsign.app`（`app/build.gradle`）
+- [x] 隔离 Manifest 权限、`coursesProvider` 的 `authorities` 与外部 Intent Action（`${applicationId}.*` + `BuildConfig.APPLICATION_ID`），支持与原版共存安装
+- [x] 移除 `MainActivity.kt` 与 `ImportOtherUserActivity.kt` 中上游残留的改名/改包名强退校验
+
+---
+
+## 总览与推荐顺序
+
+| 优先级 | 分组 | 核心目标 |
+| --- | --- | --- |
+| **P0（最优先）** | 外部 SDK 密钥与上游后台剥离 | 解决百度地图鉴权失效、防止向原上游后台/更新源发请求或误装原版 APK |
+| **P1（高）** | 版本号、签名配置与发版产物包装 | 建立 StarSign 独立版本号、自有签名配置与规范 APK 产物命名 |
+| **P2（中）** | App 内可见品牌文案、链接与导出目录 | 清理所有用户可见的「随地大小签 / ChaoxingSignFaker / @aquamarine5」痕迹 |
+| **P3（低 / 体验增强）** | 视觉包装与仓库工程化 | 主题名/启动屏/Monochrome 图标、无用资源瘦身、GitHub Actions 构建流 |
+
+---
+
+## 1. [P0] 外部 SDK Key 替换与上游第三方服务剥离
+
+> 这一组最影响**实际安装运行体验与隐私纯净度**（与 `AGENTS.md` 中“不向上游上报 PII/遥测”一致）。
+
+### 1.1 百度地图 SDK Key 重新绑定（影响定位与地图选点）
+- **现状**：原 `app/src/main/AndroidManifest.xml` 硬编码的 AK 已改为通过 `local.properties`（`baidu.apiKey` / 环境变量 `BAIDU_API_KEY`）经 `manifestPlaceholders` 注入，且已在百度地图控制台绑定 `io.starsign.app` 与当前签名 SHA1。
+- **涉及文件**：`app/src/main/AndroidManifest.xml`、`app/build.gradle`、`local.properties`（已忽略）
+- [x] 在百度地图开放平台为 `io.starsign.app` + 自有签名 SHA1 绑定 Android AK。
+- [x] 将 AK 改为从 `local.properties` / 环境变量读取并通过 `manifestPlaceholders` 注入 `AndroidManifest.xml`。
+
+### 1.2 剥离上游自动更新源（Stackbricks）与上游域名白名单
+- **现状**：
+  - `MainActivity.kt:407-445` 与 `SettingScreen.kt:229` 接入了原上游的 `StackbricksService`，启动或手动检查更新会拉取 `cdn2.aquamarine5.fun` / `cdn.aquamarine5.{fun,top,vip}` 的 `chaoxingsignfaker_stackbricks_manifest.json`，可能误提示下载安装原版 APK。
+  - `app/build.gradle:10,22-72,185` 与 `settings.gradle:9-19,37-46` 保留了 `stackbricks` 插件、七牛/Cloudflare 发布配置及上游旧更新日志（且依赖 `GHP_TOKEN` 环境变量访问 GitHub Packages）。
+  - `app/src/main/res/xml/network_security_config.xml:8-12` 仍放行 `aquamarine5.{fun,top,vip}` 明文 HTTP。
+- [ ] 下线或替换为自有更新机制（例如暂先移除启动检查更新弹窗，或改为查询 `PoseidonLi0514/StarSign` 的 GitHub Releases）。
+- [ ] 清理 `app/build.gradle` 中的 `stackbricksConfig`（含原上游 changelog）及 `settings.gradle` 中不再需要的上游仓库凭证配置。
+- [ ] 清理 `app/src/main/res/xml/network_security_config.xml` 中的 `aquamarine5.*` 明文域名规则。
+
+### 1.3 清理原上游遥测、崩溃上报、排行榜与远程黑名单
+- **现状**：
+  - **Sentry**：`app/src/main/AndroidManifest.xml:110-136` 硬编码原上游 DSN，`app/build.gradle:12,16-20` 绑定 `org = "aquamarine5"` / `projectName = "chaoxingsignfaker"`，崩溃日志会上报到原上游账号。
+  - **友盟（UMeng）**：`UMengHelper.kt:18` 硬编码 `API_KEY = "67d42c1c48ac1b4f87e7edae"`，`AndroidManifest.xml:65` 保留 `um.67d42c1c48ac1b4f87e7edae` scheme，`app/build.gradle:125,132,186-187` 仍携带友盟依赖与 `umengChannel`。
+  - **上游 Supabase 排行榜**：`ChaoxingAnalyser.kt:32-37` 硬编码上游 Supabase Endpoint/Key，`MainActivity.kt:504-507` 与 `SettingScreen.kt:386`（`AnalyserCard`）会读写上游排行榜数据库。
+  - **上游远程封禁名单**：`CourseListScreen.kt:475` 包裹了 `BlockedContent`，启动时请求 `http://cdn.aquamarine5.fun/chaoxingsignfaker_banlist.json`。
+- [ ] 移除或禁用原上游 Sentry DSN 与 Gradle 插件配置（如需崩溃收集，再替换为自有 DSN 或仅本地日志）。
+- [ ] 移除友盟 SDK 依赖、`UMengHelper` 上报调用及 `AndroidManifest.xml` 中的 `um.*` intent-filter（注意保留 `ChaoxingSigner.kt:651-654` 复用的纯 `md5` 工具方法，迁走或保留独立函数）。
+- [ ] 剥离 `ChaoxingAnalyser` 对上游 Supabase 的读写及设置页 `AnalyserCard`（或改为纯本地签到统计卡片）。
+- [ ] 移除 `BlockedContent` 对 `cdn.aquamarine5.fun/chaoxingsignfaker_banlist.json` 的远程拉取。
+
+---
+
+## 2. [P1] 版本号、签名体系与发版打包包装
+
+- **现状**：
+  - `app/build.gradle:95-96` 仍沿用上游版本号 `versionCode = 1_2001_1130`、`versionName = "1.20.1-stable-261130"`。
+  - `app/build.gradle:78-81,101-108` 的 `customRelease` 默认回退路径仍为 `../jks/my-release.jks` / alias `myrelease`。
+  - 默认打包产物名为 `app-debug.apk` / `app-release.apk`，辨识度不高。
+- [ ] 重置独立版本体系（例如 `versionCode = 1` / `10000`，`versionName = "0.1.0-alpha"` 或 `"1.0.0-dev"`，并制定后续递增规则）。
+- [ ] 生成 StarSign 自有正式签名证书（`.jks`），在 `local.properties` 配置好 `signing.*`（确保 `.jks` 与密钥不入库），并检查 `release` 签名与混淆打包（`assembleRelease`）可正常通过。
+- [ ] 配置规范的输出 APK 命名（如 `StarSign-v0.1.0-debug.apk` / `StarSign-v0.1.0-release.apk`）。
+- [ ] 补充 `local.properties.example`（列出 `sdk.dir`、签名参数与百度地图 AK 等必填项模板，方便换机器构建）。
+
+---
+
+## 3. [P2] App 内可见品牌文案、链接与文件导出目录
+
+- **现状**：之前仅修改了桌面显示名（`💰ZXD`）与工程名（`StarSign`），App 内部界面、协议声明、外部跳转与导出路径仍保留大量原项目名称与作者联系方式。
+
+### 3.1 关键入口页与关于/设置页品牌替换
+- [ ] **首次启动欢迎/免责页**（`app/src/main/java/.../screen/WelcomeScreen.kt:59-113`）：
+  - 替换标题「欢迎使用随地大小签APP」及正文「随地大小签（ChaoxingSignFaker）」；
+  - 将开源协议说明从 `GPL-3.0` 与实际仓库的 `AGPL-3.0`（`LICENSE` / `README.md`）对齐，按 AGPL-3.0 保留原上游归属声明；
+  - 根据第 1 节实际保留的 SDK 同步更新「第三方信息共享清单」（移除已删掉的友盟/Sentry 说明）。
+- [ ] **登录页**（`app/src/main/java/.../screen/LoginScreen.kt:104-113,255-311`）：
+  - 替换顶部标题「随地大小签（ChaoxingSignFaker）」、反馈邮箱 `aquamarine5forever@gmail.com` 与底部版本信息文案。
+- [ ] **设置页**（`app/src/main/java/.../screen/SettingScreen.kt:389-506`）：
+  - GitHub 按钮链接改为 `https://github.com/PoseidonLi0514/StarSign`（文案同步更新，可附一行致谢原上游项目）；
+  - 联系作者邮件按钮改为自有联系方式或改为跳 GitHub Issues；
+  - 底部版权/版本栏 `ChaoxingSignFaker ... developed by @aquamarine5` 改为 StarSign 信息（注明基于 ChaoxingSignFaker 重构）。
+
+### 3.2 提示文案、分享链接与导出目录统一
+- [ ] 替换其余界面中的「随地大小签 / ChaoxingSignFaker」提示文案：
+  - `MainActivity.kt:915,938,946`（`请先登录 ChaoxingSignFaker`）
+  - `ChaoxingExternalCourseProvider.kt:54`（`请先打开 ChaoxingSignFaker 登录学习通`）
+  - `screen/OtherUserScreen.kt`（第 295-296、1777、2015、2214、2279、2304-2310、2635-2638 行）
+  - `screen/PasswordSignScreen.kt:559`、`screen/QRCodeSignScreen.kt:759`
+  - `components/CommonCardTip.kt:97`（含旧邮箱）、`components/FaceRecognitionNewFeatureTips.kt:48`、`components/OtherUserSelectorComponent.kt:361,365`
+- [ ] 评估代签分享链接与 Deep Link Scheme：
+  - `app/src/main/AndroidManifest.xml:90-91` 当前为 `cxsignfaker://import`；
+  - `api/ChaoxingOtherUserHelper.kt:149` 当前生成 `http://cdn.aquamarine5.fun/?phone=...`；
+  - 决定是否保留对 `cxsignfaker://` 的兼容导入，同时新增/切换为自有 scheme（如 `starsign://import`）并去掉分享文本里的上游下载页域名。
+- [ ] 日志导出目录改名：
+  - `utilities/SignRouteDebugLogger.kt:37` 与 `utilities/UaHeaderDebugLogger.kt:30` 的 `EXPORT_SUB_DIR` 从 `"ChaoxingSignFaker"` 改为 `"StarSign"`（导出至 `Download/StarSign/`），同步更新日志头部标题。
+
+---
+
+## 4. [P3] 视觉包装细节、无用资源瘦身与仓库工程化
+
+### 4.1 图标与启动/主题视觉包装
+- [ ] **Android 13+ Monochrome 单色主题图标**：在 `mipmap-anydpi-v26/ic_launcher*.xml` 补充 `<monochrome>` 矢量层，适配支持桌面主题取色的系统。
+- [ ] **XML 主题名与冷启动页**：将 `app/src/main/res/values/themes.xml` 及 `AndroidManifest.xml` 中的 `Theme.ChaoxingSignFaker` 改为 `Theme.StarSign`，并可配置与星空图标呼应的深紫冷启动背景 / Android 12+ `SplashScreen`（避免白屏闪烁）。
+- [ ] **应用默认配色与资源**：检查 `ui/theme/Theme.kt`、`Color.kt` 与 `res/values/colors.xml`（当前为默认模板紫色），按需定一套贴合 StarSign 星空金紫风格的 fallback 配色（Android 12+ 仍可保留 Dynamic Color）。
+
+### 4.2 清理已弃用的上游视觉/静态资源
+- [ ] 清理未再挂载的赞助组件与静态图（已确认 UI 无调用）：
+  - `app/src/main/res/raw/img_sponsor.jpg`（约 114 KB）
+  - `components/SponsorCard.kt`、`components/SponsorAlertDialog.kt`、`components/SponsorPopupDialog.kt`
+- [ ] 若第 1 节移除友盟/Sentry，同步清理未被引用的 `res/drawable/ic_umeng.xml`、`res/drawable/ic_sentry.xml` 等图标资源。
+
+### 4.3 仓库外包装与自动化（可选）
+- [ ] 整理根目录历史参考文档（`captured_sign_fields.md`、`qrcode_location_sign_capture.md`、`UNFIXED_SIGN_RISKS.md`、`UPSTREAM_1_21_SIGNING_DIFF.md`），可归档至 `docs/` 目录保持仓库根目录清爽。
+- [ ] 更新 `README.md`：补充 StarSign 图标展示、当前构建说明（含 `local.properties` 配置说明）与致谢原项目说明。
+- [ ] 如需自动出包，补充 `.github/workflows/build.yml`（PR/Tag 自动编译 Debug/Release APK，不上传私密密钥）。

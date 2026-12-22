@@ -105,7 +105,7 @@
 
         <meta-data
             android:name="com.baidu.lbsapi.API_KEY"
-            android:value="ifH8gp2uBtOlfYdPlTC2QWAAmjXoKakH" />
+            android:value="${BAIDU_API_KEY}" />
 
         <meta-data
             android:name="io.sentry.dsn"
