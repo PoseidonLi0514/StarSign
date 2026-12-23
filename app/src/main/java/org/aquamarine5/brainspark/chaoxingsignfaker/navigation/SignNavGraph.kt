@@ -133,7 +133,7 @@ fun NavGraphBuilder.signGraph(navController: NavHostController) {
 
         composable<CourseDetailDestination>(
             typeMap = mapOf(
-                typeOf<List<ChaoxingCourseEntity>>() to ChaoxingCourseEntity.Companion.ChaoxingCourseEntityListNavType
+                typeOf<List<ChaoxingCourseEntity>>() to CourseEntityListNavType
             )
         ) { entry ->
             CourseDetailScreen(
