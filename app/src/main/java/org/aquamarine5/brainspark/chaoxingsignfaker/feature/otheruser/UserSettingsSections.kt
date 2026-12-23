@@ -64,7 +64,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import org.aquamarine5.brainspark.chaoxingsignfaker.R
 import org.aquamarine5.brainspark.chaoxingsignfaker.components.SnackbarAlertDialog
-import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.isDevelopedMode
+import org.aquamarine5.brainspark.chaoxingsignfaker.shell.LocalAppPreferences
 
 @Composable
 internal fun CollapsibleSettingsSection(
@@ -270,6 +270,7 @@ internal fun SchoolPicker(
     onSelect: (Int) -> Unit,
     onRetry: () -> Unit
 ) {
+    val isDevelopedMode = LocalAppPreferences.current.isDevelopedMode
     var isSchoolExpanded by remember { mutableStateOf(false) }
     Text("学校单位", fontWeight = FontWeight.Bold)
     ExposedDropdownMenuBox(

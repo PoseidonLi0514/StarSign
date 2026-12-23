@@ -116,13 +116,20 @@ object AppUpdateManager {
             if (cause != null) call.cancel()
         }
         val manifestBody = try {
-            call.execute().use { response ->
-                checkPredictable(response.isSuccessful) {
-                    "检查更新失败（HTTP ${response.code}）"
+            runCatching {
+                call.execute().use { response ->
+                    checkPredictable(response.isSuccessful) {
+                        "检查更新失败（HTTP ${response.code}）"
+                    }
+                    val bodyString = response.body.string()
+                    checkPredictable(bodyString.isNotBlank()) { "更新清单内容为空" }
+                    bodyString
                 }
-                val bodyString = response.body.string()
-                checkPredictable(bodyString.isNotBlank()) { "更新清单内容为空" }
-                bodyString
+            }.getOrElse { throwable ->
+                if (throwable is CancellationException) throw throwable
+                // 协程取消触发 call.cancel() 时 OkHttp 会抛 IOException，需确保还原并传播 CancellationException。
+                currentCoroutineContext().ensureActive()
+                throw throwable
             }
         } finally {
             cancelHandle?.dispose()
@@ -282,6 +289,7 @@ object AppUpdateManager {
         downloadResult.getOrElse { throwable ->
             if (tempFile.exists()) tempFile.delete()
             if (throwable is CancellationException) throw throwable
+            currentCoroutineContext().ensureActive()
             throw throwable
         }
     }

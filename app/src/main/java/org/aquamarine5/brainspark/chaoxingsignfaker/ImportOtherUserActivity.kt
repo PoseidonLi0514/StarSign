@@ -41,8 +41,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import kotlinx.coroutines.flow.map
 import org.aquamarine5.brainspark.chaoxingsignfaker.api.ChaoxingOtherUserHelper
+import org.aquamarine5.brainspark.chaoxingsignfaker.data.settings.AppPreferences
+import org.aquamarine5.brainspark.chaoxingsignfaker.data.settings.SettingsRepository
 import org.aquamarine5.brainspark.chaoxingsignfaker.entity.ChaoxingImportOtherUserResultStatus
 import org.aquamarine5.brainspark.chaoxingsignfaker.entity.ChaoxingOtherUserSharedEntity
 import org.aquamarine5.brainspark.chaoxingsignfaker.ui.theme.StarSignTheme
@@ -54,10 +55,13 @@ class ImportOtherUserActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         setContent {
-            val isUseDynamicColor by remember {
-                applicationContext.chaoxingDataStore.data.map { it.preferences.isUseDynamicColor }
-            }.collectAsState(initial = false)
-            StarSignTheme(dynamicColor = isUseDynamicColor) {
+            val settingsRepository = remember {
+                SettingsRepository(applicationContext.chaoxingDataStore)
+            }
+            val appPreferences by remember(settingsRepository) {
+                settingsRepository.preferences
+            }.collectAsState(initial = AppPreferences())
+            StarSignTheme(dynamicColor = appPreferences.isUseDynamicColor) {
             Scaffold { innerPadding ->
                 Column(
                     modifier = Modifier

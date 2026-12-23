@@ -7,9 +7,6 @@
 package org.aquamarine5.brainspark.chaoxingsignfaker.utilities
 
 import android.content.Context
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.setValue
 import androidx.datastore.core.CorruptionException
 import androidx.datastore.core.DataStore
 import androidx.datastore.core.Serializer
@@ -19,8 +16,6 @@ import com.google.protobuf.InvalidProtocolBufferException
 import org.aquamarine5.brainspark.chaoxingsignfaker.datastore.ChaoxingSignFakerDataStore
 import java.io.InputStream
 import java.io.OutputStream
-
-var isDevelopedMode by mutableStateOf(false)
 
 object DataStoreSerializer : Serializer<ChaoxingSignFakerDataStore> {
     override val defaultValue: ChaoxingSignFakerDataStore

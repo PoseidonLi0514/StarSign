@@ -88,6 +88,7 @@ import org.aquamarine5.brainspark.chaoxingsignfaker.entity.ChaoxingSignOutEntity
 import org.aquamarine5.brainspark.chaoxingsignfaker.entity.ChaoxingSignResult
 import org.aquamarine5.brainspark.chaoxingsignfaker.entity.ChaoxingSignStatus
 import org.aquamarine5.brainspark.chaoxingsignfaker.entity.SignDestination
+import org.aquamarine5.brainspark.chaoxingsignfaker.shell.LocalAppPreferences
 import org.aquamarine5.brainspark.chaoxingsignfaker.signer.ChaoxingPhotoSigner
 import org.aquamarine5.brainspark.chaoxingsignfaker.signer.ChaoxingSignHandler
 import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.LocalSnackbarHostState
@@ -143,6 +144,7 @@ fun PhotoSignScreen(
     if (!cloneSessionGuard(destination.isCloneSession, onCloneInvalid = navBack)) return
     val client = httpClientGuard(onNavigateBack = navBack) ?: return
     val snackbarHost = LocalSnackbarHostState.current
+    val isAlwaysForceSign = LocalAppPreferences.current.isAlwaysForceSign
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
     val signer = remember(client) {

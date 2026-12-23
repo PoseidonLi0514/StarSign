@@ -56,8 +56,8 @@ import org.aquamarine5.brainspark.chaoxingsignfaker.components.NetworkExceptionC
 import org.aquamarine5.brainspark.chaoxingsignfaker.entity.ChaoxingEasemobIMGroup
 import org.aquamarine5.brainspark.chaoxingsignfaker.entity.ChaoxingGroupSignActivityEntity
 import org.aquamarine5.brainspark.chaoxingsignfaker.entity.SignDestination
+import org.aquamarine5.brainspark.chaoxingsignfaker.shell.LocalAppPreferences
 import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.LocalSnackbarHostState
-import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.isDevelopedMode
 import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.snackbarReport
 
 @Immutable
@@ -82,6 +82,7 @@ fun GroupDetailScreen(
         var messages by remember { mutableStateOf<List<ChaoxingGroupSignActivityEntity>?>(null) }
         val snackbarHostState = LocalSnackbarHostState.current
         val hapticFeedback = LocalHapticFeedback.current
+        val isDevelopedMode = LocalAppPreferences.current.isDevelopedMode
         var isFetchedFailure by remember { mutableStateOf<Result<*>?>(null) }
         val httpClient = ChaoxingHttpClient.getClientInstanceOrClone(groupDetail.isCloneSession)!!
         LaunchedEffect(Unit) {

@@ -1,6 +1,6 @@
 # StarSign 代码重构 TODO
 
-**R0–R2：Debug 编译、打包和 22 个定向测试已通过，设备回归待做。** 开发分支 `refactor/r0-r2-user-ui`，基线 `main` @ `751cce9`，代码复核至 `49334f9`。R3–R7 尚未实施。
+**R0–R4：Debug 编译、打包和 16 个定向测试类（56 个用例）已通过，设备回归待做。** 当前分支 `main`，基线 `main` @ `751cce9`，R3–R4 代码复核至 `79e27f3`。R5–R7 尚未实施。
 
 开发规范见 [AGENTS.md](./AGENTS.md)，品牌与发版见 [PACKAGING_TODO.md](./PACKAGING_TODO.md)。文末折叠保留旧专项清单，其优先级、勾选状态和构建说明不适用于本轮。
 
@@ -8,26 +8,28 @@
 
 路径相对 `app/src/main/java/org/aquamarine5/brainspark/chaoxingsignfaker/`。按文末 `rg -c '^'` 统计手写 Kotlin 源码，含注释和空行，不含生成代码、测试和 `ref/`。
 
-| 指标 | `main` 基线 | R0–R2 后 | 说明 |
+| 指标 | `main` 基线 | R0–R4 后 | 说明 |
 | --- | ---: | ---: | --- |
-| `OtherUserScreen.kt` / `OtherUserSelectorComponent.kt` | 3,404 / 1,268 行 | 821 / 701 行 | 两个入口均低于 1,000 行；`feature/otheruser` 与 `data/otheruser` 中最长文件 365 行 |
-| Kotlin 文件 / 总行数 | 117 / 32,720 | 141 / 32,976 | 拆分后总行数增加 256 行 |
-| 超过 500 行的文件 | 19 | 19 | 仍需逐个复核职责，纯静态表等例外须说明理由 |
-| 超过 1,000 行的文件 | 5 | 3 | 剩余 `CourseListScreen`、`ChaoxingDeviceInfoHelper`、`QRCodeSignScreen`，分别归 R4、R5、R6 |
+| `OtherUserScreen.kt` / `OtherUserSelectorComponent.kt` | 3,404 / 1,268 行 | 859 / 716 行 | 两个入口均低于 1,000 行 |
+| `MainActivity.kt` / `SettingScreen.kt` | 945 / 915 行 | 67 / 370 行 | 拆出 `shell/`、`navigation/`、`data/settings/`、`feature/settings/`，最长新文件 `StarSignApp.kt` 383 行 |
+| `CourseListScreen.kt` / `ChaoxingCourseEntity.kt` | 1,071 / 94 行 | 401 / 24 行 | 拆出 `data/course/`、`feature/course/` 与 `navigation/CourseNavTypes.kt`，最长新文件 `CourseListController.kt` 475 行 |
+| Kotlin 文件 / 总行数 | 117 / 32,720 | 166 / 34,562 | 按功能拆分后模块职责清晰，新增文件均低于 500 行 |
+| 超过 500 行的文件 | 19 | 16 | 仍需逐个复核职责，纯静态表等例外须说明理由 |
+| 超过 1,000 行的文件 | 5 | 2 | 剩余 `ChaoxingDeviceInfoHelper`（1,247 行）、`QRCodeSignScreen`（1,358 行），分别归 R5、R6 |
 | `api/`、`signer/` 对 UI 的直接导入 | 14 | 14 | R5 范围，本轮未处理 |
-| UI 直接写 `chaoxingDataStore.updateData` | 16 个文件 / 42 行 | 15 个文件 / 31 行 | 含停用代码；用户管理页的写入已移到 `data/otheruser` |
+| UI 直接写 `chaoxingDataStore.updateData` | 16 个文件 / 42 行 | 13 个文件 / 19 行 | 用户管理页、设置页、课程列表页及 `MainActivity`/`shell`/`navigation` 已全部清零 |
 
-## R0–R2 验证记录
+## R0–R4 验证记录
 
-在项目根目录用 Git Bash 复测（先确保 `.temp/` 存在）：
+在项目根目录用 PowerShell / Git Bash 复测（先确保 `.temp/` 存在）：
 
-```sh
-cmd.exe //d //c "gradlew.bat :app:compileDebugKotlin :app:testDebugUnitTest --tests *OtherUserUiStateTest --tests *DragAutoScrollTest --tests *TagRulesTest --tests *TagChangesTest --tests *TagRepositoryTest --tests *TagFilterTest :app:assembleDebug --console=plain" > .temp/r0-r2-confirm.log 2>&1
+```powershell
+.\gradlew.bat :app:compileDebugKotlin :app:testDebugUnitTest --tests *OtherUserUiStateTest --tests *OtherUserRepositoryTest --tests *DragAutoScrollTest --tests *TagRulesTest --tests *TagChangesTest --tests *TagRepositoryTest --tests *TagFilterTest --tests *SettingsRepositoryTest --tests *SettingsCommandParserTest --tests *AppStartupTest --tests *AppExternalEventTest --tests *CourseOrderTest --tests *CourseRepositoryTest --tests *CourseNavTypesTest --tests *CourseListSaverTest --tests *CourseListControllerTest :app:assembleDebug --console=plain *> .temp/r3-r4-final-verify.log
 ```
 
-- 编译、D8 和 Debug 打包通过。产物：`app/build/outputs/apk/debug/StarSign-v0.1.1-arm64-v8a-debug.apk`。`0aaa9a7` 修复了只在打包时暴露的 `return@key` 字节码错误，后续修改这两个入口时保留 `:app:assembleDebug` 检查。
-- `app/build/test-results/testDebugUnitTest/`：6 个测试类，22 个用例，失败、错误、跳过均为 0。`git diff --check` 通过。
-- `adb devices` 未检测到设备。下方手测表记录的是预期行为，不是设备实测结果。单测只使用虚构数据，不访问真实账号或外部服务。
+- 编译、D8 和 Debug 打包通过。产物：`app/build/outputs/apk/debug/StarSign-v0.1.1-arm64-v8a-debug.apk`。`0aaa9a7` 修复了只在打包时暴露的 `return@key` 字节码错误，后续修改入口时保留 `:app:assembleDebug` 检查。
+- `app/build/test-results/testDebugUnitTest/`：16 个测试类，56 个用例，失败、错误、跳过均为 0（R1–R2：7 个类 26 项；R3：4 个类 13 项；R4：5 个类 17 项）。`git diff --check` 通过。
+- 下方手测表记录的是预期行为，不是设备实测结果（设备真机回归待做）。单测只使用虚构数据，不访问真实账号或外部服务。
 
 ## 基线热点与长期目标
 
@@ -96,19 +98,19 @@ cmd.exe //d //c "gradlew.bat :app:compileDebugKotlin :app:testDebugUnitTest --te
 
 ### R3 · P1 拆应用入口和设置页
 
-- [ ] 从 `MainActivity.onCreate` 分离 `StarSignApp`、底栏和 `AppNavHost`，按现有三个 `GraphDestination` 拆出 `NavGraphBuilder` 扩展。先保持 `@Serializable` 路由类名、参数、`NavType` 和回退栈行为不变。
-- [ ] 提取启动状态判定与更新提示，保留隐私同意后再初始化相关 SDK 的顺序。冷启动 Intent 与 `onNewIntent` 走同一个待处理事件入口，替代 `isAllowExternalQuerySettingTipsRequested` 全局标志。
-- [ ] `SettingScreen` 按账号信息、外观、更新、开发选项拆区块。用 `SettingsRepository` 统一主题及偏好读写，移走 `DataStoreSerializer.kt` 中的全局 UI 状态；沿用 `AppUpdateManager`，避免第二份更新逻辑。
+- [x] `2b45079`：从 `MainActivity.onCreate` 分离 `shell/StarSignApp.kt`、`shell/StarSignBottomBar.kt` 和 `navigation/AppNavHost.kt`，按三个 `GraphDestination` 拆出 `navigation/{SignNavGraph,OtherUserNavGraph,SettingNavGraph}.kt`，保持原 `@Serializable` 路由类名、参数与回退栈行为不变。
+- [x] `2b45079`、`aae556e`：提取 `shell/AppStartup.kt` 启动分支判定与更新门限（保留隐私同意后再初始化百度定位/地图 SDK 顺序，使用 `rememberSaveable` 防止重组与配置变更重复检查更新）；提取 `shell/AppExternalEvent.kt` 统一接管冷启动 Intent 与 `onNewIntent` 的待处理事件队列，以参数化单次消费替代 `isAllowExternalQuerySettingTipsRequested` 全局标志。
+- [x] `2b45079`：`SettingScreen` 拆出 `feature/settings/{AccountSection,UpdateSection,AppearanceAndPreferencesSection,DeveloperSection,SettingsUiState,SettingsCommandParser}.kt`；由 `data/settings/SettingsRepository.kt` 统一主题及偏好读写并通过 `shell/LocalAppPreferences.kt` 下发，移除 `DataStoreSerializer.kt` 中的全局 `isDevelopedMode` 与 `SettingScreen.kt` 中的全局 `isAlwaysForceSign`；手动/自动更新沿用 `AppUpdateManager`。
 
-**验收**：Activity 不再内联页面注册或直接读取偏好；启动分支、底栏和返回栈与 R0 一致。外部设置提示只出现一次，重组不重复检查更新；Android 12+ 动态取色即时生效、重启保留，低版本不展示该开关。
+**已验证**：`SettingsRepositoryTest` 2 项、`SettingsCommandParserTest` 2 项、`AppStartupTest` 6 项、`AppExternalEventTest` 3 项，覆盖跨重开持久化与无关字段保留、4 条启动分支及隐私初始化顺序、更新检查门限、外部事件单次消费与参数校验。冷启动、底栏恢复、动态取色开关真机表现见手测表。
 
 ### R4 · P1 解耦课程列表、加载任务和实体
 
-- [ ] 从 `CourseListScreen` 提取星标排序与分组规则。让 `CourseInfoColumnCard` 只发出点击事件，不再和页面同时修改 `course.isPreferred.value`。用 `CourseOrderTest` 固定初次加载、置顶、取消星标、同优先级顺序。
-- [ ] 将初次加载、下拉刷新、课表轮询和提醒拆成有明确生命周期的任务。沿用现有 5 秒间隔和 2 分钟上限；`courseCacheKey` 变化或离开页面时取消旧任务，迟到结果不得覆盖新列表。
-- [ ] 从 `ChaoxingCourseEntity` 分离可变展示状态、`Saver` 和 `ChaoxingCourseEntityListNavType`，分别归到课程 UI 和导航层；验证详情页参数往返和状态恢复后再删旧实现。
+- [x] `79e27f3`：从 `CourseListScreen` 提取纯 Kotlin 规则 `feature/course/CourseOrder.kt` 与 `CourseGroupItem`；`CourseInfoColumnCard` 改为接收只读 `isPreferred: Boolean` 与纯点击事件回调 `onPreferredClick`，不再修改实体状态；用 `CourseOrderTest` 固定初次加载、置顶、取消星标、同优先级顺序及搜索合并分组。
+- [x] `79e27f3`：拆出 `data/course/CourseRepository.kt` 与 `feature/course/CourseListController.kt`，将初次加载、下拉刷新、失败重试、课表缓存刷新、课表签到轮询（沿用 5 秒间隔 / 2 分钟上限）拆成单实例生命周期任务；`courseCacheKey` 变化或离页取消旧任务并通过代次守卫屏蔽迟到结果；同步拆分 `CourseListHeader`、`SignActivityPromptCard`、`CourseQRCodeScanOverlay`。
+- [x] `79e27f3`：从 `ChaoxingCourseEntity` 移除可变 `isPreferred`、`Saver` 和 `ChaoxingCourseEntityListNavType`，分别迁移到 `feature/course/CourseUiState.kt`（`CourseListSavedStateSaver`）与 `navigation/CourseNavTypes.kt`（`CourseEntityListNavType`），通过单测验证参数往返与状态恢复后清理旧实现。
 
-**验收**：连续刷新或旋转不产生并行轮询；空列表、失败重试、星标再进入、课程详情返回均符合基线。排序测试无需 Android 环境。
+**已验证**：`CourseOrderTest` 6 项、`CourseRepositoryTest` 1 项、`CourseNavTypesTest` 2 项、`CourseListSaverTest` 2 项、`CourseListControllerTest` 6 项（均无需 Android 环境），覆盖 5 秒/2 分钟轮询上限、查到即停、连续刷新无并行轮询、`courseCacheKey` 切换与离页防迟到覆盖、失败重试、星标重排及路由/保存器往返。页面动画与真机旋转/详情返回见手测表。
 
 ### R5 · P1 消除底层对 UI 的反向依赖
 

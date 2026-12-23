@@ -39,19 +39,24 @@ import coil3.ImageLoader
 import coil3.compose.AsyncImage
 import org.aquamarine5.brainspark.chaoxingsignfaker.R
 import org.aquamarine5.brainspark.chaoxingsignfaker.entity.ChaoxingCourseEntity
+import org.aquamarine5.brainspark.chaoxingsignfaker.shell.LocalAppPreferences
 import org.aquamarine5.brainspark.chaoxingsignfaker.ui.theme.getLowAttentionGrayColor
-import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.isDevelopedMode
 
+/**
+ * 课程卡片展示组件：仅接收只读星标状态并发出点击事件，不再直接修改实体中的可变状态。
+ */
 @Composable
 fun CourseInfoColumnCard(
     course: ChaoxingCourseEntity,
     imageLoader: ImageLoader,
+    isPreferred: Boolean,
     modifier: Modifier = Modifier,
     mergedCount: Int = 1,
     mergedClassIds: List<Int>? = null,
-    onPreferredResort: (Boolean) -> Unit,
+    onPreferredClick: () -> Unit,
     onClick: () -> Unit,
 ) {
+    val isDevelopedMode = LocalAppPreferences.current.isDevelopedMode
     Button(
         onClick = onClick,
         shape = RoundedCornerShape(18.dp),
@@ -72,9 +77,7 @@ fun CourseInfoColumnCard(
                     contentDescription = null,
                     modifier = Modifier
                         .size(55.dp)
-                        .clip(
-                            RoundedCornerShape(3.dp)
-                        ),
+                        .clip(RoundedCornerShape(3.dp)),
                     onError = {
                         Log.w("CourseInfoColumnCard", "Error loading image: ${it.result}")
                     }
@@ -117,7 +120,7 @@ fun CourseInfoColumnCard(
                     }
                 }
                 val animTint by animateColorAsState(
-                    targetValue = if (course.isPreferred.value) {
+                    targetValue = if (isPreferred) {
                         Color.Yellow
                     } else {
                         Color.Gray
@@ -128,12 +131,10 @@ fun CourseInfoColumnCard(
                     painterResource(R.drawable.ic_star_fill),
                     null,
                     tint = animTint,
-                    modifier = Modifier.clickable {
-                        course.isPreferred.value = !course.isPreferred.value
-                        onPreferredResort(course.isPreferred.value)
-                    })
+                    modifier = Modifier.clickable(onClick = onPreferredClick)
+                )
             }
-            if (isDevelopedMode)
+            if (isDevelopedMode) {
                 Text(
                     remember(course, mergedClassIds) {
                         if (mergedClassIds != null && mergedClassIds.size > 1) {
@@ -147,7 +148,7 @@ fun CourseInfoColumnCard(
                     color = Color.Gray,
                     modifier = Modifier.padding(top = 4.dp)
                 )
-
+            }
         }
     }
     Spacer(modifier = Modifier.height(8.dp))

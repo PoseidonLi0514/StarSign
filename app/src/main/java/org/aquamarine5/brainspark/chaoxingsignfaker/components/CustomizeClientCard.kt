@@ -58,7 +58,7 @@ import org.aquamarine5.brainspark.chaoxingsignfaker.ui.theme.LocalStarSignCardPa
 import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.LocalSnackbarHostState
 import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.chaoxingDataStore
 import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.displaySnackbar
-import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.isDevelopedMode
+import org.aquamarine5.brainspark.chaoxingsignfaker.shell.LocalAppPreferences
 import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.snackbarReport
 
 lateinit var chaoxingClientInfo: ChaoxingClientInfo
@@ -151,6 +151,7 @@ fun CustomizeClientCard(onClose: (() -> Unit)? = null) {
     }
     Spacer(modifier = Modifier.height(8.dp))
     if (isShowDialog) {
+        val isDevelopedMode = LocalAppPreferences.current.isDevelopedMode
         val client = ChaoxingHttpClient.getClientInstanceOrClone()
         var selectedFid by remember(client) { mutableStateOf(client?.configuredFid) }
         var isSchoolExpanded by remember(client) { mutableStateOf(false) }
