@@ -13,6 +13,8 @@ import com.baidu.location.LocationClient
 import com.baidu.mapapi.SDKInitializer
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -205,26 +207,46 @@ internal suspend fun initializeAppStartup(
 }
 
 /**
+ * 执行启动期自动更新检查的异常与取消边界：协程已取消时将 OkHttp call.cancel() 抛出的 IOException 还原为 CancellationException，
+ * 避免误记错误日志或提前置位 isCheckCompleted。
+ */
+internal suspend fun runStartupAutoUpdateCheck(
+    isUpdateConfigured: Boolean,
+    readAutoCheckEnabled: suspend () -> Boolean,
+    performCheck: suspend () -> AppUpdateCheckResult,
+    onFailureLog: (Throwable) -> Unit = { it.logUnexpectedError("StarSignUpdate") }
+): AppUpdateCheckResult.UpdateAvailable? {
+    if (!isUpdateConfigured) return null
+    return runCatching {
+        val isAutoCheckEnabled = readAutoCheckEnabled()
+        if (!shouldRunAutoUpdateCheck(isUpdateConfigured, isAutoCheckEnabled)) {
+            return@runCatching null
+        }
+        performCheck() as? AppUpdateCheckResult.UpdateAvailable
+    }.onFailure { throwable ->
+        if (throwable is CancellationException) throw throwable
+        currentCoroutineContext().ensureActive()
+        onFailureLog(throwable)
+    }.getOrNull()
+}
+
+/**
  * 沿用 AppUpdateManager 执行启动期静默更新检查。
  */
 internal suspend fun checkStartupAutoUpdate(
     applicationContext: Context,
     settingsRepository: SettingsRepository
-): AppUpdateCheckResult.UpdateAvailable? {
-    if (!AppUpdateManager.isConfigured) return null
-    return runCatching {
-        val isAutoCheckEnabled = withContext(Dispatchers.IO) {
+): AppUpdateCheckResult.UpdateAvailable? = runStartupAutoUpdateCheck(
+    isUpdateConfigured = AppUpdateManager.isConfigured,
+    readAutoCheckEnabled = {
+        withContext(Dispatchers.IO) {
             !settingsRepository.readSnapshot().preferences.isDisableAutoCheckUpdate
         }
-        if (!shouldRunAutoUpdateCheck(AppUpdateManager.isConfigured, isAutoCheckEnabled)) {
-            return@runCatching null
-        }
+    },
+    performCheck = {
         AppUpdateManager.checkForUpdate(
             context = applicationContext,
             isManual = false
-        ) as? AppUpdateCheckResult.UpdateAvailable
-    }.onFailure { throwable ->
-        if (throwable is CancellationException) throw throwable
-        throwable.logUnexpectedError("StarSignUpdate")
-    }.getOrNull()
-}
+        )
+    }
+)

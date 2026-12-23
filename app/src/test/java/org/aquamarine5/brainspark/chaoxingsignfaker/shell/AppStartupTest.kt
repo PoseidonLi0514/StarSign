@@ -7,7 +7,11 @@
 package org.aquamarine5.brainspark.chaoxingsignfaker.shell
 
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import org.aquamarine5.brainspark.chaoxingsignfaker.screen.LoginDestination
 import org.aquamarine5.brainspark.chaoxingsignfaker.screen.SignGraphDestination
 import org.aquamarine5.brainspark.chaoxingsignfaker.screen.WelcomeDestination
@@ -20,6 +24,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
+import java.io.IOException
 
 class AppStartupTest {
     @Test
@@ -174,5 +179,58 @@ class AppStartupTest {
         val corrupted = decodeStartupAutoUpdateState(listOf(true, "{invalid-json", null))
         assertFalse(corrupted.isCheckCompleted)
         assertNull(corrupted.pendingUpdate)
+    }
+
+    @Test
+    fun startupAutoUpdateRethrowsCancellationWhenCancelledCallThrowsIOException() = runBlocking {
+        val requestStarted = CompletableDeferred<Unit>()
+        val releaseIO = CompletableDeferred<Unit>()
+        val loggedErrors = mutableListOf<Throwable>()
+        var capturedFailure: Throwable? = null
+        var didCompleteNormally = false
+
+        val job = launch {
+            runCatching {
+                runStartupAutoUpdateCheck(
+                    isUpdateConfigured = true,
+                    readAutoCheckEnabled = { true },
+                    performCheck = {
+                        withContext(Dispatchers.IO) {
+                            requestStarted.complete(Unit)
+                            runCatching {
+                                releaseIO.await()
+                            }.getOrElse {
+                                // 模拟协程取消时底层网络调用抛出非 CancellationException（如 OkHttp IOException("Canceled")）。
+                                throw IOException("Canceled")
+                            }
+                            AppUpdateCheckResult.Disabled
+                        }
+                    },
+                    onFailureLog = { loggedErrors.add(it) }
+                )
+                didCompleteNormally = true
+            }.onFailure { throwable ->
+                capturedFailure = throwable
+                if (throwable is CancellationException) throw throwable
+            }
+        }
+
+        requestStarted.await()
+        job.cancel()
+        job.join()
+
+        assertFalse(didCompleteNormally)
+        assertTrue(capturedFailure is CancellationException)
+        assertTrue(loggedErrors.isEmpty())
+
+        // 未取消时的常规网络异常仍应记录日志并静默返回 null。
+        val networkResult = runStartupAutoUpdateCheck(
+            isUpdateConfigured = true,
+            readAutoCheckEnabled = { true },
+            performCheck = { throw IOException("timeout") },
+            onFailureLog = { loggedErrors.add(it) }
+        )
+        assertNull(networkResult)
+        assertEquals(listOf("timeout"), loggedErrors.map { it.message })
     }
 }

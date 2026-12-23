@@ -24,7 +24,9 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
@@ -413,25 +415,22 @@ class CourseListControllerTest {
     fun refreshResumesPollingWithinOriginalDeadlineOnEmptyOrFailureWithoutExtendingTimeout() = runBlocking {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         try {
-            var fakeNowMs = 0L
-            val firstPollDone = CompletableDeferred<Unit>()
+            val fakeNowMs = AtomicLong(0L)
+            val firstPollEnteredWait = CompletableDeferred<Unit>()
             val releaseFirstWait = CompletableDeferred<Unit>()
             val checkCount = AtomicInteger(0)
-            var shouldFailRefresh = false
+            val shouldFailRefresh = AtomicBoolean(false)
 
             val dataSource = FakeDataSource().apply {
                 onFetchCourses = {
-                    if (shouldFailRefresh) {
+                    if (shouldFailRefresh.get()) {
                         throw IllegalStateException("refresh failed")
                     }
                     listOf(course(1, "高数"))
                 }
                 onCheckLessonActivities = {
                     when (checkCount.incrementAndGet()) {
-                        1 -> {
-                            firstPollDone.complete(Unit)
-                            emptyList()
-                        }
+                        1 -> emptyList()
                         2 -> emptyList()
                         3 -> listOf(recommendActivity(1))
                         else -> emptyList()
@@ -444,26 +443,27 @@ class CourseListControllerTest {
                 onSavedStateChange = {},
                 onError = { _, _ -> },
                 ioDispatcher = Dispatchers.Default,
-                clockMillis = { fakeNowMs },
+                clockMillis = { fakeNowMs.get() },
                 delayFn = { duration ->
-                    if (checkCount.get() == 1) {
+                    if (firstPollEnteredWait.complete(Unit)) {
                         releaseFirstWait.await()
                     }
-                    fakeNowMs += duration.inWholeMilliseconds
+                    fakeNowMs.addAndGet(duration.inWholeMilliseconds)
                 },
                 refreshSettleDelay = Duration.ZERO
             )
 
             controller.bindSession("userA:1", CourseListSavedState())
-            firstPollDone.await()
+            // 等首次轮询进入 5 秒等待后再触发下拉刷新，避免与首次检查收尾竞态。
+            firstPollEnteredWait.await()
 
             // 初次轮询等待期间下拉刷新返回空，继续剩余窗口内的检查并在第 3 次查到活动即停。
-            fakeNowMs = 2_000L
+            fakeNowMs.set(2_000L)
             controller.refresh()
             awaitCondition { controller.uiState.value.lessonSignActivities.size == 1 }
             delay(30)
             assertEquals(3, checkCount.get())
-            assertEquals(7_000L, fakeNowMs)
+            assertEquals(7_000L, fakeNowMs.get())
 
             // 已查到活动停止后，再次下拉刷新查空不应重新开启轮询。
             controller.refresh()
@@ -472,15 +472,16 @@ class CourseListControllerTest {
             assertEquals(4, checkCount.get())
 
             // 验证刷新失败和连续刷新不会无限延长原有 2 分钟截止时间。
-            fakeNowMs = 0L
-            checkCount.set(0)
+            fakeNowMs.set(0L)
             val deadlineChecks = AtomicInteger(0)
-            val secondSessionFirstPoll = CompletableDeferred<Unit>()
-            val allowDelayAdvance = CompletableDeferred<Unit>()
+            val delayEntryCount = AtomicInteger(0)
+            val initialPollWaiting = CompletableDeferred<Unit>()
+            val failedRefreshPollWaiting = CompletableDeferred<Unit>()
+            val releaseInitialPoll = CompletableDeferred<Unit>()
+            val releaseFailedRefreshPoll = CompletableDeferred<Unit>()
+            val releaseSecondRefreshPoll = CompletableDeferred<Unit>()
             dataSource.onCheckLessonActivities = {
-                if (deadlineChecks.incrementAndGet() == 1) {
-                    secondSessionFirstPoll.complete(Unit)
-                }
+                deadlineChecks.incrementAndGet()
                 emptyList()
             }
             val secondController = CourseListController(
@@ -489,33 +490,47 @@ class CourseListControllerTest {
                 onSavedStateChange = {},
                 onError = { _, _ -> },
                 ioDispatcher = Dispatchers.Default,
-                clockMillis = { fakeNowMs },
+                clockMillis = { fakeNowMs.get() },
                 delayFn = { duration ->
-                    allowDelayAdvance.await()
-                    fakeNowMs += duration.inWholeMilliseconds
+                    when (delayEntryCount.incrementAndGet()) {
+                        1 -> {
+                            initialPollWaiting.complete(Unit)
+                            releaseInitialPoll.await()
+                        }
+                        2 -> {
+                            failedRefreshPollWaiting.complete(Unit)
+                            releaseFailedRefreshPoll.await()
+                        }
+                        else -> {
+                            releaseSecondRefreshPoll.await()
+                        }
+                    }
+                    fakeNowMs.addAndGet(duration.inWholeMilliseconds)
                 },
                 refreshSettleDelay = Duration.ZERO
             )
 
             secondController.bindSession("userB:1", CourseListSavedState())
-            secondSessionFirstPoll.await()
+            initialPollWaiting.await()
 
-            // 模拟临近 2 分钟截止时先失败刷新，再空刷新，时间推进不得超过原 120s 截止。
-            fakeNowMs = 110_000L
-            shouldFailRefresh = true
+            // 模拟临近 2 分钟截止时先失败刷新：失败后应继续按原 120s 截止续跑轮询并进入等待。
+            fakeNowMs.set(110_000L)
+            shouldFailRefresh.set(true)
             secondController.refresh()
             awaitCondition { !secondController.uiState.value.isRefreshing }
+            failedRefreshPollWaiting.await()
 
-            fakeNowMs = 115_000L
-            shouldFailRefresh = false
-            allowDelayAdvance.complete(Unit)
+            // 再于 115s 执行空刷新：先取消旧轮询，再放行新轮询，避免旧轮询抢先推进时钟。
+            fakeNowMs.set(115_000L)
+            shouldFailRefresh.set(false)
             secondController.refresh()
+            releaseSecondRefreshPoll.complete(Unit)
 
             // 115s 刷新查 1 次，之后等待 5s 在 120s 做最后 1 次检查并停止。
-            awaitCondition { fakeNowMs == 120_000L && deadlineChecks.get() == 3 }
+            awaitCondition { fakeNowMs.get() == 120_000L && deadlineChecks.get() == 3 }
             delay(30)
             assertEquals(3, deadlineChecks.get())
-            assertEquals(120_000L, fakeNowMs)
+            assertEquals(120_000L, fakeNowMs.get())
         } finally {
             scope.cancel()
         }
