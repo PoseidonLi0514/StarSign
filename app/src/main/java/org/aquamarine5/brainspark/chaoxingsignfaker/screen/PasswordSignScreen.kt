@@ -465,7 +465,8 @@ fun PasswordSignScreen(
                                 navToOtherUser = { navToOtherUserDestination() },
                                 signStatus = signStatus,
                                 isCurrentAlreadySigned = isSignForOther,
-                                userSelections = userSelections,
+                                userSelections = userSelections.toList(),
+                                onSelectionsChange = userSelections::replaceSelections,
                                 isSigning = isSigning,
                                 prefixTipsContent = {
                                     if (destination.isOldSignVersion)

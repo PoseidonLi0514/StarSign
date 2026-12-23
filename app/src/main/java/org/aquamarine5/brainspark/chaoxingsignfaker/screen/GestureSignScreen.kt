@@ -661,7 +661,8 @@ fun GestureSignScreen(
                                 navToOtherUser = { navToOtherUserDestination() },
                                 signStatus = signStatus,
                                 isCurrentAlreadySigned = isSignForOther,
-                                userSelections = userSelections,
+                                userSelections = userSelections.toList(),
+                                onSelectionsChange = userSelections::replaceSelections,
                                 isCloneSession = destination.isCloneSession,
                                 isSigning = isSigning,
                                 prefixTipsContent = {

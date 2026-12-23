@@ -574,7 +574,8 @@ fun LocationSignScreen(
                             signStatus = signStatus,
                             isCurrentAlreadySigned = isSignForOther,
                             isSigning = isSigning,
-                            userSelections = userSelections,
+                            userSelections = userSelections.toList(),
+                            onSelectionsChange = userSelections::replaceSelections,
                             prefixTipsContent = {
                                 if (destination.isOldSignVersion)
                                     OldSignVersionWarningTips()

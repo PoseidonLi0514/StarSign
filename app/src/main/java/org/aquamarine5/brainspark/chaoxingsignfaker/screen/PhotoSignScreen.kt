@@ -340,7 +340,8 @@ fun PhotoSignScreen(
                                     },
                                     signStatus,
                                     isCurrentAlreadySigned = isForSelf,
-                                    userSelections = userSelections,
+                                    userSelections = userSelections.toList(),
+                                    onSelectionsChange = userSelections::replaceSelections,
                                     isSigning = isSigning,
                                     prefixTipsContent = {
                                         if (destination.isOldSignVersion)
@@ -574,7 +575,8 @@ fun PhotoSignScreen(
                                                     signStatus,
                                                     isCloneSession = destination.isCloneSession,
                                                     isCurrentAlreadySigned = isForSelf,
-                                                    userSelections = userSelections,
+                                                    userSelections = userSelections.toList(),
+                                                    onSelectionsChange = userSelections::replaceSelections,
                                                     isSigning = isSigning,
                                                     prefixTipsContent = {
                                                         if (destination.isOldSignVersion)
