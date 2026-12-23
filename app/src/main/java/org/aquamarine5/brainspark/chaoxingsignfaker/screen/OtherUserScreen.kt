@@ -177,6 +177,7 @@ import org.aquamarine5.brainspark.chaoxingsignfaker.components.SnackbarAlertDial
 import org.aquamarine5.brainspark.chaoxingsignfaker.datastore.ChaoxingFaceRecognitionImage
 import org.aquamarine5.brainspark.chaoxingsignfaker.datastore.ChaoxingOtherUserSession
 import org.aquamarine5.brainspark.chaoxingsignfaker.datastore.OtherUserTagType
+import org.aquamarine5.brainspark.chaoxingsignfaker.feature.otheruser.tags.resolveUserTags
 import org.aquamarine5.brainspark.chaoxingsignfaker.entity.ChaoxingImportOtherUserResultStatus
 import org.aquamarine5.brainspark.chaoxingsignfaker.entity.ChaoxingOtherUserSharedEntity
 import org.aquamarine5.brainspark.chaoxingsignfaker.entity.ImportOtherUserResult
@@ -439,14 +440,8 @@ fun OtherUserScreen(
                     if (it != -1) drop(it) else this
                 }
             })
-            userTagList.addAll(buildList {
-                otherUserSessions.forEach { session ->
-                    add(mutableStateOf(buildList {
-                        session.tagsList.forEach { tagId ->
-                            tagsEntityList.find { it.id == tagId }?.let { add(it) }
-                        }
-                    }))
-                }
+            userTagList.addAll(otherUserSessions.map { session ->
+                mutableStateOf(resolveUserTags(tagsEntityList, session.tagsList))
             })
             isTooltipShowed.value = !datastore.learntTooltips.supportCloneOtherUserSession
             isConsistentDeviceCodeTooltipShowed.value =
