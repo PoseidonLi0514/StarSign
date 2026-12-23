@@ -224,6 +224,14 @@ fun OtherUserScreen(
         }
     }
 
+    // 先按标识解析目标，再进入 key 作用域。删除目标时快照和派生行可能相差一帧。
+    val targetId = when (dialog) {
+        is DialogState.Repair -> dialog.id
+        is DialogState.Settings -> dialog.id
+        else -> null
+    }
+    val row = targetId?.let { id -> uiState.rows.firstOrNull { it.id == id } }
+    val session = targetId?.let { id -> snapshot?.otherUsersList?.firstOrNull { it.phoneNumber == id } }
     when (dialog) {
         DialogState.Tags -> TagEditorDialog(
             tags = uiState.tags,
@@ -247,28 +255,18 @@ fun OtherUserScreen(
                 onPendingCapturedBitmapHandled = { pendingPhoto = null },
             )
         }
-        is DialogState.Repair -> {
-            val index = uiState.rows.indexOfFirst { it.id == dialog.id }
-            val session = snapshot?.otherUsersList?.firstOrNull { it.phoneNumber == dialog.id }
-            if (index >= 0 && session != null) {
-                OtherUserSessionRepairDialog(
-                    sessionIndex = index,
-                    session = session,
-                    pendingRetrySession = null,
-                    onDismissRequest = { page.dismiss(dialog) },
-                    onRepairSuccess = { _, _ -> page.dismiss(dialog) }
-                )
-            }
+        is DialogState.Repair -> if (row != null && session != null) {
+            OtherUserSessionRepairDialog(
+                sessionIndex = uiState.rows.indexOf(row),
+                session = session,
+                pendingRetrySession = null,
+                onDismissRequest = { page.dismiss(dialog) },
+                onRepairSuccess = { _, _ -> page.dismiss(dialog) }
+            )
         }
-        is DialogState.Settings -> key(dialog.id) {
+        is DialogState.Settings -> if (row != null && session != null) key(dialog.id) {
             val settingsPhoneNumber = dialog.id
-            val row = uiState.rows.firstOrNull { it.id == dialog.id } ?: return@key
-            val session = snapshot?.otherUsersList?.firstOrNull { it.phoneNumber == dialog.id } ?: return@key
-            var settingsClient by remember(settingsPhoneNumber) {
-                mutableStateOf<ChaoxingHttpClient?>(
-                    null
-                )
-            }
+            var settingsClient by remember(settingsPhoneNumber) { mutableStateOf<ChaoxingHttpClient?>(null) }
             UserSettingsDialog(
                 user = row,
                 tags = uiState.tags,
