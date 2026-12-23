@@ -37,6 +37,7 @@ local.properties
 
 # 临时文件与本地参考目录
 .temp/
+.pi/
 ref/
 .DS_Store
 Thumbs.db
