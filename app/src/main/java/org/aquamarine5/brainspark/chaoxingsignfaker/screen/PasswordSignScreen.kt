@@ -466,7 +466,7 @@ fun PasswordSignScreen(
                                 signStatus = signStatus,
                                 isCurrentAlreadySigned = isSignForOther,
                                 userSelections = userSelections.toList(),
-                                onSelectionsChange = userSelections::replaceSelections,
+                                onSelectionsChange = userSelections::applySelectionChange,
                                 isSigning = isSigning,
                                 prefixTipsContent = {
                                     if (destination.isOldSignVersion)

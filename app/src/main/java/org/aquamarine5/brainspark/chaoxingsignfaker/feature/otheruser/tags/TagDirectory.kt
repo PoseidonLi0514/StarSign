@@ -21,8 +21,10 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -44,92 +46,99 @@ internal fun TagDirectory(
     tags: List<OtherUserTagType>,
     users: List<TagMember>,
     enabled: Boolean,
+    reorderResetVersion: Int = 0,
     onEdit: (Int) -> Unit,
     onDelete: (Int) -> Unit,
     onMove: (Int, Int) -> Unit
 ) {
     val hapticFeedback = LocalHapticFeedback.current
-    ReorderableColumn(list = tags, onMove = {
-        hapticFeedback.performHapticFeedback(HapticFeedbackType.SegmentFrequentTick)
-    }, onSettle = { from, to ->
-        if (enabled && from != to) tags.getOrNull(from)?.let { onMove(it.id, to) }
-    }) { _, tagEntity, _ ->
-        key(tagEntity.id) {
-            ReorderableItem {
-                val interactionSource = remember { MutableInteractionSource() }
-                Card(
-                    onClick = {},
-                    interactionSource = interactionSource,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(0.dp, 4.dp),
-                    shape = RoundedCornerShape(8.dp),
-                    elevation = CardDefaults.cardElevation(3.dp)
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
+    val latestOnMove by rememberUpdatedState(onMove)
+    // 异步保存失败或被拒时外部自增版本，强制重建 ReorderableListState 以归零视觉偏移。
+    key(reorderResetVersion) {
+        ReorderableColumn(list = tags, onMove = {
+            hapticFeedback.performHapticFeedback(HapticFeedbackType.SegmentFrequentTick)
+        }, onSettle = { from, to ->
+            if (from != to) tags.getOrNull(from)?.let { latestOnMove(it.id, to) }
+        }) { _, tagEntity, _ ->
+            key(tagEntity.id) {
+                ReorderableItem {
+                    val interactionSource = remember { MutableInteractionSource() }
+                    Card(
+                        onClick = {},
+                        interactionSource = interactionSource,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(3.dp)
+                            .padding(0.dp, 4.dp),
+                        shape = RoundedCornerShape(8.dp),
+                        elevation = CardDefaults.cardElevation(3.dp)
                     ) {
-                        Icon(
-                            painterResource(R.drawable.ic_tag_outline),
-                            null,
-                            tint = tagColor(tagEntity.color),
-                            modifier = Modifier.padding(3.dp, 0.dp)
-                        )
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(tagEntity.name)
-                            val members = users.filter { tagEntity.id in it.tagIds }
-                            val usageText = buildAnnotatedString {
-                                if (members.isEmpty()) {
-                                    withStyle(SpanStyle(fontStyle = FontStyle.Italic)) { append("未被使用") }
-                                } else append(members.joinToString { it.name })
-                            }
-                            Text(
-                                usageText,
-                                fontSize = 12.sp,
-                                lineHeight = 14.sp,
-                                color = if (isSystemInDarkTheme()) Color.Gray else Color.DarkGray
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(3.dp)
+                        ) {
+                            Icon(
+                                painterResource(R.drawable.ic_tag_outline),
+                                null,
+                                tint = tagColor(tagEntity.color),
+                                modifier = Modifier.padding(3.dp, 0.dp)
                             )
-                        }
-                        Row {
-                            IconButton(enabled = enabled, onClick = {
-                                onEdit(tagEntity.id)
-                            }) {
-                                Icon(
-                                    painterResource(R.drawable.ic_user_round_cog),
-                                    null
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(tagEntity.name)
+                                val members = users.filter { tagEntity.id in it.tagIds }
+                                val usageText = buildAnnotatedString {
+                                    if (members.isEmpty()) {
+                                        withStyle(SpanStyle(fontStyle = FontStyle.Italic)) { append("未被使用") }
+                                    } else append(members.joinToString { it.name })
+                                }
+                                Text(
+                                    usageText,
+                                    fontSize = 12.sp,
+                                    lineHeight = 14.sp,
+                                    color = if (isSystemInDarkTheme()) Color.Gray else Color.DarkGray
                                 )
                             }
-                            IconButton(enabled = enabled, onClick = {
-                                onDelete(tagEntity.id)
-                            }) {
-                                Icon(
-                                    painter = painterResource(R.drawable.ic_delete),
-                                    contentDescription = "Delete",
-                                    tint = Color(0xFFF1441D)
-                                )
-                            }
-                            IconButton(
-                                modifier = Modifier.draggableHandle(
-                                    interactionSource = interactionSource,
-                                    onDragStarted = {
-                                        hapticFeedback.performHapticFeedback(
-                                            HapticFeedbackType.GestureThresholdActivate
-                                        )
-                                    }, onDragStopped = {
-                                        hapticFeedback.performHapticFeedback(
-                                            HapticFeedbackType.GestureEnd
-                                        )
-                                    }
-                                ), onClick = {}) {
-                                Icon(
-                                    painterResource(R.drawable.ic_drag_handle_rounded),
-                                    "",
-                                    tint = Color.Gray
-                                )
+                            Row {
+                                IconButton(enabled = enabled, onClick = {
+                                    onEdit(tagEntity.id)
+                                }) {
+                                    Icon(
+                                        painterResource(R.drawable.ic_user_round_cog),
+                                        null
+                                    )
+                                }
+                                IconButton(enabled = enabled, onClick = {
+                                    onDelete(tagEntity.id)
+                                }) {
+                                    Icon(
+                                        painter = painterResource(R.drawable.ic_delete),
+                                        contentDescription = "Delete",
+                                        tint = Color(0xFFF1441D)
+                                    )
+                                }
+                                IconButton(
+                                    enabled = enabled,
+                                    modifier = Modifier.draggableHandle(
+                                        enabled = enabled,
+                                        interactionSource = interactionSource,
+                                        onDragStarted = {
+                                            hapticFeedback.performHapticFeedback(
+                                                HapticFeedbackType.GestureThresholdActivate
+                                            )
+                                        }, onDragStopped = {
+                                            hapticFeedback.performHapticFeedback(
+                                                HapticFeedbackType.GestureEnd
+                                            )
+                                        }
+                                    ), onClick = {}) {
+                                    Icon(
+                                        painterResource(R.drawable.ic_drag_handle_rounded),
+                                        "",
+                                        tint = Color.Gray
+                                    )
+                                }
                             }
                         }
                     }

@@ -9,6 +9,7 @@ package org.aquamarine5.brainspark.chaoxingsignfaker.feature.otheruser
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import org.aquamarine5.brainspark.chaoxingsignfaker.datastore.ChaoxingOtherUserSession
 import org.aquamarine5.brainspark.chaoxingsignfaker.datastore.ChaoxingSignFakerDataStore
 import org.aquamarine5.brainspark.chaoxingsignfaker.datastore.OtherUserTagType
 import org.aquamarine5.brainspark.chaoxingsignfaker.feature.otheruser.tags.resolveUserTags
@@ -42,7 +43,10 @@ internal data class OtherUserUiState(
     val rows: List<OtherUserRow> = emptyList(),
     val tags: List<OtherUserTagType> = emptyList(),
     val dialog: DialogState? = null,
-    val isDeviceBadgeHidden: Boolean = false
+    val isDeviceBadgeHidden: Boolean = false,
+    val isDeviceTipVisible: Boolean = false,
+    val isListTipVisible: Boolean = false,
+    val sessionsById: Map<String, ChaoxingOtherUserSession> = emptyMap()
 )
 
 /** 持久化列表只有 DataStore 一个来源；弹窗和相机返回目标不随列表下标移动。 */
@@ -60,22 +64,34 @@ internal class OtherUserStateHolder {
             data.otherUsersList.take(start.coerceAtLeast(0)).map { it.phoneNumber }.toSet()
                 .also { initialHiddenIds = it }
         }
-        val rows = data.otherUsersList.mapNotNull { user ->
-            if (user.phoneNumber in hidden) return@mapNotNull null
-            OtherUserRow(
-                id = user.phoneNumber,
-                name = user.name,
-                tags = resolveUserTags(tags, user.tagsList),
-                isObsoleteSession = user.isObsoleteSession,
-                isNotRandomizedDeviceCode = user.isNotRandomizedDeviceCode,
-                isDeviceCodeDuplicatedSignBefore = user.isDeviceCodeDuplicatedSignBefore,
-                isEnhancedDeviceInformation = user.isEnhancedDeviceInformation
+        val rows = ArrayList<OtherUserRow>(data.otherUsersList.size)
+        val sessionsById = LinkedHashMap<String, ChaoxingOtherUserSession>(data.otherUsersList.size)
+        data.otherUsersList.forEach { user ->
+            if (user.phoneNumber in hidden) return@forEach
+            if (user.phoneNumber !in sessionsById) {
+                sessionsById[user.phoneNumber] = user
+            }
+            rows.add(
+                OtherUserRow(
+                    id = user.phoneNumber,
+                    name = user.name,
+                    tags = resolveUserTags(tags, user.tagsList),
+                    isObsoleteSession = user.isObsoleteSession,
+                    isNotRandomizedDeviceCode = user.isNotRandomizedDeviceCode,
+                    isDeviceCodeDuplicatedSignBefore = user.isDeviceCodeDuplicatedSignBefore,
+                    isEnhancedDeviceInformation = user.isEnhancedDeviceInformation
+                )
             )
         }
         current.update { previous ->
             OtherUserUiState(
-                rows, tags, previous.dialog?.takeIf { it.isAvailable(rows) },
-                data.preferences.isIgnoreAllConsistentDeviceCodeComponents
+                rows = rows,
+                tags = tags,
+                dialog = previous.dialog?.takeIf { it.isAvailable(rows) },
+                isDeviceBadgeHidden = data.preferences.isIgnoreAllConsistentDeviceCodeComponents,
+                isDeviceTipVisible = !data.learntTooltips.supportConsistentDeviceCodeInOtherSession,
+                isListTipVisible = !data.learntTooltips.supportCloneOtherUserSession,
+                sessionsById = sessionsById
             )
         }
     }

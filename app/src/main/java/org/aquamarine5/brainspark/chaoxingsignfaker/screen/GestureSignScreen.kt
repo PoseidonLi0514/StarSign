@@ -662,7 +662,7 @@ fun GestureSignScreen(
                                 signStatus = signStatus,
                                 isCurrentAlreadySigned = isSignForOther,
                                 userSelections = userSelections.toList(),
-                                onSelectionsChange = userSelections::replaceSelections,
+                                onSelectionsChange = userSelections::applySelectionChange,
                                 isCloneSession = destination.isCloneSession,
                                 isSigning = isSigning,
                                 prefixTipsContent = {

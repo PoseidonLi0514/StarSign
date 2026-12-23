@@ -11,9 +11,11 @@ import org.aquamarine5.brainspark.chaoxingsignfaker.data.otheruser.removeUser
 import org.aquamarine5.brainspark.chaoxingsignfaker.datastore.ChaoxingLoginSession
 import org.aquamarine5.brainspark.chaoxingsignfaker.datastore.ChaoxingOtherUserSession
 import org.aquamarine5.brainspark.chaoxingsignfaker.datastore.ChaoxingSignFakerDataStore
+import org.aquamarine5.brainspark.chaoxingsignfaker.datastore.LearntTooltip
 import org.aquamarine5.brainspark.chaoxingsignfaker.datastore.OtherUserTagType
 import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.ChaoxingPredictableException
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -103,6 +105,32 @@ class OtherUserUiStateTest {
         page.show(DialogState.Scan)
         page.completeScan("完成")
         assertEquals(DialogState.ImportResult("完成"), state.dialog)
+    }
+
+    @Test
+    fun tooltipsAndSessionLookupStayAlignedWithRowsInSingleUiState() {
+        assertFalse(state.isDeviceTipVisible)
+        assertFalse(state.isListTipVisible)
+        assertTrue(state.sessionsById.isEmpty())
+
+        page.refresh(data)
+        assertTrue(state.isDeviceTipVisible)
+        assertTrue(state.isListTipVisible)
+        assertEquals(setOf("A", "B", "C"), state.sessionsById.keys)
+        assertEquals("A", state.sessionsById["A"]?.phoneNumber)
+
+        val updated = removeUser(data, "A").toBuilder()
+            .setLearntTooltips(
+                LearntTooltip.newBuilder()
+                    .setSupportConsistentDeviceCodeInOtherSession(true)
+                    .setSupportCloneOtherUserSession(false)
+            )
+            .build()
+        page.refresh(updated)
+        assertFalse(state.isDeviceTipVisible)
+        assertTrue(state.isListTipVisible)
+        assertNull(state.sessionsById["A"])
+        assertEquals(setOf("B", "C"), state.sessionsById.keys)
     }
 
     private fun user(id: String, vararg tags: Int) = ChaoxingOtherUserSession.newBuilder()

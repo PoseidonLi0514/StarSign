@@ -43,6 +43,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -72,7 +73,6 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
@@ -137,10 +137,11 @@ fun OtherUserScreen(
     val page = remember { OtherUserStateHolder() }
     val uiState by page.uiState.collectAsState()
     val dialog = uiState.dialog
-    // 原入口仍需读取完整记录；列表和弹窗只接收同一份快照派生的展示字段。
-    val snapshot by remember(context, page) {
-        context.chaoxingDataStore.data.onEach { page.refresh(it) }
-    }.collectAsState(initial = null)
+    LaunchedEffect(context, page) {
+        context.chaoxingDataStore.data.collect(page::refresh)
+    }
+    var isSavingUserOrder by remember { mutableStateOf(false) }
+    var userReorderResetVersion by remember { mutableIntStateOf(0) }
     val isQRCodeScanning = dialog == DialogState.Scan
     var pendingPhoto by remember { mutableStateOf<Pair<DialogState.PhotoSource, Bitmap>?>(null) }
     val pendingFacePhotoBitmap = pendingPhoto?.takeIf { it.first == dialog }?.second
@@ -187,8 +188,47 @@ fun OtherUserScreen(
             }
     }
     var job by remember { mutableStateOf<Job?>(null) }
+    var scanSessionId by remember { mutableIntStateOf(0) }
     val hapticFeedback = LocalHapticFeedback.current
+
+    fun resetScanState() {
+        // 递增会话号并取消延时任务，确保关闭前未完成的扫码回调不会污染后续会话。
+        scanSessionId++
+        job?.cancel()
+        job = null
+        isQRCodeScanPause.value = false
+        isQRCodeParsing.value = false
+        isQRCodeIllegal = false
+        qrcodeIllegalText = ""
+    }
+
+    fun isActiveScanSession(sessionId: Int): Boolean =
+        page.uiState.value.dialog == DialogState.Scan && scanSessionId == sessionId
+
+    fun showScanError(failure: Throwable, sessionId: Int) {
+        if (failure is CancellationException) throw failure
+        failure.logUnexpectedError()
+        if (!isActiveScanSession(sessionId)) return
+        isQRCodeIllegal = true
+        isQRCodeParsing.value = false
+        hapticFeedback.performHapticFeedback(HapticFeedbackType.Reject)
+        qrcodeIllegalText = failure.message ?: "二维码解析失败，登录失败。"
+        job?.cancel()
+        job = coroutineScope.launch {
+            delay(1.seconds)
+            if (!isActiveScanSession(sessionId)) return@launch
+            isQRCodeScanPause.value = false
+            delay(1.seconds)
+            if (!isActiveScanSession(sessionId)) return@launch
+            isQRCodeIllegal = false
+        }
+    }
+
+    LaunchedEffect(isQRCodeScanning) {
+        if (!isQRCodeScanning) resetScanState()
+    }
     BackHandler(isQRCodeScanning) {
+        resetScanState()
         page.dismiss(DialogState.Scan)
     }
     if (isLocalSharedEntityReady == false) {
@@ -224,14 +264,14 @@ fun OtherUserScreen(
         }
     }
 
-    // 先按标识解析目标，再进入 key 作用域。删除目标时快照和派生行可能相差一帧。
+    // 先按标识解析目标，再进入 key 作用域，避免在 key 内早退触发 D8 字节码异常。
     val targetId = when (dialog) {
         is DialogState.Repair -> dialog.id
         is DialogState.Settings -> dialog.id
         else -> null
     }
     val row = targetId?.let { id -> uiState.rows.firstOrNull { it.id == id } }
-    val session = targetId?.let { id -> snapshot?.otherUsersList?.firstOrNull { it.phoneNumber == id } }
+    val session = targetId?.let { id -> uiState.sessionsById[id] }
     when (dialog) {
         DialogState.Tags -> TagEditorDialog(
             tags = uiState.tags,
@@ -290,14 +330,19 @@ fun OtherUserScreen(
                         emptyList()
                     )
                 },
-                onSave = { fidToSave, tagIds ->
+                onSaveSchool = { fidToSave ->
                     val client = settingsClient
-                    if (client != null && fidToSave != null && client.configuredFid != fidToSave) {
+                    if (client != null && client.configuredFid != fidToSave) {
                         client.updateConfiguredFid(context, fidToSave)
                     }
-                    if (tagIds != null) tagRepository.replaceUserTags(dialog.id, tagIds)
                 },
-                onDelete = { userRepository.remove(dialog.id) },
+                onSaveTags = { tagIds ->
+                    tagRepository.replaceUserTags(dialog.id, tagIds)
+                },
+                onDelete = {
+                    userRepository.remove(dialog.id)
+                    ChaoxingHttpRequesterPool.invalidate(dialog.id)
+                },
                 onDismiss = { page.dismiss(dialog) },
                 photoContent = { enabled ->
                     FacePhotoControlComponent(
@@ -526,6 +571,7 @@ fun OtherUserScreen(
                                         Toast.LENGTH_SHORT
                                     )
                                         .show()
+                                    inputUrl = ""
                                     page.dismiss(DialogState.Link)
                                 }.onFailure { failure ->
                                     failure.snackbarReport(
@@ -628,33 +674,46 @@ fun OtherUserScreen(
                 }
             )
             OtherUserPageTips(
-                isVisible = snapshot?.learntTooltips?.supportConsistentDeviceCodeInOtherSession == false,
+                isVisible = uiState.isDeviceTipVisible,
                 onHelp = { page.show(DialogState.DeviceHelp) },
                 onDismiss = userRepository::markDeviceTipRead
             )
             OtherUserActions { target ->
                 if (target == DialogState.Scan) {
-                    isQRCodeScanPause.value = false
-                    isQRCodeParsing.value = false
+                    resetScanState()
                 }
                 page.show(target)
             }
             OtherUserList(
                 rows = uiState.rows,
                 isDeviceBadgeHidden = uiState.isDeviceBadgeHidden,
+                isReorderEnabled = !isSavingUserOrder,
+                reorderResetVersion = userReorderResetVersion,
                 autoScroll = autoScroll,
                 onMove = { from, to ->
-                    coroutineScope.launch {
-                        snackbarHost.displaySnackbar("正在保存新顺序...", coroutineScope)
-                        runCatching { userRepository.move(from, to) }
-                            .onSuccess { snackbarHost.displaySnackbar("新顺序已保存", coroutineScope) }
-                            .onFailure { it.snackbarReport(snackbarHost, coroutineScope, "保存用户顺序失败", hapticFeedback) }
+                    if (isSavingUserOrder) {
+                        userReorderResetVersion++
+                    } else {
+                        isSavingUserOrder = true
+                        coroutineScope.launch {
+                            try {
+                                snackbarHost.displaySnackbar("正在保存新顺序...", coroutineScope)
+                                runCatching { userRepository.move(from, to) }
+                                    .onSuccess { snackbarHost.displaySnackbar("新顺序已保存", coroutineScope) }
+                                    .onFailure {
+                                        if (it !is CancellationException) userReorderResetVersion++
+                                        it.snackbarReport(snackbarHost, coroutineScope, "保存用户顺序失败", hapticFeedback)
+                                    }
+                            } finally {
+                                isSavingUserOrder = false
+                            }
+                        }
                     }
                 },
                 onSettings = { page.show(DialogState.Settings(it)) },
                 onRepair = { page.show(DialogState.Repair(it)) },
                 onOpen = { id ->
-                    val session = snapshot?.otherUsersList?.firstOrNull { it.phoneNumber == id }
+                    val session = uiState.sessionsById[id]
                     if (session != null) coroutineScope.launch {
                         runCatching {
                             ChaoxingHttpRequesterPool.getRequester(
@@ -688,7 +747,7 @@ fun OtherUserScreen(
                 }
             ) {
                 OtherUserListTip(
-                    isVisible = snapshot?.learntTooltips?.supportCloneOtherUserSession == false,
+                    isVisible = uiState.isListTipVisible,
                     onDismiss = userRepository::markListTipRead
                 )
             }
@@ -730,53 +789,32 @@ fun OtherUserScreen(
             verticalArrangement = Arrangement.Center
         ) {
             QRCodeScanComponent(isQRCodeScanPause, isQRCodeParsing, onClose = {
+                resetScanState()
                 page.dismiss(DialogState.Scan)
             }, onScanResult = { qr ->
                 coroutineScope.launch {
-                    withContext(Dispatchers.IO) {
+                    val sessionId = scanSessionId
+                    if (!isActiveScanSession(sessionId) || isQRCodeScanPause.value) return@launch
+                    isQRCodeParsing.value = true
+                    isQRCodeScanPause.value = true
+                    val parsed = runCatching {
+                        withContext(Dispatchers.IO) {
+                            ChaoxingOtherUserSharedEntity.parseFromQRCode(qr)
+                        }
+                    }
+                    parsed.onFailure { failure ->
+                        showScanError(failure, sessionId)
+                    }.onSuccess { sharedEntity ->
+                        if (!isActiveScanSession(sessionId)) return@launch
                         runCatching {
-                            isQRCodeParsing.value = true
-                            isQRCodeScanPause.value = true
-                            return@runCatching ChaoxingOtherUserSharedEntity.parseFromQRCode(qr)
-                        }.onFailure { failure ->
-                            if (failure is CancellationException) throw failure
-                            failure.logUnexpectedError()
-                            isQRCodeIllegal = true
+                            ChaoxingOtherUserHelper.saveOtherUser(context, sharedEntity)
+                        }.onSuccess { result ->
+                            if (!isActiveScanSession(sessionId)) return@launch
+                            page.completeScan(result.getResultTips())
                             isQRCodeParsing.value = false
-                            hapticFeedback.performHapticFeedback(HapticFeedbackType.Reject)
-                            qrcodeIllegalText = failure.message ?: "二维码解析失败，登录失败。"
-                            job?.cancel()
-                            job = coroutineScope.launch {
-                                delay(1.seconds)
-                                isQRCodeScanPause.value = false
-                                delay(1.seconds)
-                                isQRCodeIllegal = false
-                            }
-                        }.onSuccess { sharedEntity ->
-                            coroutineScope.launch {
-                                runCatching {
-                                    ChaoxingOtherUserHelper.saveOtherUser(context, sharedEntity)
-                                }.onSuccess { result ->
-                                    page.completeScan(result.getResultTips())
-                                    isQRCodeParsing.value = false
-                                    hapticFeedback.performHapticFeedback(HapticFeedbackType.Confirm)
-                                }.onFailure { failure ->
-                                    if (failure is CancellationException) throw failure
-                                    failure.logUnexpectedError()
-                                    isQRCodeIllegal = true
-                                    isQRCodeParsing.value = false
-                                    hapticFeedback.performHapticFeedback(HapticFeedbackType.Reject)
-                                    qrcodeIllegalText =
-                                        failure.message ?: "二维码解析失败，登录失败。"
-                                    job?.cancel()
-                                    job = coroutineScope.launch {
-                                        delay(1.seconds)
-                                        isQRCodeScanPause.value = false
-                                        delay(1.seconds)
-                                        isQRCodeIllegal = false
-                                    }
-                                }
-                            }
+                            hapticFeedback.performHapticFeedback(HapticFeedbackType.Confirm)
+                        }.onFailure { failure ->
+                            showScanError(failure, sessionId)
                         }
                     }
                 }

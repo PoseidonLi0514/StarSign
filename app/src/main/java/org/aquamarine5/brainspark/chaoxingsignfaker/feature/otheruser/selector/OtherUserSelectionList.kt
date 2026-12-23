@@ -66,6 +66,7 @@ internal data class SelectionRow(
 @Composable
 internal fun OtherUserSelectionList(
     rows: List<SelectionRow>,
+    isEnabled: Boolean = true,
     onCheckedChange: (Int, Boolean) -> Unit,
     onPositioned: (Int, LayoutCoordinates) -> Unit,
     onInspect: (Int) -> Unit,
@@ -86,16 +87,17 @@ internal fun OtherUserSelectionList(
                 modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)
                     .onGloballyPositioned { onPositioned(index, it) }
             ) {
+                val canSelect = isEnabled && !row.isSuccessful
                 CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides Dp.Unspecified) {
                     Checkbox(
                         checked = row.isSelected && !row.isSuccessful,
-                        enabled = !row.isSuccessful,
+                        enabled = canSelect,
                         onCheckedChange = ::toggle,
                         modifier = Modifier.padding(start = 3.dp, end = 14.dp, top = 11.dp, bottom = 11.dp)
                     )
                 }
                 Row(
-                    modifier = Modifier.clickable(!row.isSuccessful) { toggle(!row.isSelected) },
+                    modifier = Modifier.clickable(canSelect) { toggle(!row.isSelected) },
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     AsyncImage(

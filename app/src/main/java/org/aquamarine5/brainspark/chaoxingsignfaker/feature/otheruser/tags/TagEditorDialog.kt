@@ -23,6 +23,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -42,6 +43,7 @@ import org.aquamarine5.brainspark.chaoxingsignfaker.datastore.OtherUserTagType
 import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.LocalSnackbarHostState
 import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.displaySnackbar
 import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.snackbarReport
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
 internal data class TagMember(val id: String, val name: String, val tagIds: List<Int>)
@@ -74,13 +76,25 @@ internal fun TagEditorDialog(
     var draft by remember { mutableStateOf(TagDraft()) }
     var dialog by remember { mutableStateOf<TagDialog?>(null) }
     var isSaving by remember { mutableStateOf(false) }
+    var reorderResetVersion by remember { mutableIntStateOf(0) }
 
-    fun save(host: SnackbarHostState, message: String, action: suspend () -> Unit) {
-        if (isSaving) return
+    fun save(
+        host: SnackbarHostState,
+        message: String,
+        onRejectedOrFailed: () -> Unit = {},
+        action: suspend () -> Unit
+    ) {
+        if (isSaving) {
+            onRejectedOrFailed()
+            return
+        }
         isSaving = true
         scope.launch {
             try {
-                runCatching { action() }.onFailure { it.snackbarReport(host, scope, message, haptic) }
+                runCatching { action() }.onFailure {
+                    if (it !is CancellationException) onRejectedOrFailed()
+                    it.snackbarReport(host, scope, message, haptic)
+                }
             } finally {
                 isSaving = false
             }
@@ -122,10 +136,15 @@ internal fun TagEditorDialog(
                     tags = tags,
                     users = users,
                     enabled = !isSaving,
+                    reorderResetVersion = reorderResetVersion,
                     onEdit = { dialog = TagDialog.Members(it) },
                     onDelete = { dialog = TagDialog.Delete(it) },
                     onMove = { id, to ->
-                        save(host, "保存标签顺序失败") {
+                        save(
+                            host = host,
+                            message = "保存标签顺序失败",
+                            onRejectedOrFailed = { reorderResetVersion++ }
+                        ) {
                             onMove(id, to)
                             host.displaySnackbar("新顺序已保存", scope)
                         }

@@ -48,7 +48,7 @@ import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.getThisOrCauseNetw
 import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.logUnexpectedError
 
 @Composable
-fun OtherUserSessionRepairDialog(
+internal fun OtherUserSessionRepairDialog(
     sessionIndex: Int,
     session: ChaoxingOtherUserSession,
     pendingRetrySession: ChaoxingOtherUserSession?,

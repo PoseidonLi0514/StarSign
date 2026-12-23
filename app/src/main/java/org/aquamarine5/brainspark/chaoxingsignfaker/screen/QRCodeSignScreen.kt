@@ -743,7 +743,7 @@ fun QRCodeSignScreen(
                                 signStatus = signStatus,
                                 isCurrentAlreadySigned = isCurrentAlreadySigned,
                                 userSelections = userSelections.toList(),
-                                onSelectionsChange = userSelections::replaceSelections,
+                                onSelectionsChange = userSelections::applySelectionChange,
                                 faceRecognitionData = faceRecognitionData.takeIf { isFaceRequired },
                                 prefixTipsContent = {
                                     if (destination.isOldSignVersion)

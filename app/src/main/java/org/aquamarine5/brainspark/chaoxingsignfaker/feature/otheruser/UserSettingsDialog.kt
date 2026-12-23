@@ -76,7 +76,8 @@ internal fun UserSettingsDialog(
     onDeviceBadgeHiddenChange: (Boolean) -> Unit,
     onLoadSchools: suspend () -> SchoolChoices,
     onLoadPreview: suspend () -> Bitmap?,
-    onSave: suspend (Int?, List<Int>?) -> Unit,
+    onSaveSchool: suspend (Int) -> Unit,
+    onSaveTags: suspend (List<Int>) -> Unit,
     onDelete: suspend () -> Unit,
     onDismiss: () -> Unit,
     photoContent: @Composable (enabled: Boolean) -> Unit
@@ -84,7 +85,7 @@ internal fun UserSettingsDialog(
     val hapticFeedback = LocalHapticFeedback.current
     val coroutineScope = rememberCoroutineScope()
     val settingsPhoneNumber = user.id
-    var schoolChoices by remember { mutableStateOf<SchoolChoices?>(null) }
+    var schoolChoices by remember(settingsPhoneNumber) { mutableStateOf<SchoolChoices?>(null) }
     var selectedFid by remember(settingsPhoneNumber) { mutableStateOf<Int?>(null) }
     var isSchoolSectionExpanded by remember(settingsPhoneNumber) { mutableStateOf(false) }
     var isLoadingSchools by remember(settingsPhoneNumber) { mutableStateOf(false) }
@@ -95,7 +96,7 @@ internal fun UserSettingsDialog(
     var shareOtherUserQrCode by remember(settingsPhoneNumber) { mutableStateOf<Bitmap?>(null) }
     val settingsLazyListState = rememberLazyListState()
 
-    var child by remember { mutableStateOf<SettingsChild?>(null) }
+    var child by remember(settingsPhoneNumber) { mutableStateOf<SettingsChild?>(null) }
     var isSavingDatastore by remember { mutableStateOf(false) }
     val initialTags = remember(user.id) { user.tags.map { it.id }.toSet() }
     var selectedTags by remember(user.id) { mutableStateOf(initialTags) }
@@ -128,11 +129,53 @@ internal fun UserSettingsDialog(
             val dialogSnackbarHost = LocalSnackbarHostState.current
             Button(onClick = {
                 if (isSavingDatastore) return@Button
+                val fidToSave = selectedFid?.takeIf { fid -> fid != schoolChoices?.selectedFid }
                 val tagIds = if (initialTags == selectedTags) null else tags.mapNotNull { tag ->
                     tag.id.takeIf { it in selectedTags }
                 }
                 hapticFeedback.performHapticFeedback(HapticFeedbackType.ContextClick)
-                submit(dialogSnackbarHost, "保存用户设置失败") { onSave(selectedFid, tagIds) }
+                isSavingDatastore = true
+                coroutineScope.launch {
+                    try {
+                        var isSchoolSaved = false
+                        if (fidToSave != null) {
+                            val schoolResult = runCatching { onSaveSchool(fidToSave) }
+                            val schoolFailure = schoolResult.exceptionOrNull()
+                            if (schoolFailure != null) {
+                                schoolFailure.snackbarReport(
+                                    dialogSnackbarHost,
+                                    coroutineScope,
+                                    "保存学校单位失败",
+                                    hapticFeedback
+                                )
+                                return@launch
+                            }
+                            schoolChoices = schoolChoices?.copy(selectedFid = fidToSave)
+                            isSchoolSaved = true
+                        }
+                        if (tagIds != null) {
+                            val tagFailure = runCatching { onSaveTags(tagIds) }.exceptionOrNull()
+                            if (tagFailure != null) {
+                                // 学校单位与标签分两次落盘，局部失败时明确提示已保存项并保留弹窗供重试。
+                                val prefix = if (isSchoolSaved) {
+                                    "学校单位已保存，但保存用户标签失败"
+                                } else {
+                                    "保存用户标签失败"
+                                }
+                                tagFailure.snackbarReport(
+                                    dialogSnackbarHost,
+                                    coroutineScope,
+                                    prefix,
+                                    hapticFeedback
+                                )
+                                return@launch
+                            }
+                        }
+                        onDismiss()
+                    } finally {
+                        isSavingDatastore = false
+                    }
+                }
             }, enabled = !isSavingDatastore) {
                 Text(if (isSavingDatastore) "保存中" else "保存")
             }

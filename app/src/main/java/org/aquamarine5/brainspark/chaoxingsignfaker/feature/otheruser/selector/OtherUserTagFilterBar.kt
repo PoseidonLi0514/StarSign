@@ -17,6 +17,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.key
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -32,6 +33,7 @@ internal fun OtherUserTagFilterBar(
     selections: List<Boolean>,
     selectedEmptyTags: Set<Int>,
     isAllSelected: Boolean,
+    isEnabled: Boolean = true,
     onSelectAll: () -> Unit,
     onToggleTag: (TagFilter, Boolean) -> Unit,
     onAddTags: () -> Unit
@@ -43,6 +45,7 @@ internal fun OtherUserTagFilterBar(
     ) {
         FilterChip(
             selected = isAllSelected,
+            enabled = isEnabled,
             onClick = onSelectAll,
             label = { Text("全选") },
             leadingIcon = {
@@ -58,6 +61,7 @@ internal fun OtherUserTagFilterBar(
         if (filters.isEmpty()) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 AssistChip(
+                    enabled = isEnabled,
                     onClick = onAddTags,
                     label = { Text("点击跳转添加标签...") },
                     leadingIcon = {
@@ -73,22 +77,25 @@ internal fun OtherUserTagFilterBar(
             }
         } else {
             filters.forEach { filter ->
-                val tag = filter.tag
-                val isSelected = filter.isSelected(selections, selectedEmptyTags)
-                FilterChip(
-                    selected = isSelected,
-                    onClick = { onToggleTag(filter, !isSelected) },
-                    label = { Text(tag.name) },
-                    leadingIcon = {
-                        Icon(
-                            painterResource(R.drawable.ic_tag),
-                            null,
-                            tint = tagColor(tag.color),
-                            modifier = Modifier.size(16.dp)
-                        )
-                    },
-                    border = BorderStroke(1.5.dp, Color.Gray)
-                )
+                key(filter.tag.id) {
+                    val tag = filter.tag
+                    val isSelected = filter.isSelected(selections, selectedEmptyTags)
+                    FilterChip(
+                        selected = isSelected,
+                        enabled = isEnabled,
+                        onClick = { onToggleTag(filter, !isSelected) },
+                        label = { Text(tag.name) },
+                        leadingIcon = {
+                            Icon(
+                                painterResource(R.drawable.ic_tag),
+                                null,
+                                tint = tagColor(tag.color),
+                                modifier = Modifier.size(16.dp)
+                            )
+                        },
+                        border = BorderStroke(1.5.dp, Color.Gray)
+                    )
+                }
             }
         }
     }

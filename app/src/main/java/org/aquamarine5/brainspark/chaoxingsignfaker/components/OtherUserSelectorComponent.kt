@@ -106,6 +106,13 @@ import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.displaySnackbar
 import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.isDevelopedMode
 import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.snackbarReport
 
+/** 选择项变更事件：区分初始化重置与按目标下标原地更新。 */
+sealed interface UserSelectionChange {
+    data class Reset(val values: List<Boolean>) : UserSelectionChange
+    data class Set(val index: Int, val isSelected: Boolean) : UserSelectionChange
+    data class SetMany(val indices: Collection<Int>, val isSelected: Boolean) : UserSelectionChange
+}
+
 @Composable
 fun OtherUserSelectorComponent(
     navToOtherUser: () -> Unit,
@@ -114,7 +121,7 @@ fun OtherUserSelectorComponent(
     isCurrentAlreadySigned: Boolean,
     isSigning: MutableState<Boolean>,
     userSelections: List<Boolean>,
-    onSelectionsChange: (List<Boolean>) -> Unit,
+    onSelectionsChange: (UserSelectionChange) -> Unit,
     onRetrySignAction: suspend (index: Int, session: ChaoxingOtherUserSession, bypassChecking: Boolean) -> Result<ChaoxingSignResult>,
     hasSignRealtimeParameter: Boolean = false,
     userContent: @Composable ((index: Int) -> Unit)? = null,
@@ -384,7 +391,11 @@ fun OtherUserSelectorComponent(
             }
             isDatastoreLoadReady = true
             success = isCurrentAlreadySigned
-            onSelectionsChange(List(signUserList.size + 1) { it == 0 && !isCurrentAlreadySigned })
+            onSelectionsChange(
+                UserSelectionChange.Reset(
+                    List(signUserList.size + 1) { it == 0 && !isCurrentAlreadySigned }
+                )
+            )
         }
         val scrollState = rememberScrollState()
         val scrollViewportCoordinates = remember { mutableStateOf<LayoutCoordinates?>(null) }
@@ -531,22 +542,23 @@ fun OtherUserSelectorComponent(
                             selections = userSelections,
                             selectedEmptyTags = selectedEmptyTags,
                             isAllSelected = allSelected,
+                            isEnabled = !isSigning.value,
                             onSelectAll = {
+                                if (isSigning.value) return@OtherUserTagFilterBar
                                 hapticFeedback.performHapticFeedback(HapticFeedbackType.ContextClick)
-                                onSelectionsChange(userSelections.mapIndexed { i, previous ->
-                                    if (i == 0 && isCurrentAlreadySigned) previous else !allSelected
-                                })
+                                val startIndex = if (isCurrentAlreadySigned) 1 else 0
+                                val targetIndices = (startIndex until userSelections.size).toList()
+                                onSelectionsChange(UserSelectionChange.SetMany(targetIndices, !allSelected))
                             },
                             onToggleTag = { filter, isSelected ->
+                                if (isSigning.value) return@OtherUserTagFilterBar
                                 hapticFeedback.performHapticFeedback(HapticFeedbackType.ContextClick)
                                 val indices = filter.members
                                 if (indices.isEmpty()) {
                                     val id = filter.tag.id
                                     selectedEmptyTags = if (isSelected) selectedEmptyTags + id else selectedEmptyTags - id
                                 } else {
-                                    onSelectionsChange(userSelections.mapIndexed { i, previous ->
-                                        if (i in indices) isSelected else previous
-                                    })
+                                    onSelectionsChange(UserSelectionChange.SetMany(indices, isSelected))
                                 }
                             },
                             onAddTags = navToOtherUser
@@ -579,8 +591,10 @@ fun OtherUserSelectorComponent(
                     }
                     OtherUserSelectionList(
                         rows = rows,
+                        isEnabled = !isSigning.value,
                         onCheckedChange = { i, checked ->
-                            onSelectionsChange(userSelections.toMutableList().apply { set(i, checked) })
+                            if (isSigning.value) return@OtherUserSelectionList
+                            onSelectionsChange(UserSelectionChange.Set(i, checked))
                         },
                         onPositioned = { i, coordinates -> userRowCoordinates[i] = coordinates },
                         onInspect = { inspectingFaceImagePhoneNumber = rows[it].id ?: self.phoneNumber },

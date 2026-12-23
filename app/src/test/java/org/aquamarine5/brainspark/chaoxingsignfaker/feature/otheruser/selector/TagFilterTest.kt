@@ -7,8 +7,9 @@
 package org.aquamarine5.brainspark.chaoxingsignfaker.feature.otheruser.selector
 
 import androidx.compose.runtime.mutableStateListOf
+import org.aquamarine5.brainspark.chaoxingsignfaker.components.UserSelectionChange
 import org.aquamarine5.brainspark.chaoxingsignfaker.datastore.OtherUserTagType
-import org.aquamarine5.brainspark.chaoxingsignfaker.screen.replaceSelections
+import org.aquamarine5.brainspark.chaoxingsignfaker.screen.applySelectionChange
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -45,8 +46,25 @@ class TagFilterTest {
     fun parentUpdatesDoNotChangePreviouslyPublishedSelections() {
         val parent = mutableStateListOf(true)
         val snapshot = parent.toList()
-        parent.replaceSelections(listOf(false, true, false))
+        parent.applySelectionChange(UserSelectionChange.Reset(listOf(false, true, false)))
         assertEquals(listOf(true), snapshot)
         assertEquals(listOf(false, true, false), parent.toList())
+    }
+
+    @Test
+    fun incrementalSelectionChangesPreserveConcurrentMutationsOnOtherIndices() {
+        val parent = mutableStateListOf(true, true, false, true)
+        // 模拟签到处理器在并发期间将下标 0 与 1 取消勾选，随后用户只修改下标 2 或指定标签成员。
+        parent[0] = false
+        parent[1] = false
+        parent.applySelectionChange(UserSelectionChange.Set(2, true))
+        assertEquals(listOf(false, false, true, true), parent.toList())
+
+        parent[3] = false
+        parent.applySelectionChange(UserSelectionChange.SetMany(listOf(2, 99), false))
+        assertEquals(listOf(false, false, false, false), parent.toList())
+
+        parent.applySelectionChange(UserSelectionChange.Set(-1, true))
+        assertEquals(listOf(false, false, false, false), parent.toList())
     }
 }

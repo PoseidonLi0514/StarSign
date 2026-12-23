@@ -33,6 +33,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -61,6 +62,8 @@ import sh.calvin.reorderable.ReorderableColumn
 internal fun OtherUserList(
     rows: List<OtherUserRow>,
     isDeviceBadgeHidden: Boolean,
+    isReorderEnabled: Boolean,
+    reorderResetVersion: Int,
     autoScroll: DragAutoScroll,
     onMove: (String, String) -> Unit,
     onSettings: (String) -> Unit,
@@ -69,6 +72,8 @@ internal fun OtherUserList(
     tips: @Composable () -> Unit
 ) {
     val haptic = LocalHapticFeedback.current
+    val latestOnMove by rememberUpdatedState(onMove)
+    val latestAutoScroll by rememberUpdatedState(autoScroll)
     Column(
         modifier = Modifier.fillMaxWidth().padding(8.dp, 5.dp, 8.dp, 8.dp)
             .border(BorderStroke(2.dp, MaterialTheme.colorScheme.primary), RoundedCornerShape(8.dp)),
@@ -89,66 +94,73 @@ internal fun OtherUserList(
         }
         Spacer(Modifier.height(4.dp))
         tips()
-        ReorderableColumn(
-            list = rows,
-            onMove = { haptic.performHapticFeedback(HapticFeedbackType.SegmentFrequentTick) },
-            onSettle = { from, to ->
-                autoScroll.stop()
-                if (from != to && from in rows.indices && to in rows.indices) onMove(rows[from].id, rows[to].id)
-            },
-            modifier = Modifier.fillMaxWidth()
-        ) { _, user, _ ->
-            key(user.id) {
-                ReorderableItem {
-                    val source = remember { MutableInteractionSource() }
-                    Card(
-                        onClick = {},
-                        interactionSource = source,
-                        modifier = Modifier.fillMaxWidth().padding(8.dp, 4.dp),
-                        shape = RoundedCornerShape(8.dp),
-                        elevation = CardDefaults.cardElevation(4.dp)
-                    ) {
-                        Row(
-                            Modifier.fillMaxWidth().padding(17.dp, 2.dp, 6.dp, 2.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
+        // 异步落盘失败或保存期间重入时自增版本，强制重置 ReorderableListState 偏移。
+        key(reorderResetVersion) {
+            ReorderableColumn(
+                list = rows,
+                onMove = { haptic.performHapticFeedback(HapticFeedbackType.SegmentFrequentTick) },
+                onSettle = { from, to ->
+                    latestAutoScroll.stop()
+                    if (from != to && from in rows.indices && to in rows.indices) {
+                        latestOnMove(rows[from].id, rows[to].id)
+                    }
+                },
+                modifier = Modifier.fillMaxWidth()
+            ) { _, user, _ ->
+                key(user.id) {
+                    ReorderableItem {
+                        val source = remember { MutableInteractionSource() }
+                        Card(
+                            onClick = {},
+                            interactionSource = source,
+                            modifier = Modifier.fillMaxWidth().padding(8.dp, 4.dp),
+                            shape = RoundedCornerShape(8.dp),
+                            elevation = CardDefaults.cardElevation(4.dp)
                         ) {
-                            Column(Modifier.weight(1f).padding(vertical = 2.dp)) {
-                                UserLabel(user, isDeviceBadgeHidden)
-                            }
-                            IconButton(
-                                modifier = Modifier.width(40.dp),
-                                onClick = {
-                                    haptic.performHapticFeedback(HapticFeedbackType.ContextClick)
-                                    if (user.isObsoleteSession) onRepair(user.id) else onOpen(user.id)
-                                }
+                            Row(
+                                Modifier.fillMaxWidth().padding(17.dp, 2.dp, 6.dp, 2.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
-                                if (user.isObsoleteSession) {
-                                    Icon(painterResource(R.drawable.ic_triangle_alert), "修复", Modifier.size(24.dp), Orange)
-                                } else {
-                                    Icon(painterResource(R.drawable.ic_user_left_arrow), "打开")
+                                Column(Modifier.weight(1f).padding(vertical = 2.dp)) {
+                                    UserLabel(user, isDeviceBadgeHidden)
                                 }
+                                IconButton(
+                                    modifier = Modifier.width(40.dp),
+                                    onClick = {
+                                        haptic.performHapticFeedback(HapticFeedbackType.ContextClick)
+                                        if (user.isObsoleteSession) onRepair(user.id) else onOpen(user.id)
+                                    }
+                                ) {
+                                    if (user.isObsoleteSession) {
+                                        Icon(painterResource(R.drawable.ic_triangle_alert), "修复", Modifier.size(24.dp), Orange)
+                                    } else {
+                                        Icon(painterResource(R.drawable.ic_user_left_arrow), "打开")
+                                    }
+                                }
+                                IconButton(modifier = Modifier.width(40.dp), onClick = {
+                                    haptic.performHapticFeedback(HapticFeedbackType.ContextClick)
+                                    onSettings(user.id)
+                                }) { Icon(painterResource(R.drawable.ic_user_round_pen), "设置用户") }
+                                var handleY by remember { mutableFloatStateOf(0f) }
+                                val detector = remember(autoScroll) { autoScroll.detector { handleY } }
+                                IconButton(
+                                    enabled = isReorderEnabled,
+                                    modifier = Modifier.width(40.dp)
+                                        .onGloballyPositioned { handleY = it.positionInRoot().y }
+                                        .draggableHandle(
+                                            enabled = isReorderEnabled,
+                                            interactionSource = source,
+                                            onDragStarted = { haptic.performHapticFeedback(HapticFeedbackType.GestureThresholdActivate) },
+                                            onDragStopped = {
+                                                latestAutoScroll.stop()
+                                                haptic.performHapticFeedback(HapticFeedbackType.GestureEnd)
+                                            },
+                                            dragGestureDetector = detector
+                                        ),
+                                    onClick = {}
+                                ) { Icon(painterResource(R.drawable.ic_drag_handle_rounded), "拖拽排序", tint = Color.Gray) }
                             }
-                            IconButton(modifier = Modifier.width(40.dp), onClick = {
-                                haptic.performHapticFeedback(HapticFeedbackType.ContextClick)
-                                onSettings(user.id)
-                            }) { Icon(painterResource(R.drawable.ic_user_round_pen), "设置用户") }
-                            var handleY by remember { mutableFloatStateOf(0f) }
-                            val detector = remember(autoScroll) { autoScroll.detector { handleY } }
-                            IconButton(
-                                modifier = Modifier.width(40.dp)
-                                    .onGloballyPositioned { handleY = it.positionInRoot().y }
-                                    .draggableHandle(
-                                        interactionSource = source,
-                                        onDragStarted = { haptic.performHapticFeedback(HapticFeedbackType.GestureThresholdActivate) },
-                                        onDragStopped = {
-                                            autoScroll.stop()
-                                            haptic.performHapticFeedback(HapticFeedbackType.GestureEnd)
-                                        },
-                                        dragGestureDetector = detector
-                                    ),
-                                onClick = {}
-                            ) { Icon(painterResource(R.drawable.ic_drag_handle_rounded), "拖拽排序", tint = Color.Gray) }
                         }
                     }
                 }

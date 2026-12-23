@@ -49,7 +49,7 @@ import java.io.File
 
 /** 展示临时人脸图片，并把保存相册的副作用限制在展示层。 */
 @Composable
-fun OtherUserInspectedFaceImageDialog(
+internal fun OtherUserInspectedFaceImageDialog(
     image: Any,
     imageLoader: ImageLoader,
     onDismissRequest: () -> Unit

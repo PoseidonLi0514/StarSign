@@ -8,11 +8,24 @@ package org.aquamarine5.brainspark.chaoxingsignfaker.screen
 
 import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.runtime.snapshots.SnapshotStateList
+import org.aquamarine5.brainspark.chaoxingsignfaker.components.UserSelectionChange
 
-/** 保留页面已有的列表引用；一次发布完整选择，不让观察者读到中间的空列表。 */
-internal fun SnapshotStateList<Boolean>.replaceSelections(values: List<Boolean>) {
+/** 保留页面已有的列表引用；初始化替换与增量勾选分离，避免并发签到时覆写未修改的下标。 */
+internal fun SnapshotStateList<Boolean>.applySelectionChange(change: UserSelectionChange) {
     Snapshot.withMutableSnapshot {
-        clear()
-        addAll(values)
+        when (change) {
+            is UserSelectionChange.Reset -> {
+                clear()
+                addAll(change.values)
+            }
+            is UserSelectionChange.Set -> {
+                if (change.index in indices) this[change.index] = change.isSelected
+            }
+            is UserSelectionChange.SetMany -> {
+                change.indices.forEach { index ->
+                    if (index in indices) this[index] = change.isSelected
+                }
+            }
+        }
     }
 }
