@@ -53,9 +53,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.InlineTextContent
-import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.foundation.text.appendInlineContent
@@ -75,8 +73,6 @@ import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LocalContentColor
-import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -104,18 +100,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.boundsInRoot
@@ -125,7 +115,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalResources
-import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.Placeholder
@@ -135,7 +124,6 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
@@ -146,11 +134,10 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.zIndex
 import coil3.compose.AsyncImage
-import com.github.skydoves.colorpicker.compose.HsvColorPicker
-import com.github.skydoves.colorpicker.compose.rememberColorPickerController
+import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -174,37 +161,37 @@ import org.aquamarine5.brainspark.chaoxingsignfaker.components.NewFeatureTipsCar
 import org.aquamarine5.brainspark.chaoxingsignfaker.components.QRCodeScanComponent
 import org.aquamarine5.brainspark.chaoxingsignfaker.components.RequireLoginAlertDialog
 import org.aquamarine5.brainspark.chaoxingsignfaker.components.SnackbarAlertDialog
+import org.aquamarine5.brainspark.chaoxingsignfaker.data.otheruser.TagRepository
 import org.aquamarine5.brainspark.chaoxingsignfaker.datastore.ChaoxingFaceRecognitionImage
 import org.aquamarine5.brainspark.chaoxingsignfaker.datastore.ChaoxingOtherUserSession
+import org.aquamarine5.brainspark.chaoxingsignfaker.datastore.ChaoxingSignFakerDataStore
 import org.aquamarine5.brainspark.chaoxingsignfaker.datastore.OtherUserTagType
-import org.aquamarine5.brainspark.chaoxingsignfaker.feature.otheruser.tags.resolveUserTags
 import org.aquamarine5.brainspark.chaoxingsignfaker.entity.ChaoxingImportOtherUserResultStatus
 import org.aquamarine5.brainspark.chaoxingsignfaker.entity.ChaoxingOtherUserSharedEntity
 import org.aquamarine5.brainspark.chaoxingsignfaker.entity.ImportOtherUserResult
 import org.aquamarine5.brainspark.chaoxingsignfaker.entity.getResultTips
+import org.aquamarine5.brainspark.chaoxingsignfaker.feature.otheruser.OtherUserSessionRepairDialog
+import org.aquamarine5.brainspark.chaoxingsignfaker.feature.otheruser.tags.TAG_COLOR_UNSPECIFIED
+import org.aquamarine5.brainspark.chaoxingsignfaker.feature.otheruser.tags.TagEditorDialog
+import org.aquamarine5.brainspark.chaoxingsignfaker.feature.otheruser.tags.TagMember
+import org.aquamarine5.brainspark.chaoxingsignfaker.feature.otheruser.tags.resolveUserTags
 import org.aquamarine5.brainspark.chaoxingsignfaker.ui.theme.Orange
 import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.ChaoxingUserSessionOutdatedException
 import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.LocalSnackbarHostState
 import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.chaoxingDataStore
 import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.checkPredictable
 import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.displaySnackbar
-import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.getThisOrCauseNetworkExceptionMessage
 import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.isDevelopedMode
 import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.logUnexpectedError
 import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.snackbarReport
 import sh.calvin.reorderable.DragGestureDetector
 import sh.calvin.reorderable.ReorderableColumn
-import kotlin.random.Random
-import kotlin.time.Duration.Companion.milliseconds
-import kotlin.time.Duration.Companion.seconds
 
 @Serializable
 object OtherUserDestination
 
 @Serializable
 object OtherUserGraphDestination
-
-const val TAG_COLOR_UNSPECIFIED = -1L
 
 private suspend fun syncUpdatedOtherUserSession(
     context: Context,
@@ -362,6 +349,7 @@ fun OtherUserScreen(
     val context = LocalContext.current
     val resources = LocalResources.current
     val snackbarHost = LocalSnackbarHostState.current
+    val tagRepository = remember(context) { TagRepository(context.chaoxingDataStore) }
     var inputUrl by remember { mutableStateOf("") }
     var selectedUserSettingDialogIndex by remember { mutableStateOf<Int?>(null) }
     var isTagsSettingDialog by remember { mutableStateOf(false) }
@@ -723,797 +711,42 @@ fun OtherUserScreen(
         })
     }
     if (isTagsSettingDialog) {
-        SnackbarAlertDialog(onDismissRequest = {
-            isTagsSettingDialog = false
-        }, confirmButton = {
-            OutlinedButton(onClick = {
-                hapticFeedback.performHapticFeedback(HapticFeedbackType.ContextClick)
-                isTagsSettingDialog = false
-            }) { Text("关闭") }
-        }, icon = {
-            Icon(
-                painterResource(R.drawable.ic_tags),
-                null,
-                tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(40.dp)
-            )
-        }, title = {
-            Text("管理标签")
-        }, text = { dialogSnackbarHost ->
-            val mutex = remember { Mutex() }
-            val tagUsageList = remember(isTagsSettingDialog) {
-                if (isTagsSettingDialog) {
-                    mutableStateListOf<MutableState<List<Int>>>().apply {
-                        tagsEntityList.forEach { tag ->
-                            add(
-                                mutableStateOf(buildList {
-                                    otherUserSessions.forEachIndexed { index, session ->
-                                        if (session.tagsList.any { tag.id == it })
-                                            add(index)
-                                    }
-                                })
-                            )
-                        }
-                    }
-                } else {
-                    mutableStateListOf()
+        fun applyTags(data: ChaoxingSignFakerDataStore) {
+            tagsEntityList.clear()
+            tagsEntityList.addAll(data.tagsLibraryList)
+            val byId = data.otherUsersList.associateBy { it.phoneNumber }
+            otherUserSessions.forEachIndexed { index, session ->
+                byId[session.phoneNumber]?.let { updated ->
+                    otherUserSessions[index] = updated
+                    userTagList[index].value = resolveUserTags(tagsEntityList, updated.tagsList)
                 }
             }
-            var delectTagIndexForSecondaryConfirm by remember { mutableStateOf<Int?>(null) }
-            var modifiedTagIndexForUserSelector by remember { mutableStateOf<Int?>(null) }
-            var newTagColor by remember { mutableStateOf<Color?>(null) }
-            var newTagName by remember { mutableStateOf("") }
-            val newTagUserIndexList = remember { mutableListOf<Int>() }
-            var isSelectNewTagUserDialog by remember { mutableStateOf(false) }
-            var isSelectNewTagColorDialog by remember { mutableStateOf(false) }
-            val focusRequester = remember { FocusRequester() }
-            val keyboardController = LocalSoftwareKeyboardController.current
-            val createTagAction = {
-                if (tagsEntityList.any { it.name == newTagName }) {
-                    dialogSnackbarHost.displaySnackbar("$newTagName 标签已存在", coroutineScope)
-                    hapticFeedback.performHapticFeedback(HapticFeedbackType.Reject)
-                } else if (newTagName.isBlank()) {
-                    dialogSnackbarHost.displaySnackbar("标签名称不能为空", coroutineScope)
-                    hapticFeedback.performHapticFeedback(HapticFeedbackType.Reject)
-                } else {
-                    val newTagType = OtherUserTagType.newBuilder().apply {
-                        setId(Random.nextInt(21_20061215))
-                        setColor(newTagColor?.toArgb()?.toLong() ?: TAG_COLOR_UNSPECIFIED)
-                        setName(newTagName)
-                    }.build()
-                    tagsEntityList.add(0, newTagType)
-                    tagUsageList.add(0, mutableStateOf(newTagUserIndexList))
-                    newTagUserIndexList.forEach {
-                        userTagList[it].value = listOf(newTagType) + userTagList[it].value
-                    }
-                    coroutineScope.launch(Dispatchers.IO) {
-                        mutex.withLock {
-                            context.chaoxingDataStore.updateData { dataStore ->
-                                dataStore.toBuilder().apply {
-                                    addTagsLibrary(0, newTagType)
-                                    newTagUserIndexList.forEach { index ->
-                                        val session = otherUserSessions[index]
-                                        val newSession = session.toBuilder().apply {
-                                            addTags(newTagType.id)
-                                        }.build()
-                                        val sessionIndex =
-                                            dataStore.otherUsersList.indexOfFirst { it.phoneNumber == session.phoneNumber }
-                                        if (sessionIndex != -1) {
-                                            setOtherUsers(sessionIndex, newSession)
-                                        }
-                                    }
-                                }.build()
-                            }
-                            newTagName = ""
-                            newTagColor = null
-                            newTagUserIndexList.clear()
-                        }
-                    }
-                }
-            }
-            if (delectTagIndexForSecondaryConfirm != null) {
-                SnackbarAlertDialog(
-                    onDismissRequest = {
-                        delectTagIndexForSecondaryConfirm = null
-                    },
-                    confirmButton = {
-                        Button(onClick = {
-                            hapticFeedback.performHapticFeedback(HapticFeedbackType.ContextClick)
-                            coroutineScope.launch(Dispatchers.IO) {
-                                val tagId = tagsEntityList[delectTagIndexForSecondaryConfirm!!].id
-                                mutex.withLock {
-                                    context.chaoxingDataStore.updateData { dataStore ->
-                                        dataStore.toBuilder().apply {
-                                            otherUsersList.forEachIndexed { index, session ->
-                                                if (session.tagsList.any { it == tagId }) {
-                                                    val newTagsList =
-                                                        session.tagsList.filter { it != tagId }
-                                                    val newSession = session.toBuilder().apply {
-                                                        clearTags()
-                                                        addAllTags(newTagsList)
-                                                    }.build()
-                                                    setOtherUsers(index, newSession)
-                                                }
-                                            }
-                                            val tagIndex =
-                                                dataStore.tagsLibraryList.indexOfFirst { it.id == tagId }
-                                            if (tagIndex != -1) {
-                                                removeTagsLibrary(tagIndex)
-                                            }
-                                        }.build()
-                                    }
-                                }
-                                tagUsageList.removeAt(delectTagIndexForSecondaryConfirm!!)
-                                tagsEntityList.removeAt(delectTagIndexForSecondaryConfirm!!)
-                                delectTagIndexForSecondaryConfirm = null
-                            }
-                        }) {
-                            Text("删除")
-                        }
-                    },
-                    dismissButton = {
-                        OutlinedButton(onClick = {
-                            hapticFeedback.performHapticFeedback(HapticFeedbackType.ContextClick)
-                            delectTagIndexForSecondaryConfirm = null
-                        }) {
-                            Text("取消")
-                        }
-                    },
-                    title = {
-                        Text("确认删除标签${tagsEntityList[delectTagIndexForSecondaryConfirm!!].name}？")
-                    },
-                    text = {
-                        Text("删除标签会同样将该标签从所有用户中移除，此操作不可撤销。")
-                    },
-                    icon = {
-                        Icon(
-                            painterResource(R.drawable.ic_delete),
-                            null,
-                            tint = Color.Red,
-                            modifier = Modifier.size(40.dp)
-                        )
-                    }
-                )
-            }
-            if (modifiedTagIndexForUserSelector != null) {
-                val modifiedUserList =
-                    remember(modifiedTagIndexForUserSelector) {
-                        List(otherUserSessions.size) {
-                            mutableStateOf<Boolean?>(
-                                null
-                            )
-                        }
-                    }
-                var isSavingDatastore by remember { mutableStateOf(false) }
-                SnackbarAlertDialog(
-                    onDismissRequest = {},
-                    properties = DialogProperties(
-                        dismissOnBackPress = false
-                    ),
-                    confirmButton = {
-                        Button(onClick = {
-                            hapticFeedback.performHapticFeedback(HapticFeedbackType.ContextClick)
-                            coroutineScope.launch(Dispatchers.IO) {
-                                isSavingDatastore = true
-                                val newTagUsage = mutableListOf<Int>()
-                                modifiedUserList.forEachIndexed { index, state ->
-                                    if (state.value == null) {
-                                        if (tagUsageList[modifiedTagIndexForUserSelector!!].value.any { it == index })
-                                            newTagUsage.add(index)
-                                        return@forEachIndexed
-                                    }
-                                    if (state.value == true) {
-                                        newTagUsage.add(index)
-                                    }
-                                    val tagId = tagsEntityList[modifiedTagIndexForUserSelector!!].id
-                                    val session = otherUserSessions[index]
-                                    val newUserTag = userTagList[index].value.toMutableList()
-                                    val newSession = session.toBuilder().apply {
-                                        if (state.value!!) {
-                                            newUserTag.add(
-                                                0,
-                                                tagsEntityList[modifiedTagIndexForUserSelector!!]
-                                            )
-                                            if (session.tagsList.none { it == tagId }) {
-                                                addTags(tagsEntityList[modifiedTagIndexForUserSelector!!].id)
-                                            }
-                                        } else {
-                                            newUserTag.remove(tagsEntityList[modifiedTagIndexForUserSelector!!])
-                                            val tagIndexInSession =
-                                                session.tagsList.indexOfFirst { it == tagId }
-                                            if (tagIndexInSession != -1) {
-                                                val newTagsList =
-                                                    session.tagsList.filter { it != tagId }
-                                                clearTags()
-                                                addAllTags(newTagsList)
-                                            }
-                                        }
-                                    }.build()
-                                    userTagList[index].value = newUserTag
-                                    otherUserSessions[index] = newSession
-                                    mutex.withLock {
-                                        context.chaoxingDataStore.updateData { dataStore ->
-                                            val sessionIndex =
-                                                dataStore.otherUsersList.indexOfFirst { it.phoneNumber == session.phoneNumber }
-                                            dataStore.toBuilder().apply {
-                                                if (sessionIndex != -1) {
-                                                    setOtherUsers(sessionIndex, newSession)
-                                                }
-                                            }.build()
-                                        }
-                                    }
-                                }
-                                tagUsageList[modifiedTagIndexForUserSelector!!].value = newTagUsage
-                                isSavingDatastore = false
-                                modifiedTagIndexForUserSelector = null
-                            }
-                        }, enabled = !isSavingDatastore) {
-                            Text(if (isSavingDatastore) "保存中" else "保存")
-                        }
-                    }, dismissButton = {
-                        OutlinedButton(onClick = {
-                            hapticFeedback.performHapticFeedback(HapticFeedbackType.ContextClick)
-                            modifiedTagIndexForUserSelector = null
-                        }) {
-                            Text("不保存退出")
-                        }
-                    }, title = {
-                        if (modifiedTagIndexForUserSelector != null)
-                            Text(buildAnnotatedString {
-                                append("修改 ")
-                                withStyle(SpanStyle(color = tagsEntityList[modifiedTagIndexForUserSelector!!].color.let {
-                                    if (it == TAG_COLOR_UNSPECIFIED) LocalContentColor.current
-                                    else Color(it)
-                                })) {
-                                    append(tagsEntityList[modifiedTagIndexForUserSelector!!].name)
-                                }
-                                append(" 标签的用户")
-                            })
-                    }, text = {
-                        LazyColumn {
-                            otherUserSessions.forEachIndexed { index, session ->
-                                item {
-                                    key(session.phoneNumber) {
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            modifier = Modifier.fillMaxWidth()
-                                        ) {
-                                            Checkbox(
-                                                modifiedUserList[index].value
-                                                    ?: if (modifiedTagIndexForUserSelector != null) tagUsageList[modifiedTagIndexForUserSelector!!].value.any { it == index } else false,
-                                                onCheckedChange = {
-                                                    modifiedUserList[index].value = it
-                                                    hapticFeedback.performHapticFeedback(
-                                                        HapticFeedbackType.ContextClick
-                                                    )
-                                                }
-                                            )
-                                            Text(
-                                                text = buildAnnotatedString {
-                                                    append(session.name)
-                                                    withStyle(
-                                                        SpanStyle(
-                                                            color = if (isSystemInDarkTheme()) Color.Gray else Color.DarkGray,
-                                                            fontSize = 12.sp
-                                                        )
-                                                    ) {
-                                                        append(" (${session.phoneNumber})")
-                                                    }
-                                                },
-                                                fontSize = 14.sp,
-                                                lineHeight = 16.sp,
-                                                style = TextStyle.Default.copy(
-                                                    lineBreak = LineBreak.Paragraph
-                                                ),
-                                                fontWeight = FontWeight.Medium,
-                                                modifier = Modifier
-                                                    .clickable {
-                                                        hapticFeedback.performHapticFeedback(
-                                                            HapticFeedbackType.ContextClick
-                                                        )
-                                                        modifiedUserList[index].value =
-                                                            (modifiedUserList[index].value
-                                                                ?: tagUsageList[modifiedTagIndexForUserSelector!!].value.any { it == index }).not()
-                                                    }
-                                                    .fillMaxWidth()
-                                                    .padding(0.dp, 2.dp)
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }, icon = {
-                        Icon(
-                            painterResource(R.drawable.ic_user_round_cog),
-                            null,
-                            modifier = Modifier.size(40.dp),
-                            tint = MaterialTheme.colorScheme.primary
-                        )
-                    })
-            }
-            if (isSelectNewTagColorDialog) {
-                var color by remember(newTagColor) { mutableStateOf(newTagColor) }
-                SnackbarAlertDialog(onDismissRequest = {
-                    isSelectNewTagColorDialog = false
-                }, confirmButton = {
-                    Button(onClick = {
-                        hapticFeedback.performHapticFeedback(HapticFeedbackType.ContextClick)
-                        newTagColor = color
-                        isSelectNewTagColorDialog = false
-                    }) {
-                        Text("保存")
-                    }
-                }, dismissButton = {
-                    OutlinedButton(onClick = {
-                        hapticFeedback.performHapticFeedback(HapticFeedbackType.ContextClick)
-                        newTagColor = null
-                        isSelectNewTagColorDialog = false
-                    }) {
-                        Text("恢复默认")
-                    }
-                }, icon = {
-                    Icon(
-                        painterResource(R.drawable.ic_palette),
-                        null,
-                        modifier = Modifier.size(40.dp),
-                        tint = MaterialTheme.colorScheme.primary
-                    )
-                }, title = {
-                    Text("设置标签颜色")
-                }, text = {
-                    val controller = rememberColorPickerController()
-                    Column(
-                        verticalArrangement = Arrangement.Center,
-                        horizontalAlignment = Alignment.CenterHorizontally
-                    ) {
-                        HsvColorPicker(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .aspectRatio(1f),
-                            controller = controller,
-                            onColorChanged = {
-                                color = it.color
-                            })
-                        Spacer(modifier = Modifier.height(12.dp))
-                        Box(
-                            modifier = Modifier
-                                .size(64.dp)
-                                .background(
-                                    color ?: Color.Transparent,
-                                    shape = RoundedCornerShape(4.dp)
-                                )
-                                .border(
-                                    1.dp,
-                                    if (isSystemInDarkTheme()) Color.White else Color.Black,
-                                    RoundedCornerShape(4.dp)
-                                )
-                        )
-                    }
-
-                })
-            }
-            if (isSelectNewTagUserDialog) {
-                SnackbarAlertDialog(onDismissRequest = {
-                    isSelectNewTagUserDialog = false
-                }, confirmButton = {
-                    Button(onClick = {
-                        isSelectNewTagUserDialog = false
-                        hapticFeedback.performHapticFeedback(HapticFeedbackType.ContextClick)
-                    }) {
-                        Text("关闭")
-                    }
-                }, title = {
-                    Text("为新标签选择用户")
-                }, icon = {
-                    Icon(
-                        painterResource(R.drawable.ic_user_round_cog),
-                        null,
-                        modifier = Modifier.size(40.dp),
-                        tint = MaterialTheme.colorScheme.primary
-                    )
-                }, text = {
-                    LazyColumn(
-                        modifier = Modifier.border(
-                            1.dp, MaterialTheme.colorScheme.primary,
-                            RoundedCornerShape(4.dp)
-                        )
-                    ) {
-                        otherUserSessions.forEachIndexed { index, session ->
-                            item {
-                                key(session.phoneNumber) {
-                                    var isSelected by remember {
-                                        mutableStateOf(newTagUserIndexList.contains(index))
-                                    }
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        modifier = Modifier.fillMaxWidth()
-                                    ) {
-                                        Checkbox(
-                                            isSelected, onCheckedChange = {
-                                                hapticFeedback.performHapticFeedback(
-                                                    HapticFeedbackType.ContextClick
-                                                )
-                                                isSelected = it
-                                                if (it)
-                                                    newTagUserIndexList.add(index)
-                                                else
-                                                    newTagUserIndexList.remove(index)
-                                            }
-                                        )
-                                        Text(
-                                            text = buildAnnotatedString {
-                                                append(session.name)
-                                                withStyle(
-                                                    SpanStyle(
-                                                        color = Color.Gray,
-                                                        fontSize = 12.sp
-                                                    )
-                                                ) {
-                                                    append(" (${session.phoneNumber})")
-                                                }
-                                            },
-                                            fontSize = 14.sp,
-                                            lineHeight = 16.sp,
-                                            style = TextStyle.Default.copy(
-                                                lineBreak = LineBreak.Paragraph
-                                            ),
-                                            fontWeight = FontWeight.Medium,
-                                            modifier = Modifier
-                                                .clickable {
-                                                    hapticFeedback.performHapticFeedback(
-                                                        HapticFeedbackType.ContextClick
-                                                    )
-                                                    isSelected = !isSelected
-                                                    if (isSelected)
-                                                        newTagUserIndexList.add(index)
-                                                    else
-                                                        newTagUserIndexList.remove(index)
-                                                }
-                                                .fillMaxWidth()
-                                                .padding(0.dp, 2.dp)
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-                })
-            }
-            Column {
-                Card(
-                    onClick = {
-                        hapticFeedback.performHapticFeedback(HapticFeedbackType.ContextClick)
-                        focusRequester.requestFocus()
-                    },
-                    shape = RoundedCornerShape(8.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(bottom = 4.dp),
-                    elevation = CardDefaults.cardElevation(4.dp)
-                ) {
-                    Column {
-                        Text(
-                            "创建新标签",
-                            color = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.padding(10.dp, 6.dp, 10.dp, 0.dp),
-                            fontWeight = FontWeight.Bold
-                        )
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(3.dp, 0.dp)
-                        ) {
-                            IconButton(onClick = {
-                                hapticFeedback.performHapticFeedback(HapticFeedbackType.ContextClick)
-                                isSelectNewTagColorDialog = true
-                            }) {
-                                Icon(
-                                    painterResource(R.drawable.ic_palette),
-                                    null,
-                                    tint = if (newTagColor == null) {
-                                        if (isSystemInDarkTheme()) Color.LightGray else Color.DarkGray
-                                    } else newTagColor!!
-                                )
-                            }
-                            BasicTextField(
-                                value = newTagName,
-                                onValueChange = { newTagName = it },
-                                cursorBrush = SolidColor(if (isSystemInDarkTheme()) Color.White else MaterialTheme.colorScheme.primary),
-                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-                                keyboardActions = KeyboardActions { createTagAction() },
-                                modifier = Modifier
-                                    .focusRequester(focusRequester)
-                                    .onFocusChanged {
-                                        if (it.isFocused) keyboardController?.show()
-                                    }
-                                    .weight(1f)
-                                    .drawBehind {
-                                        val strokeWidth = 2.dp.toPx()
-                                        val y = size.height + 3.dp.toPx() - strokeWidth / 2
-                                        drawLine(
-                                            color = Color.Gray,
-                                            start = Offset(0f, y),
-                                            end = Offset(size.width, y),
-                                            strokeWidth = strokeWidth
-                                        )
-                                    },
-                                textStyle = TextStyle(
-                                    color = LocalContentColor.current,
-                                    lineHeight = 16.sp
-                                ),
-                                decorationBox = { innerTextField ->
-                                    Box(
-                                        contentAlignment = Alignment.CenterStart
-                                    ) {
-                                        if (newTagName.isEmpty()) {
-                                            Text(
-                                                "新标签名称",
-                                                style = LocalTextStyle.current.copy(
-                                                    color = LocalContentColor.current.copy(alpha = 0.4f)
-                                                )
-                                            )
-                                        }
-                                        innerTextField()
-                                    }
-                                }
-                            )
-                            IconButton(onClick = {
-                                hapticFeedback.performHapticFeedback(HapticFeedbackType.ContextClick)
-                                isSelectNewTagUserDialog = true
-                            }) {
-                                Icon(painterResource(R.drawable.ic_user_round_cog), null)
-                            }
-                            IconButton(onClick = {
-                                createTagAction()
-                            }) {
-                                Icon(painterResource(R.drawable.ic_tag_plus_outline), null)
-                            }
-                        }
-                    }
-                }
-                ReorderableColumn(list = tagsEntityList.toList(), onMove = {
-                    hapticFeedback.performHapticFeedback(HapticFeedbackType.SegmentFrequentTick)
-                }, onSettle = { from, to ->
-                    tagUsageList.add(to, tagUsageList.removeAt(from))
-                    tagsEntityList.add(to, tagsEntityList.removeAt(from))
-                    coroutineScope.launch(Dispatchers.IO) {
-                        mutex.withLock {
-                            context.chaoxingDataStore.updateData { datastore ->
-                                datastore.toBuilder().apply {
-                                    val sortedValue = getTagsLibrary(from)
-                                    removeTagsLibrary(from)
-                                    addTagsLibrary(to, sortedValue)
-                                }.build()
-                            }
-                        }
-                        dialogSnackbarHost.currentSnackbarData?.dismiss()
-                        dialogSnackbarHost.showSnackbar("新顺序已保存", withDismissAction = true)
-                    }
-                }) { index, tagEntity, _ ->
-                    key(tagEntity.id) {
-                        ReorderableItem {
-                            val interactionSource = remember { MutableInteractionSource() }
-                            Card(
-                                onClick = {},
-                                interactionSource = interactionSource,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(0.dp, 4.dp),
-                                shape = RoundedCornerShape(8.dp),
-                                elevation = CardDefaults.cardElevation(3.dp)
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(3.dp)
-                                ) {
-                                    Icon(
-                                        painterResource(R.drawable.ic_tag_outline),
-                                        null,
-                                        tint = if (tagEntity.color == TAG_COLOR_UNSPECIFIED) {
-                                            if (isSystemInDarkTheme()) Color.LightGray else Color.DarkGray
-                                        } else Color(
-                                            tagEntity.color
-                                        ),
-                                        modifier = Modifier.padding(3.dp, 0.dp)
-                                    )
-                                    Spacer(modifier = Modifier.width(4.dp))
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(tagEntity.name)
-                                        val usageText by remember(index) {
-                                            derivedStateOf {
-                                                buildAnnotatedString {
-                                                    tagUsageList.getOrNull(index)?.value?.let {
-                                                        if (it.isEmpty()) withStyle(
-                                                            SpanStyle(
-                                                                fontStyle = FontStyle.Italic
-                                                            )
-                                                        ) {
-                                                            append("未被使用")
-                                                        }
-                                                        else
-                                                            it.forEachIndexed { index, userIndex ->
-                                                                append(otherUserSessions[userIndex].name)
-                                                                if (index != it.size - 1) append(", ")
-                                                            }
-                                                    }
-                                                }
-                                            }
-                                        }
-                                        Text(
-                                            usageText,
-                                            fontSize = 12.sp,
-                                            lineHeight = 14.sp,
-                                            color = if (isSystemInDarkTheme()) Color.Gray else Color.DarkGray
-                                        )
-                                    }
-                                    Row {
-                                        IconButton(onClick = {
-                                            modifiedTagIndexForUserSelector = index
-                                        }) {
-                                            Icon(
-                                                painterResource(R.drawable.ic_user_round_cog),
-                                                null
-                                            )
-                                        }
-                                        IconButton(onClick = {
-                                            delectTagIndexForSecondaryConfirm = index
-                                        }) {
-                                            Icon(
-                                                painter = painterResource(R.drawable.ic_delete),
-                                                contentDescription = "Delete",
-                                                tint = Color(0xFFF1441D)
-                                            )
-                                        }
-                                        IconButton(
-                                            modifier = Modifier.draggableHandle(
-                                                interactionSource = interactionSource,
-                                                onDragStarted = {
-                                                    hapticFeedback.performHapticFeedback(
-                                                        HapticFeedbackType.GestureThresholdActivate
-                                                    )
-                                                }, onDragStopped = {
-                                                    hapticFeedback.performHapticFeedback(
-                                                        HapticFeedbackType.GestureEnd
-                                                    )
-                                                }
-                                            ), onClick = {}) {
-                                            Icon(
-                                                painterResource(R.drawable.ic_drag_handle_rounded),
-                                                "",
-                                                tint = Color.Gray
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        })
+        }
+        TagEditorDialog(
+            tags = tagsEntityList.toList(),
+            users = otherUserSessions.map { TagMember(it.phoneNumber, it.name, it.tagsList) },
+            onDismiss = { isTagsSettingDialog = false },
+            onCreate = { name, color, ids -> applyTags(tagRepository.add(name, color, ids)) },
+            onMove = { id, to -> applyTags(tagRepository.move(id, to)) },
+            onRemove = { id -> applyTags(tagRepository.remove(id)) },
+            onSetUsers = { id, users, selected -> applyTags(tagRepository.setUsers(id, users, selected)) }
+        )
     }
     var repairSessionIndex by remember { mutableStateOf<Int?>(null) }
-    if (repairSessionIndex != null) {
-        SnackbarAlertDialog(onDismissRequest = {
-            repairSessionIndex = null
-        }, title = {
-            Text("修复用户 ${otherUserSessions[repairSessionIndex!!].name} 的登录状态")
-        }, icon = {
-            Icon(
-                painterResource(R.drawable.ic_wrench),
-                null,
-                tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(40.dp)
+    repairSessionIndex?.let { sessionIndex ->
+        val session = otherUserSessions.getOrNull(sessionIndex)
+        if (session != null) {
+            OtherUserSessionRepairDialog(
+                sessionIndex = sessionIndex,
+                session = session,
+                pendingRetrySession = null,
+                onDismissRequest = { repairSessionIndex = null },
+                onRepairSuccess = { repairedIndex, repairedSession ->
+                    otherUserSessions[repairedIndex] = repairedSession
+                    repairSessionIndex = null
+                }
             )
-        }, text = { dialogSnackbarHost ->
-            Column {
-                Text("在最近一次的签到过程中检测到用户 ${otherUserSessions[repairSessionIndex!!].name} 的登录状态异常，重新登录后可修复此问题。")
-                var password by remember { mutableStateOf("") }
-                OutlinedTextField(
-                    value = otherUserSessions[repairSessionIndex!!].phoneNumber,
-                    onValueChange = { },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                    modifier = Modifier.fillMaxWidth(),
-                    enabled = false,
-                    label = { Text("手机号") }
-                )
-                var isPasswordVisible by remember { mutableStateOf(false) }
-                var errorMessage by remember { mutableStateOf("") }
-                OutlinedTextField(
-                    value = password,
-                    onValueChange = { password = it },
-                    label = { Text("密码") },
-                    visualTransformation = if (isPasswordVisible) {
-                        VisualTransformation.None
-                    } else {
-                        PasswordVisualTransformation()
-                    },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-                    modifier = Modifier.fillMaxWidth(),
-                    trailingIcon = {
-                        Row {
-                            IconButton(onClick = {
-                                val clip =
-                                    context.getSystemService(ClipboardManager::class.java)?.primaryClip
-                                val result = if (clip != null && clip.itemCount > 0) {
-                                    clip.getItemAt(0).text
-                                } else {
-                                    null
-                                }
-                                if (result.isNullOrEmpty()) {
-                                    hapticFeedback.performHapticFeedback(HapticFeedbackType.Reject)
-                                    Toast.makeText(context, "读取剪切板失败", Toast.LENGTH_SHORT)
-                                        .show()
-                                } else {
-                                    hapticFeedback.performHapticFeedback(HapticFeedbackType.Confirm)
-                                    password = result.toString()
-                                    isPasswordVisible = true
-                                }
-                            }) {
-                                Icon(painterResource(R.drawable.ic_clipboard_copy), null)
-                            }
-                            IconButton(onClick = {
-                                isPasswordVisible = !isPasswordVisible
-                            }) {
-                                Icon(
-                                    if (isPasswordVisible) painterResource(R.drawable.ic_eye) else painterResource(
-                                        R.drawable.ic_eye_closed
-                                    ), null
-                                )
-                            }
-                        }
-                    }
-                )
-                if (errorMessage.isNotBlank())
-                    Text(
-                        errorMessage,
-                        color = Color(0xFFF1441D),
-                        modifier = Modifier.padding(0.dp, 4.dp)
-                    )
-                Button(onClick = {
-                    coroutineScope.launch {
-                        val sessionIndex = repairSessionIndex ?: return@launch
-                        val sessionToRepair = otherUserSessions[sessionIndex]
-                        val result = withContext(Dispatchers.IO) {
-                            runCatching {
-                                ChaoxingOtherUserHelper.repairOtherUserSession(
-                                    context,
-                                    sessionToRepair,
-                                    password
-                                )
-                            }
-                        }
-                        result.onSuccess { repairedSession ->
-                            otherUserSessions[sessionIndex] = repairedSession
-                            hapticFeedback.performHapticFeedback(HapticFeedbackType.Confirm)
-                            dialogSnackbarHost.displaySnackbar(
-                                "用户 ${repairedSession.name} 已成功修复",
-                                coroutineScope
-                            )
-                            repairSessionIndex = null
-                        }.onFailure {
-                            hapticFeedback.performHapticFeedback(HapticFeedbackType.Reject)
-                            it.logUnexpectedError()
-                            errorMessage = "登录失败：" +
-                                    (it.getThisOrCauseNetworkExceptionMessage()
-                                        ?: it.message
-                                        ?: "未知错误")
-                        }
-                    }
-                }, modifier = Modifier.fillMaxWidth()) { Text("重新登录") }
-            }
-        }, confirmButton = {
-            Button(onClick = {
-                hapticFeedback.performHapticFeedback(HapticFeedbackType.ContextClick)
-                repairSessionIndex = null
-            }) {
-                Text("关闭")
-            }
-        })
+        }
     }
     if (selectedUserSettingDialogIndex != null) {
         val settingsPhoneNumber = otherUserSessions[selectedUserSettingDialogIndex!!].phoneNumber
@@ -1632,16 +865,10 @@ fun OtherUserScreen(
                             if (client != null && fidToSave != null && client.configuredFid != fidToSave) {
                                 client.updateConfiguredFid(context, fidToSave)
                             }
-                            context.chaoxingDataStore.updateData { dataStore ->
-                                val index = dataStore.otherUsersList.indexOfFirst {
+                            tagRepository.replaceUserTags(settingsPhoneNumber, newTagList).also { updated ->
+                                checkPredictable(updated.otherUsersList.any {
                                     it.phoneNumber == settingsPhoneNumber
-                                }
-                                checkPredictable(index >= 0) { "未找到当前账号的登录会话" }
-                                dataStore.toBuilder().setOtherUsers(
-                                    index,
-                                    dataStore.getOtherUsers(index).toBuilder()
-                                        .clearTags().addAllTags(newTagList)
-                                ).build()
+                                }) { "未找到当前账号的登录会话" }
                             }
                         }
                         isSavingDatastore = false
