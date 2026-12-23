@@ -1,6 +1,6 @@
 # 批量代签风控修复 TODO（1~5 项）
 
-> 来源：`UNFIXED_SIGN_RISKS.md` 第 1~5 项  
+> 来源：`docs/UNFIXED_SIGN_RISKS.md` 第 1~5 项  
 > 基线分支：`custom/nopii`（commit `1fee6d9`）
 
 ## 总览与推荐执行顺序
@@ -176,8 +176,8 @@
 ## 6. [P3] WebView 请求头分流与后续链路拟真优化
 
 ### 现状问题
-- 对照 `captured_sign_fields.md` 正版实抓：正版 `mobilelearn.chaoxing.com` 的 H5 签到页面与 AJAX 接口在 WebView 内发起，使用 `Mozilla/5.0 (Linux; Android <osVer>; <model> Build/<buildId>; wv) ...` UA 并搭配 `X-Requested-With`、`Origin`、`Referer`、`Accept-Language`；当前 `ChaoxingSigner.postSignForm()` 已携带 `X-Requested-With: XMLHttpRequest` 和 `Referer`，但 `User-Agent` 仍为原生 `Dalvik/2.1.0`。
-- `UNFIXED_SIGN_RISKS.md` 第 6 项遗留项：代签用户跳过 `getPPTActiveInfo`、多人共用拍照/默认人脸底图、多账号集中静默重登等。
+- 对照 `docs/captured_sign_fields.md` 正版实抓：正版 `mobilelearn.chaoxing.com` 的 H5 签到页面与 AJAX 接口在 WebView 内发起，使用 `Mozilla/5.0 (Linux; Android <osVer>; <model> Build/<buildId>; wv) ...` UA 并搭配 `X-Requested-With`、`Origin`、`Referer`、`Accept-Language`；当前 `ChaoxingSigner.postSignForm()` 已携带 `X-Requested-With: XMLHttpRequest` 和 `Referer`，但 `User-Agent` 仍为原生 `Dalvik/2.1.0`。
+- `docs/UNFIXED_SIGN_RISKS.md` 第 6 项遗留项：代签用户跳过 `getPPTActiveInfo`、多人共用拍照/默认人脸底图、多账号集中静默重登等。
 
 ### 具体任务
 - [x] 在 `ChaoxingDeviceInfoHelper` / `ChaoxingClientInfo` 中支持按账号 `VirtualDeviceProfile` 生成配套的 WebView `User-Agent`（复用同一 `core` 与 `schild`，并按账号确定性派生常见 Chrome 版本号）。
@@ -185,13 +185,13 @@
   - Native 接口（`sso.chaoxing.com`、`passport2.chaoxing.com`、`noteyd`/`learn`/`pan-yz`、`mobilelearn.chaoxing.com/v2/apis/...`）保持 `Dalvik/2.1.0` UA；
   - WebView 页面导航（`/newsign/preSign`、`/widget/sign/e`、`/sign/preStuSign`）切为 WebView UA，附带 `X-Requested-With: <packageName>` 与 `Accept-Language: zh-CN,zh;q=0.9,en-US;q=0.8,en;q=0.7`；
   - WebView AJAX（`/pptSign/stuSignajax`、`/pptSign/analysis`、`/pptSign/analysis2`、`/newsign/signDetail`、`/widget/sign/pcStuSignController/checkSignCode`、`/pptSign/check-face-result`）及 `captcha.chaoxing.com` 切为 WebView UA，补齐 `X-Requested-With: XMLHttpRequest`、`Origin: https://mobilelearn.chaoxing.com` 与 `Accept-Language`。
-- [ ] 后续按实测日志与风控反馈评估是否补齐代签用户按需调用 `getPPTActiveInfo` 等 `UNFIXED_SIGN_RISKS.md` 第 6 项细节。
+- [ ] 后续按实测日志与风控反馈评估是否补齐代签用户按需调用 `getPPTActiveInfo` 等 `docs/UNFIXED_SIGN_RISKS.md` 第 6 项细节。
 
 ---
 
 # 上游 `1.21-signing-dev` 学习通协议大改适配 TODO（7~11 项）
 
-> 来源：`UPSTREAM_1_21_SIGNING_DIFF.md`（对比 `ref/` 的 `1.20.2` 与 `origin/1.21-signing-dev` @ `fa02189`）  
+> 来源：`docs/UPSTREAM_1_21_SIGNING_DIFF.md`（对比 `ref/` 的 `1.20.2` 与 `origin/1.21-signing-dev` @ `fa02189`）  
 > 基线分支：`custom/nopii`（commit `18d763a`）  
 > 范围约束：**仅适配定位签到、带定位的签到（扫码/手势/签到码带定位）、扫码签到**；不处理拍照签到、人脸识别、IM、UI 换肤；**完整保留**现有签到队列（`ChaoxingSignHandler`）、学在西电预设、虚拟设备隔离（`VirtualDeviceProfile`）、坐标快照（`ChaoxingLocationSnapshot`）、独立连接池/直连优先路由与扫码 `18d763a` 修复。
 

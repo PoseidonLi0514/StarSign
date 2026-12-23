@@ -113,6 +113,6 @@
 - [x] 随第 1 节移除友盟/Sentry/Stackbricks/黑名单/排行榜，已同步清理未被引用的 `res/drawable/ic_umeng.xml`、`res/drawable/ic_sentry.xml`、`ic_user_lock.xml`、`ic_chart_line.xml`、`ic_circle_arrow_up.xml`、`ic_arrow_big_up_dash.xml`。
 
 ### 4.3 仓库外包装与自动化（可选）
-- [ ] 整理根目录历史参考文档（`captured_sign_fields.md`、`qrcode_location_sign_capture.md`、`UNFIXED_SIGN_RISKS.md`、`UPSTREAM_1_21_SIGNING_DIFF.md`），可归档至 `docs/` 目录保持仓库根目录清爽。
+- [x] 整理根目录历史参考文档（`captured_sign_fields.md`、`qrcode_location_sign_capture.md`、`UNFIXED_SIGN_RISKS.md`、`UPSTREAM_1_21_SIGNING_DIFF.md`），已归档至 `docs/` 目录（均保持本地忽略，未纳入 Git 追踪）并同步更新 `.git/info/exclude` 与 `TODO.md` 中的路径引用。
 - [x] 更新 `README.md`：补充 StarSign 图标展示、当前重构进展、本地构建与 `local.properties` 配置说明、GitHub Actions 流水线说明及致谢原项目说明。
 - [x] 补充 `.github/workflows/build.yml`：Push/PR 到 `main`（忽略纯文档改动）及手动触发时自动执行无私密密钥的 Debug APK 编译与 SHA-256 校验，上传 Actions Artifacts 并输出构建摘要。
