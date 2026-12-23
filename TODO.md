@@ -1,3 +1,160 @@
+# StarSign 代码重构 TODO
+
+**R0–R2：Debug 编译、打包和 22 个定向测试已通过，设备回归待做。** 开发分支 `refactor/r0-r2-user-ui`，基线 `main` @ `751cce9`，代码复核至 `49334f9`。R3–R7 尚未实施。
+
+开发规范见 [AGENTS.md](./AGENTS.md)，品牌与发版见 [PACKAGING_TODO.md](./PACKAGING_TODO.md)。文末折叠保留旧专项清单，其优先级、勾选状态和构建说明不适用于本轮。
+
+## 当前指标复核
+
+路径相对 `app/src/main/java/org/aquamarine5/brainspark/chaoxingsignfaker/`。按文末 `rg -c '^'` 统计手写 Kotlin 源码，含注释和空行，不含生成代码、测试和 `ref/`。
+
+| 指标 | `main` 基线 | R0–R2 后 | 说明 |
+| --- | ---: | ---: | --- |
+| `OtherUserScreen.kt` / `OtherUserSelectorComponent.kt` | 3,404 / 1,268 行 | 821 / 701 行 | 两个入口均低于 1,000 行；`feature/otheruser` 与 `data/otheruser` 中最长文件 365 行 |
+| Kotlin 文件 / 总行数 | 117 / 32,720 | 141 / 32,976 | 拆分后总行数增加 256 行 |
+| 超过 500 行的文件 | 19 | 19 | 仍需逐个复核职责，纯静态表等例外须说明理由 |
+| 超过 1,000 行的文件 | 5 | 3 | 剩余 `CourseListScreen`、`ChaoxingDeviceInfoHelper`、`QRCodeSignScreen`，分别归 R4、R5、R6 |
+| `api/`、`signer/` 对 UI 的直接导入 | 14 | 14 | R5 范围，本轮未处理 |
+| UI 直接写 `chaoxingDataStore.updateData` | 16 个文件 / 42 行 | 15 个文件 / 31 行 | 含停用代码；用户管理页的写入已移到 `data/otheruser` |
+
+## R0–R2 验证记录
+
+在项目根目录用 Git Bash 复测（先确保 `.temp/` 存在）：
+
+```sh
+cmd.exe //d //c "gradlew.bat :app:compileDebugKotlin :app:testDebugUnitTest --tests *OtherUserUiStateTest --tests *DragAutoScrollTest --tests *TagRulesTest --tests *TagChangesTest --tests *TagRepositoryTest --tests *TagFilterTest :app:assembleDebug --console=plain" > .temp/r0-r2-confirm.log 2>&1
+```
+
+- 编译、D8 和 Debug 打包通过。产物：`app/build/outputs/apk/debug/StarSign-v0.1.1-arm64-v8a-debug.apk`。`0aaa9a7` 修复了只在打包时暴露的 `return@key` 字节码错误，后续修改这两个入口时保留 `:app:assembleDebug` 检查。
+- `app/build/test-results/testDebugUnitTest/`：6 个测试类，22 个用例，失败、错误、跳过均为 0。`git diff --check` 通过。
+- `adb devices` 未检测到设备。下方手测表记录的是预期行为，不是设备实测结果。单测只使用虚构数据，不访问真实账号或外部服务。
+
+## 基线热点与长期目标
+
+| 热点 | 基线行数 | 基线时混在一起的职责 | 拆分阶段 |
+| --- | ---: | --- | --- |
+| `screen/OtherUserScreen.kt` | 3,404 | 列表、拖拽滚动、标签编辑、多层弹窗、存储读写 | R1–R2 |
+| `components/OtherUserSelectorComponent.kt` | 1,268 | 标签筛选、选择状态、结果展示、图片预览 | R2、R5 |
+| `MainActivity.kt` / `screen/SettingScreen.kt` | 945 / 915 | 启动分支、导航、外部事件、更新提示、偏好设置 | R3 |
+| `screen/CourseListScreen.kt` | 1,071 | 加载与刷新、课表轮询、星标排序、列表和扫码入口 | R4 |
+| `api/ChaoxingDeviceInfoHelper.kt` | 1,247 | 大段静态表与运行时代码共存，行数高但不宜作为首个切入点 | R5 |
+| `api/ChaoxingSignHelper.kt` / `signer/ChaoxingSignHandler.kt` | 463 / 665 | 前者构造页面路由和图标，后者依赖可变 UI 列表、Snackbar 与触感反馈 | R5 |
+| `screen/QRCodeSignScreen.kt` / `screen/PhotoSignScreen.kt` | 1,354 / 942 | 页面状态、弹层、相机生命周期与返回处理 | R6 |
+| `components/GetLocationComponent.kt` | 862 | 地图视图、SDK 回调、位置收藏与界面交互 | R6 |
+
+**R7 目标**：不再有超过 1,000 行的业务文件；底层反向导入 UI 和 UI 直接写存储均降为 0。检查新包、别名和间接依赖，不能靠移动目录、改名或增加一层扩展函数规避检查。
+
+## 目标结构与迁移规则
+
+保留单个 `:app` 模块，在现有包根下按功能逐步迁移。下列为目标职责，不要求预建空目录或为每个类创建接口。
+
+| 位置 | 负责 | 不负责 |
+| --- | --- | --- |
+| `shell/`、`navigation/` | 应用装配、主题、启动、导航图及路由参数转换 | 各页的数据读写和业务规则 |
+| `feature/{otheruser,settings,course,sign}/` | `Route` 接线并收集状态；`Screen`/子组件只接收只读 `UiState` 与事件回调 | 直接访问 Proto Builder、网络客户端或其他页面的顶层变量 |
+| 功能内的状态持有者与纯 Kotlin 规则 | 处理事件、派生列表、管理任务；跨功能确认复用后再共享 | 持有 `Activity`、`NavController`、相机、地图或 `SnackbarHostState` |
+| `data/` 及现有 `api/`、`signer/` | 按功能封装 DataStore 与外部依赖，对上返回数据或错误 | 调导航、画控件、弹提示、触发震动 |
+
+- **状态归属**：持久化数据以 DataStore 为准；页面状态由一个状态持有者暴露只读状态流；焦点、滚动、权限请求与视图资源留在 Compose。需要跨配置变更时才用页面级 ViewModel。一次性导航和提示由 `Route` 消费，不能随重组重复触发。
+- **迁移方式**：保留旧入口，先提取纯逻辑并补测试，再接入新实现，最后删除旧路径。一次只迁一个功能点，禁止新旧路径同时写入；搬文件和改行为分开提交。先用构造参数传依赖，不同时引入 DI 框架、多模块或新的 JSON 库。
+- **范围限制**：不改网络协议、鉴权、设备标识处理、应用签名、包名、数据格式或外部权限；不恢复已移除的遥测和弹窗。发现行为缺陷单独记录，不夹带修复。
+
+## 分阶段清单
+
+复选框记录已完成的工作，设备回归另列。R3 可在 R1 后独立做；R4 依赖 R3，R5 依赖 R2 和 R3，R6 依赖 R5。R4、R6 都通过后做 R7。每次改动应能独立编译、验证和回退。
+
+### R0 · P0 建立回归基线
+
+- [x] 修改 Kotlin 前在 `751cce9` 编译 `:app:compileDebugKotlin` 通过（v0.1.1、JDK 21、Gradle 9.7.1）。`.temp/r0-baseline-build.log` 已有 `android.newDsl` 和旧 variant API 弃用提示，本轮仍存在。
+- [ ] 用隔离的虚构数据，在基线和重构版分别执行下表，记录差异。不保存真实账号、照片或请求日志。
+
+| 场景 | 操作与核对项 | 设备结果 |
+| --- | --- | --- |
+| 冷启动 | 未同意条款 → 欢迎页；已同意但无登录记录 → 登录页；初始化成功 → 主页；初始化失败 → 提示并回到登录页 | 待测 |
+| 导航与恢复 | 切换底栏、进详情再返回、旋转、切后台再回来；核对当前页与返回栈。外部打开设置时检查提示次数 | 待测 |
+| 空列表与标签 | 从空列表开始，给同名用户 A、B 分配不同标签；取消成员修改、用重名标签触发失败、重排和删除后重启，核对草稿及已保存关联 | 待测 |
+| 拖拽与选择 | 长列表上下边缘拖拽，松手、取消或离页后检查是否停滚；重排后检查设置目标、标签筛选及本人行的选中状态 | 待测 |
+| 多层弹窗与设置 | 在设置中打开删除确认再返回，检查只关顶层；保存标签后重开核对，写入失败需保留草稿。删除当前编辑目标后检查弹窗是否关闭 | 待测 |
+| 相机与扫码 | 分别从照片区和用户设置打开相机，拒绝权限或取消后检查返回目标。用虚构数据测试扫码导入与取消，确认迟到结果不会覆盖新弹窗 | 待测 |
+| 课程与偏好 | 课程 A、B、C 中仅 B 星标，初次列表应为 B、A、C；在 Android 12+ 切换动态取色并重启，检查开关与主题，低版本不显示开关 | 待测 |
+
+### R1 · P0 首个小改动：提取标签规则，再拆编辑弹窗
+
+- [x] `73c6c02`：从页面提取 `feature/otheruser/tags/TagRules.kt`。`resolveUserTags()` 按关联顺序取首个匹配目录项，跳过未知 ID，保留重复项，如 `[B, 未知, A, B] → [B, A, B]`。
+- [x] `46a6803`：由 `data/otheruser/TagRepository` 和 `TagChanges` 接管标签增删、排序、关联及单用户标签替换。每次操作基于最新快照，在一次 `updateData` 中更新目录及关联。
+- [x] `51e4ac4` 提取共用标签颜色约定；`cd626c2` 拆出 `TagEditorDialog`、新建表单、目录和删除确认框。成员草稿按用户 ID 保存，取消时丢弃，写入成功后才清空或关闭。
+
+**已验证**：`TagRulesTest` 4 项、`TagChangesTest` 6 项、`TagRepositoryTest` 2 项。用临时 Proto 文件模拟已有数据，关闭重开后检查顺序、关联、无关字段及非法写入无部分结果。应用重启、取消编辑及错误提示见手测表。
+
+### R2 · P0 拆解最大页面与选择器
+
+- [x] `5b55001`：保留 `OtherUserScreen` 入口，拆出 `OtherUserList`、`UserSettingsDialog`、照片区、提示区和操作区。`DragAutoScroll` 在拖拽结束、取消和组件销毁时停止自动滚动。
+- [x] `OtherUserStateHolder` 从 DataStore 派生只读 `OtherUserUiState`，不再维护用户与标签平行列表。`OtherUserRepository` 按稳定 ID 重排、删除；`DialogState` 保存编辑及相机返回目标，刷新时校验目标是否仍存在。
+- [x] `51e4ac4` 拆出筛选栏、只读列表、结果插槽和图片预览弹窗，五个页面的六处调用传入选中项快照和回调。`34b2833` 按显示顺序派生筛选成员，保留第 0 行给本人，并统一设备徽章展示。结果卡片本身的迁移仍归 R5。
+
+**已验证**：`OtherUserUiStateTest` 5 项、`DragAutoScrollTest` 2 项、`TagFilterTest` 3 项，覆盖同名用户、隐藏前缀、重排和删除、相机返回目标、迟到事件、滚动任务停止和筛选映射。Compose 实际渲染、手势及返回键见手测表。
+
+### R3 · P1 拆应用入口和设置页
+
+- [ ] 从 `MainActivity.onCreate` 分离 `StarSignApp`、底栏和 `AppNavHost`，按现有三个 `GraphDestination` 拆出 `NavGraphBuilder` 扩展。先保持 `@Serializable` 路由类名、参数、`NavType` 和回退栈行为不变。
+- [ ] 提取启动状态判定与更新提示，保留隐私同意后再初始化相关 SDK 的顺序。冷启动 Intent 与 `onNewIntent` 走同一个待处理事件入口，替代 `isAllowExternalQuerySettingTipsRequested` 全局标志。
+- [ ] `SettingScreen` 按账号信息、外观、更新、开发选项拆区块。用 `SettingsRepository` 统一主题及偏好读写，移走 `DataStoreSerializer.kt` 中的全局 UI 状态；沿用 `AppUpdateManager`，避免第二份更新逻辑。
+
+**验收**：Activity 不再内联页面注册或直接读取偏好；启动分支、底栏和返回栈与 R0 一致。外部设置提示只出现一次，重组不重复检查更新；Android 12+ 动态取色即时生效、重启保留，低版本不展示该开关。
+
+### R4 · P1 解耦课程列表、加载任务和实体
+
+- [ ] 从 `CourseListScreen` 提取星标排序与分组规则。让 `CourseInfoColumnCard` 只发出点击事件，不再和页面同时修改 `course.isPreferred.value`。用 `CourseOrderTest` 固定初次加载、置顶、取消星标、同优先级顺序。
+- [ ] 将初次加载、下拉刷新、课表轮询和提醒拆成有明确生命周期的任务。沿用现有 5 秒间隔和 2 分钟上限；`courseCacheKey` 变化或离开页面时取消旧任务，迟到结果不得覆盖新列表。
+- [ ] 从 `ChaoxingCourseEntity` 分离可变展示状态、`Saver` 和 `ChaoxingCourseEntityListNavType`，分别归到课程 UI 和导航层；验证详情页参数往返和状态恢复后再删旧实现。
+
+**验收**：连续刷新或旋转不产生并行轮询；空列表、失败重试、星标再进入、课程详情返回均符合基线。排序测试无需 Android 环境。
+
+### R5 · P1 消除底层对 UI 的反向依赖
+
+- [ ] 将 `components/CustomizeClientCard.kt` 声明的全局 `chaoxingClientInfo` 移出组件，由应用层提供只读配置。逐个替换 `api/` 和日志工具对该组件的导入。
+- [ ] 将 `ChaoxingDeviceInfoHelper` 的静态表原样移到独立数据文件，保留原入口，不改数据内容或算法。对 `ChaoxingSigner` 等仍超过 500 行的类先列明职责和依赖，再判断是否值得拆分。
+- [ ] 将 `ChaoxingSignHelper` 的图标选择和目标页构造分别移到 UI、导航层。五个具体 `Signer` 不再导入 `screen` 下的 `Destination` 或其类型别名，由导航边界转换成不含 UI 类型的输入。只移动路由类到另一个包不算完成。
+- [ ] 将 `ChaoxingSignStatus.ResultCard` 移到展示层。把 `ChaoxingSignHandler`、`ChaoxingHttpClient` 等接收的 Snackbar、触感反馈和 Compose 可变列表改为只读结果或事件，由 UI 负责呈现；清理 `ChaoxingCloudDriveHelper` 等遗留的 Compose 副作用。
+
+**验收**：反向导入 14 → 0；底层不持有 Compose 控件、可变界面状态和导航对象。用模拟结果检查加载、失败、取消和提示只消费一次，不向真实服务发起回归请求。
+
+### R6 · P2 逐页收敛重复 UI，明确地图与相机生命周期
+
+- [ ] 对照 `GestureSignScreen` 与 `PasswordSignScreen`，先提取两处一致的加载、错误、结果和返回区块，再逐页迁移 `LocationSignScreen`、`PhotoSignScreen`、`QRCodeSignScreen`。输入控件和专有状态留在各页，不建带大量布尔开关的万能基类。
+- [ ] 分离 `GetLocationComponent`、`FavoriteLocationSettingComponent` 共用的地图视图管理与收藏编辑；将收藏读写移出 `FavoriteLocationSettingDialog`，把 `toChaoxingLocation` 转换移出组件包，解除 `utilities` 对 UI 的依赖。
+- [ ] 复核 `CameraComponent`、`QRCodeScanComponent` 的 `DisposableEffect` 与地图的 `AndroidView.onRelease`。明确绑定、解绑、取消回调的唯一负责方，不让页面状态持有视图或大图对象。
+
+**验收**：拒绝权限、取消选择、切后台再返回、旋转和反复进出时，无重复弹层、残留定位监听、相机占用或离页后的 UI 更新。
+
+### R7 · P2 收尾与防回退
+
+- [ ] 扫描遗漏的 `WelcomeScreen`、`GroupListScreen`、提示组件等写入点，迁至对应数据层。清理无人调用的旧入口、可变全局量及临时适配器，不为了减少行数把业务堆入 `utilities/`。
+- [ ] 在相同统计口径下回填三个指标的实际值和例外理由，复测 R0 场景。只有在包边界稳定且有独立测试或构建收益时，另行评估 Gradle 分模块。
+
+**验收**：达到上表目标，相关纯逻辑测试、Debug 编译与手工回归通过；未验证项保持未勾选，注明原因。
+
+## 每次改动的检查清单
+
+1. 保持 `context.chaoxingDataStore` 单一入口和 `datastore.pb` 兼容，不重编号 `app/src/main/proto/datastore.proto`，不引入 `SharedPreferences`。用旧版虚构数据验证不清库、不丢无关字段。
+2. 异常用 `runCatching`，协程取消继续抛出；业务校验用 `checkPredictable` / `requirePredictable`，UI 提示复用 `toastReport` / `snackbarReport`。说明关键边界的原因，保留原有版权声明。
+3. 修改代码后在仓库根目录执行 `.\gradlew.bat :app:compileDebugKotlin`；需要设备回归时用 `.\gradlew.bat assembleDebug`。新增有效测试后才定向运行，例如 `.\gradlew.bat :app:testDebugUnitTest --tests *TagRulesTest`。不跑模板测试，重定向日志和临时文件只放 `.temp/`。
+4. 在上述源码包根目录复查下列结果，目录迁移后同步调整扫描范围；同时检查别名、全限定名和间接调用。记录验证结果后再勾选；若出现回归，回退该次小改动，不靠清除用户数据恢复。
+
+```sh
+# Git Bash：按行数降序排列；下两项分别检查反向导入和 UI 直接写入
+rg -c '^' -g '*.kt' . | sort -t: -k2,2nr
+rg -n '^import .*chaoxingsignfaker\.(screen|components|feature|navigation|shell)\.' api signer
+rg -n 'chaoxingDataStore\.updateData\b' -g '*.kt' . | rg '[\\/](screen|components|feature|shell|navigation|ui)[\\/]'
+```
+
+---
+
+## 历史专项清单（归档）
+
+<details>
+<summary>展开原第 1–11 项及其历史说明（仅供查阅，不作为本轮任务或开发规范）</summary>
+
 # 批量代签风控修复 TODO（1~5 项）
 
 > 来源：`docs/UNFIXED_SIGN_RISKS.md` 第 1~5 项  
@@ -310,3 +467,5 @@
 - 前置校验使用 `checkPredictable` / `requirePredictable`，不使用标准库 `check` / `require`。
 - 布尔型变量命名以 `is` 开头；不引入 `SharedPreferences`；新增代码不生成注释。
 - 项目单元测试为空，不做单元测试；构建日志重定向需输出到 `%TEMP%` 等项目外目录；功能验证通过 Debug 包配合抓包工具审阅实际请求体与连接行为。
+
+</details>
