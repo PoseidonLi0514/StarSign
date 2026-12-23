@@ -11,11 +11,15 @@ import kotlinx.coroutines.runBlocking
 import org.aquamarine5.brainspark.chaoxingsignfaker.screen.LoginDestination
 import org.aquamarine5.brainspark.chaoxingsignfaker.screen.SignGraphDestination
 import org.aquamarine5.brainspark.chaoxingsignfaker.screen.WelcomeDestination
+import org.aquamarine5.brainspark.chaoxingsignfaker.update.AppUpdateApkInfo
+import org.aquamarine5.brainspark.chaoxingsignfaker.update.AppUpdateCheckResult
+import org.aquamarine5.brainspark.chaoxingsignfaker.update.AppUpdateManifest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.File
 
 class AppStartupTest {
     @Test
@@ -131,5 +135,44 @@ class AppStartupTest {
         assertTrue(shouldRunAutoUpdateCheck(isUpdateConfigured = true, isAutoCheckEnabled = true))
         assertFalse(shouldRunAutoUpdateCheck(isUpdateConfigured = false, isAutoCheckEnabled = true))
         assertFalse(shouldRunAutoUpdateCheck(isUpdateConfigured = true, isAutoCheckEnabled = false))
+    }
+
+    @Test
+    fun startupAutoUpdateStateSaverRoundTripsPendingForceUpdateAndDismissedState() {
+        val manifest = AppUpdateManifest(
+            versionCode = 12,
+            versionName = "0.2.0",
+            minSupportedVersionCode = 10,
+            forceUpdate = true,
+            changelog = "修复关键问题",
+            apk = AppUpdateApkInfo(
+                url = "https://example.com/starsign-0.2.0.apk",
+                size = 123456L,
+                sha256 = "abcdef"
+            )
+        )
+        val pendingState = StartupAutoUpdateState(
+            isCheckCompleted = true,
+            pendingUpdate = AppUpdateCheckResult.UpdateAvailable(
+                manifest = manifest,
+                cachedApkFile = File("updates/starsign-0.2.0.apk")
+            )
+        )
+        val restoredPending = decodeStartupAutoUpdateState(encodeStartupAutoUpdateState(pendingState))
+        assertTrue(restoredPending.isCheckCompleted)
+        assertEquals(manifest, restoredPending.pendingUpdate?.manifest)
+        assertEquals(
+            File("updates/starsign-0.2.0.apk").path,
+            restoredPending.pendingUpdate?.cachedApkFile?.path
+        )
+
+        val dismissedState = pendingState.copy(pendingUpdate = null)
+        val restoredDismissed = decodeStartupAutoUpdateState(encodeStartupAutoUpdateState(dismissedState))
+        assertTrue(restoredDismissed.isCheckCompleted)
+        assertNull(restoredDismissed.pendingUpdate)
+
+        val corrupted = decodeStartupAutoUpdateState(listOf(true, "{invalid-json", null))
+        assertFalse(corrupted.isCheckCompleted)
+        assertNull(corrupted.pendingUpdate)
     }
 }

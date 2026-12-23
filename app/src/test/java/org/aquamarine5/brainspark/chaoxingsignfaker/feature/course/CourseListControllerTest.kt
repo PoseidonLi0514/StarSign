@@ -408,4 +408,280 @@ class CourseListControllerTest {
             scope.cancel()
         }
     }
+
+    @Test
+    fun refreshResumesPollingWithinOriginalDeadlineOnEmptyOrFailureWithoutExtendingTimeout() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            var fakeNowMs = 0L
+            val firstPollDone = CompletableDeferred<Unit>()
+            val releaseFirstWait = CompletableDeferred<Unit>()
+            val checkCount = AtomicInteger(0)
+            var shouldFailRefresh = false
+
+            val dataSource = FakeDataSource().apply {
+                onFetchCourses = {
+                    if (shouldFailRefresh) {
+                        throw IllegalStateException("refresh failed")
+                    }
+                    listOf(course(1, "高数"))
+                }
+                onCheckLessonActivities = {
+                    when (checkCount.incrementAndGet()) {
+                        1 -> {
+                            firstPollDone.complete(Unit)
+                            emptyList()
+                        }
+                        2 -> emptyList()
+                        3 -> listOf(recommendActivity(1))
+                        else -> emptyList()
+                    }
+                }
+            }
+            val controller = CourseListController(
+                scope = scope,
+                dataSource = dataSource,
+                onSavedStateChange = {},
+                onError = { _, _ -> },
+                ioDispatcher = Dispatchers.Default,
+                clockMillis = { fakeNowMs },
+                delayFn = { duration ->
+                    if (checkCount.get() == 1) {
+                        releaseFirstWait.await()
+                    }
+                    fakeNowMs += duration.inWholeMilliseconds
+                },
+                refreshSettleDelay = Duration.ZERO
+            )
+
+            controller.bindSession("userA:1", CourseListSavedState())
+            firstPollDone.await()
+
+            // 初次轮询等待期间下拉刷新返回空，继续剩余窗口内的检查并在第 3 次查到活动即停。
+            fakeNowMs = 2_000L
+            controller.refresh()
+            awaitCondition { controller.uiState.value.lessonSignActivities.size == 1 }
+            delay(30)
+            assertEquals(3, checkCount.get())
+            assertEquals(7_000L, fakeNowMs)
+
+            // 已查到活动停止后，再次下拉刷新查空不应重新开启轮询。
+            controller.refresh()
+            awaitCondition { checkCount.get() == 4 && !controller.uiState.value.isRefreshing }
+            delay(30)
+            assertEquals(4, checkCount.get())
+
+            // 验证刷新失败和连续刷新不会无限延长原有 2 分钟截止时间。
+            fakeNowMs = 0L
+            checkCount.set(0)
+            val deadlineChecks = AtomicInteger(0)
+            val secondSessionFirstPoll = CompletableDeferred<Unit>()
+            val allowDelayAdvance = CompletableDeferred<Unit>()
+            dataSource.onCheckLessonActivities = {
+                if (deadlineChecks.incrementAndGet() == 1) {
+                    secondSessionFirstPoll.complete(Unit)
+                }
+                emptyList()
+            }
+            val secondController = CourseListController(
+                scope = scope,
+                dataSource = dataSource,
+                onSavedStateChange = {},
+                onError = { _, _ -> },
+                ioDispatcher = Dispatchers.Default,
+                clockMillis = { fakeNowMs },
+                delayFn = { duration ->
+                    allowDelayAdvance.await()
+                    fakeNowMs += duration.inWholeMilliseconds
+                },
+                refreshSettleDelay = Duration.ZERO
+            )
+
+            secondController.bindSession("userB:1", CourseListSavedState())
+            secondSessionFirstPoll.await()
+
+            // 模拟临近 2 分钟截止时先失败刷新，再空刷新，时间推进不得超过原 120s 截止。
+            fakeNowMs = 110_000L
+            shouldFailRefresh = true
+            secondController.refresh()
+            awaitCondition { !secondController.uiState.value.isRefreshing }
+
+            fakeNowMs = 115_000L
+            shouldFailRefresh = false
+            allowDelayAdvance.complete(Unit)
+            secondController.refresh()
+
+            // 115s 刷新查 1 次，之后等待 5s 在 120s 做最后 1 次检查并停止。
+            awaitCondition { fakeNowMs == 120_000L && deadlineChecks.get() == 3 }
+            delay(30)
+            assertEquals(3, deadlineChecks.get())
+            assertEquals(120_000L, fakeNowMs)
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun initialPollWaitsForCourseLoadWithoutCacheSoNameMatchedLessonsAreNotMissed() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            val releaseInitialLoad = CompletableDeferred<List<ChaoxingCourseEntity>>()
+            val observedCourseSizes = mutableListOf<Int>()
+            val dataSource = FakeDataSource().apply {
+                onFetchCourses = { releaseInitialLoad.await() }
+                onCheckLessonActivities = { courses ->
+                    observedCourseSizes.add(courses.size)
+                    if (courses.isEmpty()) {
+                        listOf(recommendActivity(1))
+                    } else {
+                        listOf(recommendActivity(1), recommendActivity(2))
+                    }
+                }
+            }
+            val controller = CourseListController(
+                scope = scope,
+                dataSource = dataSource,
+                onSavedStateChange = {},
+                onError = { _, _ -> },
+                ioDispatcher = Dispatchers.Default,
+                delayFn = { CompletableDeferred<Unit>().await() },
+                refreshSettleDelay = Duration.ZERO
+            )
+
+            controller.bindSession("userA:1", CourseListSavedState())
+            delay(40)
+            // 初次课程加载未结束前不应提前用空列表触发课表轮询。
+            assertTrue(observedCourseSizes.isEmpty())
+
+            releaseInitialLoad.complete(listOf(course(1, "课程A"), course(2, "课程B")))
+            awaitCondition { controller.uiState.value.lessonSignActivities.size == 2 }
+            assertEquals(listOf(2), observedCourseSizes)
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun rapidDoubleTapTogglePreferredComputesDirectionInsideMutex() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            val firstWriteStarted = CompletableDeferred<Unit>()
+            val releaseFirstWrite = CompletableDeferred<Unit>()
+            val operations = mutableListOf<String>()
+            val courseA = course(1, "课程A")
+            val courseB1 = course(2, "课程B").copy(courseId = 20L)
+            val courseB2 = course(3, "课程B").copy(courseId = 20L)
+
+            val dataSource = object : CourseListDataSource {
+                var preferred = emptySet<Int>()
+                override suspend fun readPreferences() = CoursePreferencesSnapshot(preferred, false)
+                override suspend fun addPreferredClassIds(classIds: Collection<Int>): Set<Int> {
+                    operations.add("add")
+                    if (operations.size == 1) {
+                        firstWriteStarted.complete(Unit)
+                        releaseFirstWrite.await()
+                    }
+                    preferred = preferred + classIds
+                    return preferred
+                }
+
+                override suspend fun removePreferredClassIds(classIds: Collection<Int>): Set<Int> {
+                    operations.add("remove")
+                    preferred = preferred - classIds.toSet()
+                    return preferred
+                }
+
+                override suspend fun markCaptchaAutoResolveTipRead() {}
+                override suspend fun fetchAllCourses() = listOf(courseA, courseB1, courseB2)
+                override suspend fun refreshLessonScheduleIfNeeded() {}
+                override suspend fun refreshIMGroupClassIds(courses: List<ChaoxingCourseEntity>) {}
+                override suspend fun checkLessonSignActivities(courses: List<ChaoxingCourseEntity>) =
+                    emptyList<RecommendActivityEntity>()
+            }
+
+            val controller = CourseListController(
+                scope = scope,
+                dataSource = dataSource,
+                onSavedStateChange = {},
+                onError = { _, _ -> },
+                ioDispatcher = Dispatchers.Default,
+                delayFn = { CompletableDeferred<Unit>().await() },
+                refreshSettleDelay = Duration.ZERO
+            )
+
+            controller.bindSession("userA:1", CourseListSavedState())
+            awaitCondition { controller.uiState.value.courses.size == 3 }
+
+            val staleUnstarredGroup = CourseGroupItem(listOf(courseB1, courseB2), isPreferred = false)
+            controller.togglePreferred(staleUnstarredGroup)
+            firstWriteStarted.await()
+            // 第一次写入未完成时连点第二次，传入的仍是旧快照 isPreferred=false。
+            controller.togglePreferred(staleUnstarredGroup)
+            releaseFirstWrite.complete(Unit)
+
+            awaitCondition { operations.size == 2 && controller.uiState.value.preferredClassIds.isEmpty() }
+            assertEquals(listOf("add", "remove"), operations)
+            assertTrue(dataSource.preferred.isEmpty())
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun restoringCachedCoursesReordersOnlyWhenPersistedPreferredSetChanges() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            val courseA = course(1, "A")
+            val courseB = course(2, "B")
+            val courseC = course(3, "C")
+            val dataSource = FakeDataSource().apply {
+                preferences = CoursePreferencesSnapshot(
+                    preferredClassIds = setOf(2),
+                    isCaptchaAutoResolveTipVisible = false
+                )
+                onCheckLessonActivities = { emptyList() }
+            }
+            var latestSavedState = CourseListSavedState()
+            val controller = CourseListController(
+                scope = scope,
+                dataSource = dataSource,
+                onSavedStateChange = { latestSavedState = it },
+                onError = { _, _ -> },
+                ioDispatcher = Dispatchers.Default,
+                delayFn = { CompletableDeferred<Unit>().await() },
+                refreshSettleDelay = Duration.ZERO
+            )
+
+            // 缓存里无星标，持久化已将 B(2) 星标，恢复后应同步重排为 [B, A, C]。
+            controller.bindSession(
+                cacheKey = "userA:1",
+                restoredState = CourseListSavedState(
+                    cacheKey = "userA:1",
+                    courses = listOf(courseA, courseB, courseC),
+                    preferredClassIds = emptySet()
+                )
+            )
+            awaitCondition { controller.uiState.value.preferredClassIds == setOf(2) }
+            assertEquals(listOf(2, 1, 3), controller.uiState.value.courses.map { it.classId })
+            assertEquals(listOf(2, 1, 3), latestSavedState.courses.map { it.classId })
+
+            // 星标集合未变化时，保留缓存里已有的同优先级顺序（例如 [C, B, A] 且 B、C 均星标）。
+            dataSource.preferences = CoursePreferencesSnapshot(
+                preferredClassIds = setOf(2, 3),
+                isCaptchaAutoResolveTipVisible = true
+            )
+            controller.bindSession(
+                cacheKey = "userA:1",
+                restoredState = CourseListSavedState(
+                    cacheKey = "userA:1",
+                    courses = listOf(courseC, courseB, courseA),
+                    preferredClassIds = setOf(2, 3)
+                )
+            )
+            awaitCondition { controller.uiState.value.isCaptchaAutoResolveTipVisible }
+            assertEquals(listOf(3, 2, 1), controller.uiState.value.courses.map { it.classId })
+        } finally {
+            scope.cancel()
+        }
+    }
 }

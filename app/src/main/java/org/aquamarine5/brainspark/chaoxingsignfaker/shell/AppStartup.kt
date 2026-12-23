@@ -7,11 +7,15 @@
 package org.aquamarine5.brainspark.chaoxingsignfaker.shell
 
 import android.content.Context
+import androidx.compose.runtime.saveable.Saver
+import androidx.compose.runtime.saveable.listSaver
 import com.baidu.location.LocationClient
 import com.baidu.mapapi.SDKInitializer
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 import org.aquamarine5.brainspark.chaoxingsignfaker.api.ChaoxingFaceHelper
 import org.aquamarine5.brainspark.chaoxingsignfaker.api.ChaoxingHttpClient
 import org.aquamarine5.brainspark.chaoxingsignfaker.api.ChaoxingHttpRequesterPool
@@ -23,8 +27,10 @@ import org.aquamarine5.brainspark.chaoxingsignfaker.screen.SignGraphDestination
 import org.aquamarine5.brainspark.chaoxingsignfaker.screen.WelcomeDestination
 import org.aquamarine5.brainspark.chaoxingsignfaker.update.AppUpdateCheckResult
 import org.aquamarine5.brainspark.chaoxingsignfaker.update.AppUpdateManager
+import org.aquamarine5.brainspark.chaoxingsignfaker.update.AppUpdateManifest
 import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.ChaoxingAnalyser
 import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.logUnexpectedError
+import java.io.File
 
 internal const val STARTUP_CLIENT_INIT_FAILED_MESSAGE =
     "初始化客户端失败，可能是网络问题或登录过期。"
@@ -94,7 +100,58 @@ internal suspend fun resolveAppStartup(
 }
 
 /**
- * 判定是否到达自动检查更新门限；满足后由调用方置位已检查标记，确保重组不重复检查。
+ * 启动期自动更新检查与待展示结果状态：通过 Saver 同步跨配置变更持久化，避免旋转丢失检查或绕过强更弹窗。
+ */
+internal data class StartupAutoUpdateState(
+    val isCheckCompleted: Boolean = false,
+    val pendingUpdate: AppUpdateCheckResult.UpdateAvailable? = null
+)
+
+private val startupAutoUpdateJson = Json {
+    ignoreUnknownKeys = true
+    encodeDefaults = true
+}
+
+internal fun encodeStartupAutoUpdateState(state: StartupAutoUpdateState): List<Any?> = listOf(
+    state.isCheckCompleted,
+    state.pendingUpdate?.let { startupAutoUpdateJson.encodeToString(it.manifest) },
+    state.pendingUpdate?.cachedApkFile?.path
+)
+
+internal fun decodeStartupAutoUpdateState(raw: List<Any?>): StartupAutoUpdateState {
+    if (raw.isEmpty()) return StartupAutoUpdateState()
+    val isCheckCompleted = raw[0] as? Boolean ?: false
+    val manifestJson = raw.getOrNull(1) as? String
+    val apkPath = raw.getOrNull(2) as? String
+    if (manifestJson == null) {
+        return StartupAutoUpdateState(
+            isCheckCompleted = isCheckCompleted,
+            pendingUpdate = null
+        )
+    }
+    return runCatching {
+        val manifest = startupAutoUpdateJson.decodeFromString<AppUpdateManifest>(manifestJson)
+        val cachedApkFile = apkPath?.takeIf { it.isNotEmpty() }?.let(::File)
+        StartupAutoUpdateState(
+            isCheckCompleted = isCheckCompleted,
+            pendingUpdate = AppUpdateCheckResult.UpdateAvailable(
+                manifest = manifest,
+                cachedApkFile = cachedApkFile
+            )
+        )
+    }.getOrElse {
+        // 清单反序列化异常时回落为未检查，允许重建后重新拉取而不是静默丢失更新提示。
+        StartupAutoUpdateState()
+    }
+}
+
+internal val StartupAutoUpdateStateSaver: Saver<StartupAutoUpdateState, Any> = listSaver(
+    save = { encodeStartupAutoUpdateState(it) },
+    restore = { decodeStartupAutoUpdateState(it) }
+)
+
+/**
+ * 判定是否到达自动检查更新门限；检查正常完成后才由调用方置位已检查标记，确保取消重跑且重组不重复检查。
  */
 internal fun shouldEnterAutoUpdateGate(
     hasCheckedAutoUpdate: Boolean,

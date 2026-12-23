@@ -38,6 +38,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -58,7 +59,6 @@ import coil3.disk.DiskCache
 import coil3.disk.directory
 import coil3.network.okhttp.OkHttpNetworkFetcherFactory
 import coil3.request.crossfade
-import kotlinx.coroutines.CancellationException
 import okhttp3.OkHttpClient
 import org.aquamarine5.brainspark.chaoxingsignfaker.R
 import org.aquamarine5.brainspark.chaoxingsignfaker.api.ChaoxingHttpClient
@@ -75,7 +75,6 @@ import org.aquamarine5.brainspark.chaoxingsignfaker.screen.SettingDestination
 import org.aquamarine5.brainspark.chaoxingsignfaker.screen.SignGraphDestination
 import org.aquamarine5.brainspark.chaoxingsignfaker.screen.WelcomeDestination
 import org.aquamarine5.brainspark.chaoxingsignfaker.ui.theme.StarSignTheme
-import org.aquamarine5.brainspark.chaoxingsignfaker.update.AppUpdateCheckResult
 import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.LocalImageLoader
 import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.LocalSnackbarHostState
 import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.logUnexpectedError
@@ -101,11 +100,10 @@ fun StarSignApp(
     }.collectAsState(initial = AppPreferences())
 
     var startupOutcome by remember { mutableStateOf<AppStartupOutcome?>(null) }
-    var pendingAutoUpdate by remember {
-        mutableStateOf<AppUpdateCheckResult.UpdateAvailable?>(null)
+    // 将自动更新检查完成态与待展示清单统一交由 rememberSaveable 保存，避免旋转取消请求后永不重查或绕过强更弹窗。
+    var autoUpdateState by rememberSaveable(stateSaver = StartupAutoUpdateStateSaver) {
+        mutableStateOf(StartupAutoUpdateState())
     }
-    // 跨重组与配置变更保存检查状态，避免同一会话重复触发启动更新检查。
-    var hasCheckedAutoUpdate by rememberSaveable { mutableStateOf(false) }
     var pendingExternalQueryTipsEventId by remember { mutableStateOf<Long?>(null) }
 
     val startDestination = startupOutcome?.startDestination
@@ -122,14 +120,16 @@ fun StarSignApp(
     }
 
     LaunchedEffect(startDestination) {
-        if (shouldEnterAutoUpdateGate(hasCheckedAutoUpdate, startDestination)) {
-            hasCheckedAutoUpdate = true
-            checkStartupAutoUpdate(
+        if (shouldEnterAutoUpdateGate(autoUpdateState.isCheckCompleted, startDestination)) {
+            val updateInfo = checkStartupAutoUpdate(
                 applicationContext = applicationContext,
                 settingsRepository = settingsRepository
-            )?.let { updateInfo ->
-                pendingAutoUpdate = updateInfo
-            }
+            )
+            // 仅在检查正常完成后置位，若因配置变更被协程取消则保持 false 以便重建后恢复检查。
+            autoUpdateState = StartupAutoUpdateState(
+                isCheckCompleted = true,
+                pendingUpdate = updateInfo
+            )
         }
         val loginDestination = startDestination as? LoginDestination ?: return@LaunchedEffect
         if (ChaoxingHttpClient.instance != null) return@LaunchedEffect
@@ -168,10 +168,12 @@ fun StarSignApp(
             LocalImageLoader provides imageLoader,
             LocalAppPreferences provides appPreferences
         ) {
-            pendingAutoUpdate?.let { updateInfo ->
+            autoUpdateState.pendingUpdate?.let { updateInfo ->
                 AppUpdateDialog(
                     updateInfo = updateInfo,
-                    onDismiss = { pendingAutoUpdate = null }
+                    onDismiss = {
+                        autoUpdateState = autoUpdateState.copy(pendingUpdate = null)
+                    }
                 )
             }
             Scaffold(
@@ -291,46 +293,55 @@ private fun ExternalEventConsumerEffect(
     onClearExternalQuerySettingTips: () -> Unit
 ) {
     val applicationContext = LocalContext.current.applicationContext
+    val latestOnConsumeExternalEvent by rememberUpdatedState(onConsumeExternalEvent)
+    val latestOnRequestExternalQuerySettingTips by rememberUpdatedState(
+        onRequestExternalQuerySettingTips
+    )
+    val latestOnClearExternalQuerySettingTips by rememberUpdatedState(
+        onClearExternalQuerySettingTips
+    )
     val nextEvent = pendingExternalEvents.firstOrNull()
     LaunchedEffect(nextEvent?.id, startDestination) {
         val event = nextEvent ?: return@LaunchedEffect
-        onConsumeExternalEvent(event.id)
         val isBlockedByAuthScreen = ChaoxingHttpClient.instance == null ||
             (navController.currentBackStackEntry?.destination?.let { current ->
                 current.hasRoute(LoginDestination::class) ||
                     current.hasRoute(WelcomeDestination::class)
             } ?: (startDestination is LoginDestination || startDestination is WelcomeDestination))
-        if (isBlockedByAuthScreen) {
-            Toast.makeText(applicationContext, "请先登录 StarSign", Toast.LENGTH_SHORT).show()
-            return@LaunchedEffect
-        }
-        when (event) {
-            is AppExternalEvent.OpenExternalQuerySetting -> {
-                onRequestExternalQuerySettingTips(event.id)
+        handleExternalEvent(
+            event = event,
+            isBlockedByAuthScreen = isBlockedByAuthScreen,
+            onBlockedByAuth = {
+                Toast.makeText(applicationContext, "请先登录 StarSign", Toast.LENGTH_SHORT).show()
+            },
+            onOpenExternalQuerySetting = { eventId ->
+                latestOnRequestExternalQuerySettingTips(eventId)
                 runCatching {
                     navController.navigate(SettingDestination) {
                         launchSingleTop = true
                     }
                 }.onFailure { throwable ->
-                    onClearExternalQuerySettingTips()
+                    latestOnClearExternalQuerySettingTips()
                     throwable.logUnexpectedError()
                     throwable.printStackTrace()
                 }
+            },
+            resolveSignDestination = { request ->
+                resolveExternalSignNavigationTarget(
+                    applicationContext = applicationContext,
+                    request = request
+                )
+            },
+            onNavigateToSignDestination = { targetDestination ->
+                navController.navigate(targetDestination)
+            },
+            onSignResolveFailure = { throwable ->
+                throwable.toastReport(applicationContext, "跳转失败")
+            },
+            onConsumeEvent = { eventId ->
+                latestOnConsumeExternalEvent(eventId)
             }
-
-            is AppExternalEvent.OpenSign -> {
-                runCatching {
-                    val targetDestination = resolveExternalSignNavigationTarget(
-                        applicationContext = applicationContext,
-                        request = event.request
-                    )
-                    navController.navigate(targetDestination)
-                }.onFailure { throwable ->
-                    if (throwable is CancellationException) throw throwable
-                    throwable.toastReport(applicationContext, "跳转失败")
-                }
-            }
-        }
+        )
     }
 }
 

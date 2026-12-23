@@ -13,12 +13,17 @@ import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.aquamarine5.brainspark.chaoxingsignfaker.api.ChaoxingHttpClient
@@ -49,19 +54,27 @@ internal fun CourseQRCodeScanOverlay(
     val coroutineScope = rememberCoroutineScope()
     val isDevelopedMode = LocalAppPreferences.current.isDevelopedMode
 
-    val isQRCodeScanPause = remember { mutableStateOf(false) }
+    // 隐藏态与退出动画期间保持暂停，避免 400ms slideOut 动画内相机组件继续回调触发重复导航。
+    val isQRCodeScanPause = remember { mutableStateOf(!isVisible) }
     val isQRCodeResolving = remember { mutableStateOf(false) }
+    var scanSessionId by remember { mutableLongStateOf(0L) }
+    var resolveJob by remember { mutableStateOf<Job?>(null) }
+    val latestIsVisible by rememberUpdatedState(isVisible)
 
     LaunchedEffect(isVisible) {
-        if (!isVisible) {
-            isQRCodeScanPause.value = false
-            isQRCodeResolving.value = false
-        }
+        scanSessionId += 1L
+        resolveJob?.cancel()
+        resolveJob = null
+        isQRCodeResolving.value = false
+        isQRCodeScanPause.value = !isVisible
     }
 
     val closeScanner = {
+        scanSessionId += 1L
+        resolveJob?.cancel()
+        resolveJob = null
         isQRCodeResolving.value = false
-        isQRCodeScanPause.value = false
+        isQRCodeScanPause.value = true
         onClose()
     }
 
@@ -82,10 +95,12 @@ internal fun CourseQRCodeScanOverlay(
             isLoading = isQRCodeResolving,
             onClose = closeScanner,
             onScanResult = { barcode ->
-                if (isQRCodeScanPause.value) return@QRCodeScanComponent
+                if (!latestIsVisible || isQRCodeScanPause.value) return@QRCodeScanComponent
+                val activeSessionId = scanSessionId
                 isQRCodeScanPause.value = true
                 isQRCodeResolving.value = true
-                coroutineScope.launch {
+                resolveJob?.cancel()
+                resolveJob = coroutineScope.launch {
                     runCatching {
                         val parseResult = ChaoxingQRCodeSigner.parseQRCode(barcode)
                         val httpClient = ChaoxingHttpClient.getClientInstanceOrClone(isCloneSession)
@@ -96,12 +111,16 @@ internal fun CourseQRCodeScanOverlay(
                             isCloneSession
                         )
                     }.onSuccess { scannedDestination ->
+                        if (!latestIsVisible || scanSessionId != activeSessionId) return@onSuccess
+                        scanSessionId += 1L
                         hapticFeedback.performHapticFeedback(HapticFeedbackType.ContextClick)
                         isQRCodeResolving.value = false
+                        // 成功后保持暂停直至下一次打开，防止退出动画期间再次消费同一二维码。
                         onClose()
                         onNavigateToSignActivity(scannedDestination)
                     }.onFailure { throwable ->
                         if (throwable is CancellationException) throw throwable
+                        if (!latestIsVisible || scanSessionId != activeSessionId) return@onFailure
                         (throwable as? ChaoxingQRCodeSigner.QRCodeParseException)?.let {
                             if (isDevelopedMode) {
                                 snackbarHost.displaySnackbar(it.rawValue, coroutineScope)
@@ -115,7 +134,9 @@ internal fun CourseQRCodeScanOverlay(
                         )
                         isQRCodeResolving.value = false
                         delay(1.seconds)
-                        isQRCodeScanPause.value = false
+                        if (latestIsVisible && scanSessionId == activeSessionId) {
+                            isQRCodeScanPause.value = false
+                        }
                     }
                 }
             }

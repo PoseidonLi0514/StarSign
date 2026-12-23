@@ -172,3 +172,40 @@ internal suspend fun resolveExternalSignNavigationTarget(
         }
     }
 }
+
+/**
+ * 串行消费队首外部事件：在完成跳转、鉴权拦截或明确失败后再出队，避免提前出队导致重组取消挂起中的解析任务。
+ */
+internal suspend fun handleExternalEvent(
+    event: AppExternalEvent,
+    isBlockedByAuthScreen: Boolean,
+    onBlockedByAuth: () -> Unit,
+    onOpenExternalQuerySetting: (Long) -> Unit,
+    resolveSignDestination: suspend (ExternalSignRequest) -> Any,
+    onNavigateToSignDestination: (Any) -> Unit,
+    onSignResolveFailure: (Throwable) -> Unit,
+    onConsumeEvent: (Long) -> Unit
+) {
+    if (isBlockedByAuthScreen) {
+        onBlockedByAuth()
+        onConsumeEvent(event.id)
+        return
+    }
+    when (event) {
+        is AppExternalEvent.OpenExternalQuerySetting -> {
+            onOpenExternalQuerySetting(event.id)
+            onConsumeEvent(event.id)
+        }
+
+        is AppExternalEvent.OpenSign -> {
+            runCatching {
+                val targetDestination = resolveSignDestination(event.request)
+                onNavigateToSignDestination(targetDestination)
+            }.onFailure { throwable ->
+                if (throwable is CancellationException) throw throwable
+                onSignResolveFailure(throwable)
+            }
+            onConsumeEvent(event.id)
+        }
+    }
+}

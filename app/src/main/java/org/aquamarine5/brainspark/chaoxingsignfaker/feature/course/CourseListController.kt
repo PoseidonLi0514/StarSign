@@ -75,6 +75,8 @@ class CourseListController(
     private var sessionEpoch: Long = 0L
     private var courseLoadGeneration: Long = 0L
     private var lessonPollGeneration: Long = 0L
+    // 记录当前会话课表签到轮询的截止时间戳；非空表示本轮轮询仍在有效窗口内，下拉刷新后需继续剩余时限。
+    private var lessonPollDeadlineMs: Long? = null
 
     private var courseLoadJob: Job? = null
     private var lessonScheduleJob: Job? = null
@@ -91,6 +93,7 @@ class CourseListController(
         sessionEpoch += 1L
         courseLoadGeneration += 1L
         lessonPollGeneration += 1L
+        lessonPollDeadlineMs = null
         activeCacheKey = cacheKey
         val epoch = sessionEpoch
 
@@ -112,13 +115,14 @@ class CourseListController(
             _uiState.value = CourseListUiState(isInitialLoading = true)
             onSavedStateChange(emptySavedState)
             startLessonScheduleRefresh(epoch)
+            // 无缓存时等待初次课程加载完成后再启动课表轮询，避免首次检查拿到空课程列表漏匹配按名称关联的课表项。
             startInitialCourseLoad(epoch)
-            startLessonActivityPolling(epoch)
         }
     }
 
     /**
-     * 下拉刷新：取消前一次未完成的加载与轮询任务，拉取最新课程并同步检查一次课表签到活动。
+     * 下拉刷新：取消前一次未完成的加载与轮询任务，拉取最新课程并同步检查一次课表签到活动；
+     * 若刷新前仍处于未超时的课表轮询窗口且本次未查到活动或刷新失败，则按原截止时间续跑剩余轮询。
      */
     fun refresh() {
         val epoch = sessionEpoch
@@ -134,6 +138,7 @@ class CourseListController(
         _uiState.update { it.copy(isRefreshing = true) }
         courseLoadJob = scope.launch {
             try {
+                var shouldResumePolling = false
                 runCatching {
                     val fetchedCourses = withContext(ioDispatcher) {
                         dataSource.fetchAllCourses()
@@ -161,6 +166,13 @@ class CourseListController(
                     if (!isCurrentLessonPoll(epoch, pollGen)) return@runCatching
                     if (fetchedActivities != null) {
                         _uiState.update { it.copy(lessonSignActivities = fetchedActivities) }
+                        if (fetchedActivities.isNotEmpty()) {
+                            lessonPollDeadlineMs = null
+                        } else {
+                            shouldResumePolling = true
+                        }
+                    } else {
+                        lessonPollDeadlineMs = null
                     }
                 }.onFailure { throwable ->
                     if (throwable is CancellationException) throw throwable
@@ -173,6 +185,12 @@ class CourseListController(
                         }
                         onError("获取课程列表失败", throwable)
                     }
+                    if (isCurrentLessonPoll(epoch, pollGen)) {
+                        shouldResumePolling = true
+                    }
+                }
+                if (shouldResumePolling && isCurrentLessonPoll(epoch, pollGen)) {
+                    resumeLessonActivityPollingIfWithinDeadline(epoch)
                 }
                 if (refreshSettleDelay.isPositive()) {
                     delayFn(refreshSettleDelay)
@@ -186,7 +204,7 @@ class CourseListController(
     }
 
     /**
-     * 空列表失败态重试：重置失败状态并重新加载课程与课表活动。
+     * 空列表失败态重试：重置失败状态并重新加载课程，加载成功后启动课表签到轮询。
      */
     fun retryInitialLoad() {
         val epoch = sessionEpoch
@@ -196,14 +214,13 @@ class CourseListController(
         lessonPollJob?.cancel()
         courseLoadGeneration += 1L
         lessonPollGeneration += 1L
+        lessonPollDeadlineMs = null
         val loadGen = courseLoadGeneration
-        val pollGen = lessonPollGeneration
 
         _uiState.update { it.copy(isInitialLoading = true, loadFailure = null) }
         launchCourseLoad(
             epoch = epoch,
             loadGen = loadGen,
-            pollGenForImmediateCheck = pollGen,
             shouldRefreshIMGroups = false
         )
     }
@@ -214,13 +231,14 @@ class CourseListController(
     fun togglePreferred(group: CourseGroupItem) {
         val epoch = sessionEpoch
         if (epoch == 0L) return
-        val shouldStar = !group.isPreferred
         val targetClassIds = group.classIdSet
         preferredSyncJob?.cancel()
 
         scope.launch {
             preferredWriteMutex.withLock {
                 if (!isCurrentSession(epoch)) return@withLock
+                // 在互斥锁内基于最新星标集合决定方向，避免快速连点沿用旧快照重复写入同一方向。
+                val shouldStar = targetClassIds.none { it in _uiState.value.preferredClassIds }
                 runCatching {
                     val updatedPreferred = withContext(ioDispatcher) {
                         if (shouldStar) {
@@ -284,6 +302,7 @@ class CourseListController(
         sessionEpoch += 1L
         courseLoadGeneration += 1L
         lessonPollGeneration += 1L
+        lessonPollDeadlineMs = null
         cancelSessionJobs()
     }
 
@@ -297,7 +316,14 @@ class CourseListController(
             }.onSuccess { prefs ->
                 if (!isCurrentSession(epoch)) return@onSuccess
                 _uiState.update { current ->
+                    // 仅当持久化星标集合发生变化时重排缓存课程，未变化时保留原有同优先级顺序。
+                    val syncedCourses = if (prefs.preferredClassIds != current.preferredClassIds) {
+                        CourseOrder.orderInitialCourses(current.courses, prefs.preferredClassIds)
+                    } else {
+                        current.courses
+                    }
                     current.copy(
+                        courses = syncedCourses,
                         preferredClassIds = prefs.preferredClassIds,
                         isCaptchaAutoResolveTipVisible = prefs.isCaptchaAutoResolveTipVisible
                     )
@@ -313,7 +339,6 @@ class CourseListController(
         launchCourseLoad(
             epoch = epoch,
             loadGen = courseLoadGeneration,
-            pollGenForImmediateCheck = null,
             shouldRefreshIMGroups = true
         )
     }
@@ -321,7 +346,6 @@ class CourseListController(
     private fun launchCourseLoad(
         epoch: Long,
         loadGen: Long,
-        pollGenForImmediateCheck: Long?,
         shouldRefreshIMGroups: Boolean
     ) {
         courseLoadJob?.cancel()
@@ -360,19 +384,7 @@ class CourseListController(
                     if (shouldRefreshIMGroups) {
                         startIMGroupRefresh(epoch, orderedCourses)
                     }
-                }
-
-                if (pollGenForImmediateCheck != null) {
-                    val fetchedActivities = withContext(ioDispatcher) {
-                        dataSource.checkLessonSignActivities(orderedCourses)
-                    }
-                    if (!isCurrentLessonPoll(epoch, pollGenForImmediateCheck)) return@runCatching
-                    if (fetchedActivities != null) {
-                        _uiState.update { it.copy(lessonSignActivities = fetchedActivities) }
-                    }
-                    if (fetchedActivities.isNullOrEmpty() && isCurrentSession(epoch)) {
-                        startLessonActivityPolling(epoch)
-                    }
+                    startLessonActivityPolling(epoch)
                 }
             }.onFailure { throwable ->
                 if (throwable is CancellationException) throw throwable
@@ -418,31 +430,70 @@ class CourseListController(
         }
     }
 
+    private fun resumeLessonActivityPollingIfWithinDeadline(epoch: Long) {
+        val deadline = lessonPollDeadlineMs ?: return
+        if (clockMillis() >= deadline) {
+            lessonPollDeadlineMs = null
+            return
+        }
+        startLessonActivityPolling(
+            epoch = epoch,
+            existingDeadlineMs = deadline,
+            shouldDelayBeforeFirstCheck = true
+        )
+    }
+
     /**
      * 单一课表签到活动轮询任务：每 5 秒检测一次，最多持续 2 分钟，检测到非空活动或超限时自动终止。
      */
-    private fun startLessonActivityPolling(epoch: Long) {
+    private fun startLessonActivityPolling(
+        epoch: Long,
+        existingDeadlineMs: Long? = null,
+        shouldDelayBeforeFirstCheck: Boolean = false
+    ) {
         lessonPollJob?.cancel()
         lessonPollGeneration += 1L
         val pollGen = lessonPollGeneration
+        val deadlineTimestamp = existingDeadlineMs ?: (clockMillis() + pollTimeout.inWholeMilliseconds)
+        lessonPollDeadlineMs = deadlineTimestamp
 
         lessonPollJob = scope.launch {
             runCatching {
-                val deadlineTimestamp = clockMillis() + pollTimeout.inWholeMilliseconds
+                if (shouldDelayBeforeFirstCheck) {
+                    if (clockMillis() >= deadlineTimestamp) {
+                        if (isCurrentLessonPoll(epoch, pollGen)) {
+                            lessonPollDeadlineMs = null
+                        }
+                        return@runCatching
+                    }
+                    delayFn(pollInterval)
+                    if (!isCurrentLessonPoll(epoch, pollGen)) return@runCatching
+                    if (clockMillis() > deadlineTimestamp) {
+                        lessonPollDeadlineMs = null
+                        return@runCatching
+                    }
+                }
                 while (isCurrentLessonPoll(epoch, pollGen)) {
                     val coursesSnapshot = _uiState.value.courses
                     val fetchedActivities = withContext(ioDispatcher) {
                         dataSource.checkLessonSignActivities(coursesSnapshot)
-                    } ?: break
+                    }
                     if (!isCurrentLessonPoll(epoch, pollGen)) break
+                    if (fetchedActivities == null) {
+                        lessonPollDeadlineMs = null
+                        break
+                    }
                     _uiState.update { it.copy(lessonSignActivities = fetchedActivities) }
-                    if (fetchedActivities.isNotEmpty()) break
-                    if (clockMillis() >= deadlineTimestamp) break
+                    if (fetchedActivities.isNotEmpty() || clockMillis() >= deadlineTimestamp) {
+                        lessonPollDeadlineMs = null
+                        break
+                    }
                     delayFn(pollInterval)
                 }
             }.onFailure { throwable ->
                 if (throwable is CancellationException) throw throwable
                 if (isCurrentLessonPoll(epoch, pollGen)) {
+                    lessonPollDeadlineMs = null
                     onError("检测课表签到事件失败", throwable)
                 }
             }
