@@ -19,4 +19,4 @@
 ## 构建、验证与 Git
 - 现有 `ExampleUnitTest` 与 `androidTest` 为空模板，请勿运行空测试任务；修改代码后使用 `.\gradlew.bat :app:compileDebugKotlin`（或 `.\gradlew.bat assembleDebug`）验证编译。后续如为重构后的纯逻辑模块新增了有效单元测试，可针对性运行对应测试类。
 - 构建输出的重定向日志与临时文件统一放到项目根目录的 `.temp/` 目录下（已在 `.gitignore` 中忽略，例如 `.temp/build.log`），不要写入系统 C 盘 `%TEMP%`，也不要散落在项目根目录；无需更改 `buildDir`。
-- 使用 Git 进行版本管理（半自动模式）：代码改动经编译验证通过后，可按需在本地 `git commit`；提交前必须检查 `git status` 和 `git diff`，仅暂存本次相关改动，严禁使用 `git add -A` 误提交未跟踪的抓包、日志或临时文件。`git push` 及涉及主分支的合并/变基操作必须经用户明确确认后执行。
+- 使用 Git 进行版本管理（半自动模式）：代码改动经编译验证通过后，可按需在本地 `git commit`；提交前必须检查 `git status` 和 `git diff`，仅暂存本次相关改动，严禁使用 `git add -A` 误提交未跟踪的抓包、日志或临时文件。分支合并统一使用合并提交（`git merge --no-ff`），不使用 fast-forward，以保留清晰的分支合入历史；`git push` 及涉及主分支的合并/变基操作必须经用户明确确认后执行。
