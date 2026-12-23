@@ -1,8 +1,9 @@
 # StarSign 已知基线缺陷清单（待统一修复）
 
-> 记录来源：重构过程中对照基线 `main` @ `751cce9` 复核发现的历史既有缺陷。  
+> 记录来源：对照各阶段重构前的 `main` 基线复核发现的历史既有缺陷（R1–R2：`751cce9`；R3–R4：`e2ea2a9`）。
+>
 > 处理原则：按 [TODO.md](../TODO.md)“发现行为缺陷单独记录，不夹带修复”的迁移约束，本清单中的问题**不阻塞当前架构重构主线（R0–R7）**，待结构稳定后统一排期修复。  
-> 注：由重构本身新引入或放大的问题不放此处，单独追踪在 [R2_REVIEW_TODO.md](./R2_REVIEW_TODO.md) 中优先处理。
+> 注：由重构本身新引入或放大的问题不放此处，分别在 [R2_REVIEW_TODO.md](./R2_REVIEW_TODO.md) 和 [R3_R4_REVIEW_TODO.md](./R3_R4_REVIEW_TODO.md) 中追踪。
 
 ---
 
@@ -80,3 +81,14 @@
   - `feature/otheruser/selector/OtherUserSelectionList.kt:146` 点击人脸图标始终触发震动并写入 `inspectingFaceImagePhoneNumber`，即使当前 `isDevelopedMode == false` 不会弹窗（若之后开启开发者模式存在误触发风险）。
 - **重试入口未统一 `runCatching` 兜底**：
   - `components/OtherUserSelectorComponent.kt:180, 187, 232` 直接调用 `onRetrySignAction(...)`，未像 `644` 行一样包 `runCatching` 并重抛 `CancellationException`。
+
+---
+
+## 二、应用入口与导航（R3–R4 复核记录）
+
+### 6. [P2] Activity 重建时可能重复消费已处理的启动 Intent
+
+- **涉及文件**：`app/src/main/java/org/aquamarine5/brainspark/chaoxingsignfaker/MainActivity.kt`（基线 `e2ea2a9:178-180`，R3 后 `79e27f3:30-49`）。
+- **原因**：基线每次 `onCreate` 都解析启动 Intent。R3 改为队列后，新 Activity 实例仍会创建空队列并无条件执行 `enqueueExternalIntent(intent)`，未区分首次创建与恢复。队列内的事件 ID 不能跨实例识别已处理的启动请求。
+- **待设备验证**：从外部打开设置并关闭提示，旋转屏幕或恢复 Activity，检查提示是否再次出现；从外部打开课程详情后旋转，检查返回栈是否重复压入详情页。
+- **修复方向**：区分首次启动、状态恢复与 `onNewIntent` 收到的新请求。保存已消费标记和待处理状态，确保已完成的请求不重放、尚未处理的请求不丢失。此处与 [R3–R4 复核清单](./R3_R4_REVIEW_TODO.md) 第 1 项不同：后者是同一实例中提前出队导致跳转被取消。
