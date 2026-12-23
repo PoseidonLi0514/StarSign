@@ -107,8 +107,7 @@ class AppStartupTest {
 
     @Test
     fun rethrowsCancellationExceptionDuringClientLoad() = runBlocking {
-        var wasCancelled = false
-        try {
+        val failure = runCatching {
             resolveAppStartup(
                 isTermsAgreed = true,
                 hasLoginSession = true,
@@ -117,10 +116,8 @@ class AppStartupTest {
                 loadHttpClient = { throw CancellationException("cancelled") },
                 onClientLoaded = {}
             )
-        } catch (_: CancellationException) {
-            wasCancelled = true
-        }
-        assertTrue(wasCancelled)
+        }.exceptionOrNull()
+        assertTrue(failure is CancellationException)
     }
 
     @Test
