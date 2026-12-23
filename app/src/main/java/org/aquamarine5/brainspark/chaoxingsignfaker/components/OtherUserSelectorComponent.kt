@@ -89,12 +89,13 @@ import org.aquamarine5.brainspark.chaoxingsignfaker.datastore.ChaoxingOtherUserS
 import org.aquamarine5.brainspark.chaoxingsignfaker.datastore.OtherUserTagType
 import org.aquamarine5.brainspark.chaoxingsignfaker.entity.ChaoxingSignResult
 import org.aquamarine5.brainspark.chaoxingsignfaker.entity.ChaoxingSignStatus
+import org.aquamarine5.brainspark.chaoxingsignfaker.feature.otheruser.DeviceBadge
 import org.aquamarine5.brainspark.chaoxingsignfaker.feature.otheruser.OtherUserSessionRepairDialog
-import org.aquamarine5.brainspark.chaoxingsignfaker.feature.otheruser.selector.DeviceBadge
 import org.aquamarine5.brainspark.chaoxingsignfaker.feature.otheruser.selector.OtherUserInspectedFaceImageDialog
 import org.aquamarine5.brainspark.chaoxingsignfaker.feature.otheruser.selector.OtherUserSelectionList
 import org.aquamarine5.brainspark.chaoxingsignfaker.feature.otheruser.selector.OtherUserTagFilterBar
 import org.aquamarine5.brainspark.chaoxingsignfaker.feature.otheruser.selector.SelectionRow
+import org.aquamarine5.brainspark.chaoxingsignfaker.feature.otheruser.selector.tagFilters
 import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.FaceRecognitionData
 import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.FaceRecognitionImageStatus
 import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.LocalImageLoader
@@ -127,7 +128,7 @@ fun OtherUserSelectorComponent(
         val hapticFeedback = LocalHapticFeedback.current
         val snackbarHost = LocalSnackbarHostState.current
         val coroutineScope = rememberCoroutineScope()
-        var tagEntities by remember { mutableStateOf<List<OtherUserTagType>?>(null) }
+        var tagEntities by remember { mutableStateOf(emptyList<OtherUserTagType>()) }
         var selectedEmptyTags by remember { mutableStateOf(emptySet<Int>()) }
         var selfPhoneNumber by remember { mutableStateOf<String?>(null) }
         var isIgnoreAllConsistentDeviceCodeComponents by remember { mutableStateOf(false) }
@@ -153,7 +154,7 @@ fun OtherUserSelectorComponent(
 
         val imageLoader = LocalImageLoader.current
         val allSelected = userSelections.drop(1).all { it } &&
-            (isCurrentAlreadySigned || userSelections.first())
+            (isCurrentAlreadySigned || userSelections.firstOrNull() == true)
         repairSessionIndex?.let { sessionIndex ->
             val session = signUserList.getOrNull(sessionIndex)
             if (session != null) {
@@ -522,22 +523,13 @@ fun OtherUserSelectorComponent(
                         .padding(0.dp, 1.dp, 8.dp, 11.dp)
                 ) {
                     if (isDatastoreLoadReady) {
-                        val tags = tagEntities.orEmpty()
-                        // 标签成员从最终展示顺序派生，索引 0 保留给本人。
-                        val members = remember(tags, signUserList.toList()) {
-                            tags.map { tag ->
-                                signUserList.mapIndexedNotNull { index, user ->
-                                    (index + 1).takeIf { tag.id in user.tagsList }
-                                }.toSet()
-                            }
-                        }
-                        val selectedTags = members.mapIndexed { index, indices ->
-                            if (indices.isEmpty()) tags[index].id in selectedEmptyTags
-                            else indices.all { userSelections.getOrNull(it) == true }
+                        val filters = remember(tagEntities, signUserList.toList()) {
+                            tagFilters(tagEntities, signUserList.map { it.tagsList })
                         }
                         OtherUserTagFilterBar(
-                            tags = tags,
-                            selectedTags = selectedTags,
+                            filters = filters,
+                            selections = userSelections,
+                            selectedEmptyTags = selectedEmptyTags,
                             isAllSelected = allSelected,
                             onSelectAll = {
                                 hapticFeedback.performHapticFeedback(HapticFeedbackType.ContextClick)
@@ -545,12 +537,11 @@ fun OtherUserSelectorComponent(
                                     if (i == 0 && isCurrentAlreadySigned) previous else !allSelected
                                 })
                             },
-                            onToggleTag = { index ->
+                            onToggleTag = { filter, isSelected ->
                                 hapticFeedback.performHapticFeedback(HapticFeedbackType.ContextClick)
-                                val isSelected = !selectedTags[index]
-                                val indices = members[index]
+                                val indices = filter.members
                                 if (indices.isEmpty()) {
-                                    val id = tags[index].id
+                                    val id = filter.tag.id
                                     selectedEmptyTags = if (isSelected) selectedEmptyTags + id else selectedEmptyTags - id
                                 } else {
                                     onSelectionsChange(userSelections.mapIndexed { i, previous ->
@@ -576,13 +567,13 @@ fun OtherUserSelectorComponent(
                             isClone = session != null && isCloneSession && ChaoxingHttpClient.cloneInstance?.phoneNumber == phone,
                             faceIcon = faceRecognitionData?.imageIconList?.value?.getOrNull(i)?.value,
                             hasFailedImage = faceRecognitionData?.failedPhoneNumbers?.contains(phone) == true,
-                            deviceBadge = when {
-                                session == null || isIgnoreAllConsistentDeviceCodeComponents -> null
-                                session.isDeviceCodeDuplicatedSignBefore -> DeviceBadge.Duplicate
-                                !session.isNotRandomizedDeviceCode -> DeviceBadge.Random
-                                !session.isEnhancedDeviceInformation -> DeviceBadge.Outdated
-                                else -> DeviceBadge.Bound
-                            },
+                            deviceBadge = if (session == null || isIgnoreAllConsistentDeviceCodeComponents) {
+                                null
+                            } else DeviceBadge.forDisplay(
+                                session.isDeviceCodeDuplicatedSignBefore,
+                                session.isNotRandomizedDeviceCode,
+                                session.isEnhancedDeviceInformation
+                            ),
                             isCaptchaResolvedByModel = status.isCaptchaResolvedByModel.value
                         )
                     }

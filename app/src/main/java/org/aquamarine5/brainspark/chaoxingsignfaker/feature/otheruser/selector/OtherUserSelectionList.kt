@@ -43,6 +43,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
 import org.aquamarine5.brainspark.chaoxingsignfaker.R
+import org.aquamarine5.brainspark.chaoxingsignfaker.feature.otheruser.DeviceBadge
 import org.aquamarine5.brainspark.chaoxingsignfaker.ui.theme.Orange
 import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.FaceRecognitionImageStatus
 import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.LocalImageLoader
@@ -61,13 +62,6 @@ internal data class SelectionRow(
     val deviceBadge: DeviceBadge?,
     val isCaptchaResolvedByModel: Boolean
 )
-
-internal enum class DeviceBadge(val icon: Int, val description: String, val tint: Color) {
-    Duplicate(R.drawable.ic_tablet_smartphone_warning, "设备码重复签到后已回退为随机设备码", Color(0xFFFF9800)),
-    Outdated(R.drawable.ic_tablet_smartphone_info, "设备信息未同步，需要重新导入此用户以更新", Color(0xFFC08EAF)),
-    Bound(R.drawable.ic_tablet_smartphone_check, "已绑定统一设备码", Color(0xFF4CAF50)),
-    Random(R.drawable.ic_tablet_smartphone_x, "使用固定随机设备码", Color(0xFFFF9800))
-}
 
 @Composable
 internal fun OtherUserSelectionList(

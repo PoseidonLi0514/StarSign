@@ -23,17 +23,17 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
 import org.aquamarine5.brainspark.chaoxingsignfaker.R
-import org.aquamarine5.brainspark.chaoxingsignfaker.datastore.OtherUserTagType
 import org.aquamarine5.brainspark.chaoxingsignfaker.feature.otheruser.tags.tagColor
 
 /** 标签快捷筛选只渲染快照并上报事件，不直接修改父级的用户选择列表。 */
 @Composable
-fun OtherUserTagFilterBar(
-    tags: List<OtherUserTagType>,
-    selectedTags: List<Boolean>,
+internal fun OtherUserTagFilterBar(
+    filters: List<TagFilter>,
+    selections: List<Boolean>,
+    selectedEmptyTags: Set<Int>,
     isAllSelected: Boolean,
     onSelectAll: () -> Unit,
-    onToggleTag: (index: Int) -> Unit,
+    onToggleTag: (TagFilter, Boolean) -> Unit,
     onAddTags: () -> Unit
 ) {
     FlowRow(
@@ -55,7 +55,7 @@ fun OtherUserTagFilterBar(
             },
             border = BorderStroke(1.5.dp, Color.Gray)
         )
-        if (tags.isEmpty()) {
+        if (filters.isEmpty()) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 AssistChip(
                     onClick = onAddTags,
@@ -72,10 +72,12 @@ fun OtherUserTagFilterBar(
                 )
             }
         } else {
-            tags.forEachIndexed { index, tag ->
+            filters.forEach { filter ->
+                val tag = filter.tag
+                val isSelected = filter.isSelected(selections, selectedEmptyTags)
                 FilterChip(
-                    selected = selectedTags.getOrElse(index) { false },
-                    onClick = { onToggleTag(index) },
+                    selected = isSelected,
+                    onClick = { onToggleTag(filter, !isSelected) },
                     label = { Text(tag.name) },
                     leadingIcon = {
                         Icon(
