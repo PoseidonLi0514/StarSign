@@ -39,8 +39,8 @@ import coil3.ImageLoader
 import coil3.compose.AsyncImage
 import org.aquamarine5.brainspark.chaoxingsignfaker.R
 import org.aquamarine5.brainspark.chaoxingsignfaker.entity.ChaoxingCourseEntity
+import org.aquamarine5.brainspark.chaoxingsignfaker.shell.LocalAppPreferences
 import org.aquamarine5.brainspark.chaoxingsignfaker.ui.theme.getLowAttentionGrayColor
-import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.isDevelopedMode
 
 @Composable
 fun CourseInfoColumnCard(
@@ -52,6 +52,7 @@ fun CourseInfoColumnCard(
     onPreferredResort: (Boolean) -> Unit,
     onClick: () -> Unit,
 ) {
+    val isDevelopedMode = LocalAppPreferences.current.isDevelopedMode
     Button(
         onClick = onClick,
         shape = RoundedCornerShape(18.dp),

@@ -88,6 +88,7 @@ import org.aquamarine5.brainspark.chaoxingsignfaker.entity.ChaoxingSignOutEntity
 import org.aquamarine5.brainspark.chaoxingsignfaker.entity.ChaoxingSignResult
 import org.aquamarine5.brainspark.chaoxingsignfaker.entity.ChaoxingSignStatus
 import org.aquamarine5.brainspark.chaoxingsignfaker.entity.SignDestination
+import org.aquamarine5.brainspark.chaoxingsignfaker.shell.LocalAppPreferences
 import org.aquamarine5.brainspark.chaoxingsignfaker.signer.ChaoxingGestureSigner
 import org.aquamarine5.brainspark.chaoxingsignfaker.signer.ChaoxingSignHandler
 import org.aquamarine5.brainspark.chaoxingsignfaker.signer.ChaoxingSigner
@@ -172,6 +173,7 @@ fun GestureSignScreen(
     var signoffData by remember { mutableStateOf<ChaoxingSignOutEntity?>(null) }
     var isMapRequired by remember { mutableStateOf(false) }
     val snackbarHost = LocalSnackbarHostState.current
+    val isAlwaysForceSign = LocalAppPreferences.current.isAlwaysForceSign
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
     var isFetchedFailure by remember { mutableStateOf<Result<*>?>(null) }

@@ -96,6 +96,7 @@ import org.aquamarine5.brainspark.chaoxingsignfaker.feature.otheruser.selector.O
 import org.aquamarine5.brainspark.chaoxingsignfaker.feature.otheruser.selector.OtherUserTagFilterBar
 import org.aquamarine5.brainspark.chaoxingsignfaker.feature.otheruser.selector.SelectionRow
 import org.aquamarine5.brainspark.chaoxingsignfaker.feature.otheruser.selector.tagFilters
+import org.aquamarine5.brainspark.chaoxingsignfaker.shell.LocalAppPreferences
 import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.FaceRecognitionData
 import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.FaceRecognitionImageStatus
 import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.LocalImageLoader
@@ -103,7 +104,6 @@ import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.LocalSnackbarHostS
 import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.OnlyAppDevelopedMode
 import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.chaoxingDataStore
 import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.displaySnackbar
-import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.isDevelopedMode
 import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.snackbarReport
 
 /** 选择项变更事件：区分初始化重置与按目标下标原地更新。 */
@@ -135,6 +135,7 @@ fun OtherUserSelectorComponent(
         val hapticFeedback = LocalHapticFeedback.current
         val snackbarHost = LocalSnackbarHostState.current
         val coroutineScope = rememberCoroutineScope()
+        val isDevelopedMode = LocalAppPreferences.current.isDevelopedMode
         var tagEntities by remember { mutableStateOf(emptyList<OtherUserTagType>()) }
         var selectedEmptyTags by remember { mutableStateOf(emptySet<Int>()) }
         var selfPhoneNumber by remember { mutableStateOf<String?>(null) }

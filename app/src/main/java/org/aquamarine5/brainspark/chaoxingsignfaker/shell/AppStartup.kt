@@ -1,0 +1,173 @@
+/*
+ * Copyright (c) 2025-2026, @aquamarine5 (@海蓝色的咕咕鸽). All Rights Reserved.
+ * Author: aquamarine5@163.com (Github: https://github.com/aquamarine5) and Brainspark (previously RenegadeCreation)
+ * Repository: https://github.com/aquamarine5/ChaoxingSignFaker
+ */
+
+package org.aquamarine5.brainspark.chaoxingsignfaker.shell
+
+import android.content.Context
+import com.baidu.location.LocationClient
+import com.baidu.mapapi.SDKInitializer
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import org.aquamarine5.brainspark.chaoxingsignfaker.api.ChaoxingFaceHelper
+import org.aquamarine5.brainspark.chaoxingsignfaker.api.ChaoxingHttpClient
+import org.aquamarine5.brainspark.chaoxingsignfaker.api.ChaoxingHttpRequesterPool
+import org.aquamarine5.brainspark.chaoxingsignfaker.components.chaoxingClientInfo
+import org.aquamarine5.brainspark.chaoxingsignfaker.data.settings.SettingsRepository
+import org.aquamarine5.brainspark.chaoxingsignfaker.entity.ChaoxingClientInfo
+import org.aquamarine5.brainspark.chaoxingsignfaker.screen.LoginDestination
+import org.aquamarine5.brainspark.chaoxingsignfaker.screen.SignGraphDestination
+import org.aquamarine5.brainspark.chaoxingsignfaker.screen.WelcomeDestination
+import org.aquamarine5.brainspark.chaoxingsignfaker.update.AppUpdateCheckResult
+import org.aquamarine5.brainspark.chaoxingsignfaker.update.AppUpdateManager
+import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.ChaoxingAnalyser
+import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.logUnexpectedError
+
+internal const val STARTUP_CLIENT_INIT_FAILED_MESSAGE =
+    "初始化客户端失败，可能是网络问题或登录过期。"
+
+/**
+ * 应用冷启动后的分支结果。
+ */
+sealed interface AppStartupOutcome {
+    val startDestination: Any
+    val errorToastMessage: String?
+
+    data object NeedAgreement : AppStartupOutcome {
+        override val startDestination: Any = WelcomeDestination
+        override val errorToastMessage: String? = null
+    }
+
+    data class NeedLogin(
+        val failurePhoneNumber: String? = null,
+        override val errorToastMessage: String? = null
+    ) : AppStartupOutcome {
+        override val startDestination: Any =
+            LoginDestination(failureNetworkRedirectPhoneNumber = failurePhoneNumber)
+    }
+
+    data object Ready : AppStartupOutcome {
+        override val startDestination: Any = SignGraphDestination
+        override val errorToastMessage: String? = null
+    }
+}
+
+/**
+ * 纯逻辑启动分支判定：严格保持“仅在同意条款后初始化隐私相关 SDK”的顺序。
+ */
+internal suspend fun resolveAppStartup(
+    isTermsAgreed: Boolean,
+    hasLoginSession: Boolean,
+    loginPhoneNumber: String?,
+    onPrivacyAgreed: () -> Unit,
+    loadHttpClient: suspend () -> Unit,
+    onClientLoaded: () -> Unit,
+    onLoadFailure: (Throwable) -> Unit = {}
+): AppStartupOutcome {
+    if (isTermsAgreed) {
+        onPrivacyAgreed()
+    }
+    if (!isTermsAgreed) {
+        return AppStartupOutcome.NeedAgreement
+    }
+    if (!hasLoginSession) {
+        return AppStartupOutcome.NeedLogin()
+    }
+    return runCatching {
+        loadHttpClient()
+    }.onSuccess {
+        onClientLoaded()
+    }.fold(
+        onSuccess = { AppStartupOutcome.Ready },
+        onFailure = { throwable ->
+            if (throwable is CancellationException) throw throwable
+            onLoadFailure(throwable)
+            AppStartupOutcome.NeedLogin(
+                failurePhoneNumber = loginPhoneNumber,
+                errorToastMessage = STARTUP_CLIENT_INIT_FAILED_MESSAGE
+            )
+        }
+    )
+}
+
+/**
+ * 判定是否到达自动检查更新门限；满足后由调用方置位已检查标记，确保重组不重复检查。
+ */
+internal fun shouldEnterAutoUpdateGate(
+    hasCheckedAutoUpdate: Boolean,
+    startDestination: Any?
+): Boolean = !hasCheckedAutoUpdate &&
+    startDestination != null &&
+    startDestination != WelcomeDestination
+
+/**
+ * 判定是否需要向更新服务发起本次启动的自动检查请求。
+ */
+internal fun shouldRunAutoUpdateCheck(
+    isUpdateConfigured: Boolean,
+    isAutoCheckEnabled: Boolean
+): Boolean = isUpdateConfigured && isAutoCheckEnabled
+
+/**
+ * 执行应用启动初始化并返回起始导航结果。
+ */
+internal suspend fun initializeAppStartup(
+    applicationContext: Context,
+    settingsRepository: SettingsRepository
+): AppStartupOutcome = withContext(Dispatchers.IO) {
+    val datastore = settingsRepository.readSnapshot()
+    ChaoxingHttpRequesterPool.initialize(datastore.otherUsersList)
+    ChaoxingFaceHelper.storedFaceRecognitionImages.setValue(
+        datastore.faceRecognitionConfiguresMap.mapValues { it.value.imagesList }
+    )
+    chaoxingClientInfo = ChaoxingClientInfo.resolve(
+        datastore.preferences.customizedUserAgent,
+        datastore.preferences.customizedPackageName
+    )
+    resolveAppStartup(
+        isTermsAgreed = datastore.agreeTerms,
+        hasLoginSession = datastore.hasLoginSession(),
+        loginPhoneNumber = datastore.loginSession.phoneNumber,
+        onPrivacyAgreed = {
+            LocationClient.setAgreePrivacy(true)
+            SDKInitializer.setAgreePrivacy(applicationContext, true)
+        },
+        loadHttpClient = {
+            ChaoxingHttpClient.loadFromDataStore(datastore, applicationContext)
+        },
+        onClientLoaded = {
+            ChaoxingAnalyser.setupStateAnalyser(datastore)
+        },
+        onLoadFailure = { throwable ->
+            throwable.printStackTrace()
+        }
+    )
+}
+
+/**
+ * 沿用 AppUpdateManager 执行启动期静默更新检查。
+ */
+internal suspend fun checkStartupAutoUpdate(
+    applicationContext: Context,
+    settingsRepository: SettingsRepository
+): AppUpdateCheckResult.UpdateAvailable? {
+    if (!AppUpdateManager.isConfigured) return null
+    return runCatching {
+        val isAutoCheckEnabled = withContext(Dispatchers.IO) {
+            !settingsRepository.readSnapshot().preferences.isDisableAutoCheckUpdate
+        }
+        if (!shouldRunAutoUpdateCheck(AppUpdateManager.isConfigured, isAutoCheckEnabled)) {
+            return@runCatching null
+        }
+        AppUpdateManager.checkForUpdate(
+            context = applicationContext,
+            isManual = false
+        ) as? AppUpdateCheckResult.UpdateAvailable
+    }.onFailure { throwable ->
+        if (throwable is CancellationException) throw throwable
+        throwable.logUnexpectedError("StarSignUpdate")
+    }.getOrNull()
+}
