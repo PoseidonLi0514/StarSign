@@ -113,7 +113,7 @@ internal fun OtherUserSelectionList(
                         onInspect = onInspect?.let { handler -> { handler(index) } },
                         onInspectFailed = { onInspectFailed(index) }
                     )
-                    SelectionResult(row.isObsolete, { onRepair(index) }) { resultContent(index) }
+                    SelectionResult(row.isObsolete, isEnabled, { onRepair(index) }) { resultContent(index) }
                 }
             }
         }
@@ -173,7 +173,12 @@ private fun SelectionLabel(row: SelectionRow, onInspect: (() -> Unit)?, onInspec
 
 /** 结果卡暂由入口通过插槽提供，展示层不持有可变的业务状态。 */
 @Composable
-private fun SelectionResult(isObsolete: Boolean, onRepair: () -> Unit, content: @Composable () -> Unit) {
+private fun SelectionResult(
+    isObsolete: Boolean,
+    isRepairEnabled: Boolean,
+    onRepair: () -> Unit,
+    content: @Composable () -> Unit
+) {
     val haptic = LocalHapticFeedback.current
     Row(
         modifier = Modifier.fillMaxWidth(),
@@ -181,10 +186,13 @@ private fun SelectionResult(isObsolete: Boolean, onRepair: () -> Unit, content: 
         verticalAlignment = Alignment.CenterVertically
     ) {
         if (isObsolete) {
-            IconButton(onClick = {
-                haptic.performHapticFeedback(HapticFeedbackType.ContextClick)
-                onRepair()
-            }) {
+            IconButton(
+                enabled = isRepairEnabled,
+                onClick = {
+                    haptic.performHapticFeedback(HapticFeedbackType.ContextClick)
+                    onRepair()
+                }
+            ) {
                 Icon(painterResource(R.drawable.ic_triangle_alert), null, Modifier.size(24.dp), Orange)
             }
         }

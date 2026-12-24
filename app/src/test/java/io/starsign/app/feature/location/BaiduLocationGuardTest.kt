@@ -8,6 +8,7 @@ package io.starsign.app.feature.location
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -96,6 +97,121 @@ class BaiduLocationGuardTest {
         assertEquals(
             ReverseGeoCodeDecision.FAIL,
             guard.onCallbackReceived(isSuccess = false, resultLatitude = null, resultLongitude = null)
+        )
+    }
+
+    @Test
+    fun nearbyOutOfOrderReverseGeoCodeMatchesClosestRequestRatherThanOldest() {
+        val guard = ReverseGeoCodeRequestGuard()
+        // 校园内近距离微调（约 30 米，均在 1e-3 容差内）
+        guard.beginRequest(34.1000, 108.1000)
+        guard.beginRequest(34.1003, 108.1002)
+
+        // 新点 B 回调先到：应命中距离更近的 B 并 APPLY，而不是命中旧点 A
+        assertEquals(
+            ReverseGeoCodeDecision.APPLY,
+            guard.onCallbackReceived(isSuccess = true, resultLatitude = 34.1003, resultLongitude = 108.1002)
+        )
+        // 随后迟到的旧点 A 回调：应忽略
+        assertEquals(
+            ReverseGeoCodeDecision.IGNORE,
+            guard.onCallbackReceived(isSuccess = true, resultLatitude = 34.1000, resultLongitude = 108.1000)
+        )
+    }
+
+    @Test
+    fun farAwayStaleReverseGeoCodeIsNotAppliedAfterEarlierNullFailure() {
+        val guard = ReverseGeoCodeRequestGuard()
+        guard.beginRequest(30.0000, 120.0000)
+        guard.beginRequest(31.0000, 121.0000)
+
+        // 若收到一条无坐标失败回调消耗了最旧记录，随后迟到的远距离 A 坐标绝不能错配给激活中的 B
+        assertEquals(
+            ReverseGeoCodeDecision.IGNORE,
+            guard.onCallbackReceived(isSuccess = false, resultLatitude = null, resultLongitude = null)
+        )
+        assertEquals(
+            ReverseGeoCodeDecision.IGNORE,
+            guard.onCallbackReceived(isSuccess = true, resultLatitude = 30.0000, resultLongitude = 120.0000)
+        )
+        // 激活中的 B 若随后到达（允许小幅道路吸附偏移）仍可正常生效
+        assertEquals(
+            ReverseGeoCodeDecision.APPLY,
+            guard.onCallbackReceived(isSuccess = true, resultLatitude = 31.0020, resultLongitude = 121.0010)
+        )
+    }
+
+    @Test
+    fun validatesLocationSubmissionBlocksLoadingUnspecifiedAndInFlightReverseGeoCode() {
+        assertEquals(
+            LocationSubmitRejection.NO_SELECTED_POSITION,
+            validateLocationSubmission(
+                hasSelectedPosition = false,
+                latitude = 34.2305,
+                longitude = 108.9531,
+                address = "教学楼",
+                isReverseGeoCoding = false
+            )
+        )
+        assertEquals(
+            LocationSubmitRejection.NO_SELECTED_POSITION,
+            validateLocationSubmission(
+                hasSelectedPosition = true,
+                latitude = 0.0,
+                longitude = 0.0,
+                address = "教学楼",
+                isReverseGeoCoding = false
+            )
+        )
+        // 即使旧地址尚留在文案中，只要新点反地理编码尚在进行中就必须拦截
+        assertEquals(
+            LocationSubmitRejection.RESOLVING_ADDRESS,
+            validateLocationSubmission(
+                hasSelectedPosition = true,
+                latitude = 34.2305,
+                longitude = 108.9531,
+                address = "旧宿舍楼",
+                isReverseGeoCoding = true
+            )
+        )
+        assertEquals(
+            LocationSubmitRejection.RESOLVING_ADDRESS,
+            validateLocationSubmission(
+                hasSelectedPosition = true,
+                latitude = 34.2305,
+                longitude = 108.9531,
+                address = LOCATION_ADDRESS_LOADING,
+                isReverseGeoCoding = false
+            )
+        )
+        assertEquals(
+            LocationSubmitRejection.INVALID_ADDRESS,
+            validateLocationSubmission(
+                hasSelectedPosition = true,
+                latitude = 34.2305,
+                longitude = 108.9531,
+                address = LOCATION_ADDRESS_UNSPECIFIED,
+                isReverseGeoCoding = false
+            )
+        )
+        assertEquals(
+            LocationSubmitRejection.INVALID_ADDRESS,
+            validateLocationSubmission(
+                hasSelectedPosition = true,
+                latitude = 34.2305,
+                longitude = 108.9531,
+                address = "   ",
+                isReverseGeoCoding = false
+            )
+        )
+        assertNull(
+            validateLocationSubmission(
+                hasSelectedPosition = true,
+                latitude = 34.2305,
+                longitude = 108.9531,
+                address = "陕西省西安市长安区教学楼",
+                isReverseGeoCoding = false
+            )
         )
     }
 }

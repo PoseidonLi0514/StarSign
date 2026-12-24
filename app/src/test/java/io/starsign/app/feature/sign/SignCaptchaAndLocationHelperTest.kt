@@ -180,6 +180,37 @@ class SignCaptchaAndLocationHelperTest {
     }
 
     @Test
+    fun executeSignWithCaptchaPreservesSecondAttemptWhenDialogDismissesBeforeResuming() = runBlocking {
+        var slot: CaptchaHandlerParams<String> = null
+        var attempt = 0
+
+        val result = executeSignWithCaptcha(
+            signer = "same-signer-instance",
+            onRequestCaptcha = { params ->
+                slot = params
+                if (params != null) {
+                    attempt++
+                    val currentAttempt = attempt
+                    launch {
+                        // 模拟 CaptchaHandlerDialog 先 onDismiss() 清槽，再调用 onResult 恢复续体
+                        slot = null
+                        params.second(
+                            Result.success(CaptchaResolution("val-$currentAttempt", resolvedByModel = false))
+                        )
+                    }
+                }
+            },
+            maxCaptchaAttempts = 3
+        ) { validate ->
+            validate != "val-2"
+        }
+
+        assertEquals(2, attempt)
+        assertNull(slot)
+        assertTrue(result.isCaptchaSigning)
+    }
+
+    @Test
     fun executeSignWithCaptchaThrowsAfterMaxAttempts() {
         var requestCount = 0
         val thrown = assertThrows(ChaoxingSigner.CaptchaCheckException::class.java) {

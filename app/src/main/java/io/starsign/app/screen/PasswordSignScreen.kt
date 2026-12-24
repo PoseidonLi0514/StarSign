@@ -336,7 +336,10 @@ fun PasswordSignScreen(
                                 title = "签到位置：",
                                 addressText = locationData?.address ?: "尚未选择位置",
                                 buttonText = if (locationData == null) "选择位置" else "重新获取位置",
-                                onSelectLocationClick = { isMapGetting = true },
+                                onSelectLocationClick = {
+                                    pendingAutoSignAction = null
+                                    isMapGetting = true
+                                },
                                 modifier = Modifier.padding(0.dp, 6.dp)
                             )
                         }
@@ -399,15 +402,19 @@ fun PasswordSignScreen(
                     classId = destination.classId,
                     confirmButtonText = "设置",
                     onCancel = {
+                        val hadPendingSign = pendingAutoSignAction != null
                         pendingAutoSignAction = null
-                        isSigning.value = false
+                        if (hadPendingSign) {
+                            isSigning.value = false
+                        }
                         isMapGetting = false
                     },
                     onLocationSelected = { selected ->
                         isMapGetting = false
                         locationData = selected
-                        pendingAutoSignAction?.invoke()
+                        val pendingAction = pendingAutoSignAction
                         pendingAutoSignAction = null
+                        pendingAction?.invoke()
                     }
                 )
             }

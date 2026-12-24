@@ -75,8 +75,12 @@ import io.starsign.app.entity.sameCoordinatesAs
 import io.starsign.app.feature.location.BaiduMapHost
 import io.starsign.app.feature.location.BaiduMapSession
 import io.starsign.app.feature.location.BaiduMapSessionConfig
+import io.starsign.app.feature.location.LOCATION_ADDRESS_LOADING
+import io.starsign.app.feature.location.LOCATION_ADDRESS_UNSPECIFIED
 import io.starsign.app.feature.location.LocationPermissionPlaceholder
+import io.starsign.app.feature.location.LocationSubmitRejection
 import io.starsign.app.feature.location.MapSatelliteToggleFab
+import io.starsign.app.feature.location.validateLocationSubmission
 import io.starsign.app.utilities.LocalSnackbarHostState
 import io.starsign.app.utilities.chaoxingDataStore
 import io.starsign.app.utilities.displaySnackbar
@@ -88,6 +92,7 @@ fun GetLocationComponent(
     locationInfo: ChaoxingLocationDetailEntity? = null,
     classId: Int,
     confirmButtonText: @Composable () -> Unit,
+    submissionSessionKey: Any = Unit,
     onLocationResult: (ChaoxingLocationSignEntity) -> Unit
 ) {
     val hapticFeedback = LocalHapticFeedback.current
@@ -102,7 +107,7 @@ fun GetLocationComponent(
     var dialogLatitude by remember { mutableStateOf("") }
     var dialogAddress by remember { mutableStateOf("") }
     var dialogOriginalName by remember { mutableStateOf("") }
-    var isLocationResultSubmitted by remember { mutableStateOf(false) }
+    var isLocationResultSubmitted by remember(submissionSessionKey) { mutableStateOf(false) }
 
     Column(
         modifier = Modifier
@@ -156,10 +161,11 @@ fun GetLocationComponent(
             }
         }
         var isNeedLocationDescribe by remember { mutableStateOf(false) }
+        var isReverseGeoCoding by remember { mutableStateOf(false) }
         var hasAppliedInitialLocation by remember { mutableStateOf(false) }
         var isUserLocationRequested by remember { mutableStateOf(false) }
         var clickedPosition by remember { mutableStateOf(LatLng(0.0, 0.0)) }
-        var clickedName by remember { mutableStateOf("未指定") }
+        var clickedName by remember { mutableStateOf(LOCATION_ADDRESS_UNSPECIFIED) }
         var clickedLabel by remember { mutableStateOf<String?>(null) }
         var isShowFavoriteLocationDialog by remember { mutableStateOf(false) }
         val favoriteLocations = remember { mutableStateListOf<ChaoxingLocation>() }
@@ -181,6 +187,7 @@ fun GetLocationComponent(
                     if (!isExplicitLocate && !hasAppliedInitialLocation && !session.hasSelectedMarker) {
                         hasAppliedInitialLocation = true
                         isNeedLocationDescribe = false
+                        isReverseGeoCoding = false
                         val remembered = rememberedSignedLocation
                         val initialPosition = remembered?.let {
                             LatLng(it.latitude, it.longitude)
@@ -212,6 +219,7 @@ fun GetLocationComponent(
                     }
                 },
                 onReverseGeoCodeResult = { result ->
+                    isReverseGeoCoding = false
                     val firstPoi = result.poiList?.firstOrNull()?.name?.takeIf { it.isNotBlank() }
                     clickedName = result.address?.takeIf { it.isNotBlank() }
                         ?: firstPoi
@@ -225,8 +233,12 @@ fun GetLocationComponent(
                     }
                 },
                 onReverseGeoCodeFailed = {
+                    isReverseGeoCoding = false
                     isNeedLocationDescribe = false
-                    if (clickedName == "加载中..." || clickedName == "未指定" || clickedName.isBlank()) {
+                    if (clickedName == LOCATION_ADDRESS_LOADING ||
+                        clickedName == LOCATION_ADDRESS_UNSPECIFIED ||
+                        clickedName.isBlank()
+                    ) {
                         clickedName = clickedLabel?.takeIf { it.isNotBlank() } ?: "自定义位置"
                     }
                     snackbarHost.displaySnackbar("获取位置描述失败，已使用默认名称", coroutineScope)
@@ -234,7 +246,9 @@ fun GetLocationComponent(
                 onMapClick = { position ->
                     hapticFeedback.performHapticFeedback(HapticFeedbackType.ContextClick)
                     isNeedLocationDescribe = false
+                    isReverseGeoCoding = true
                     clickedPosition = position
+                    clickedName = LOCATION_ADDRESS_LOADING
                     clickedLabel = null
                 },
                 onMapPoiClick = { poi ->
@@ -243,22 +257,27 @@ fun GetLocationComponent(
                     clickedName = poi.name
                     clickedLabel = poi.name
                     isNeedLocationDescribe = true
+                    isReverseGeoCoding = true
                 },
                 onFavoriteMarkerClick = { position, label, address ->
                     clickedPosition = position
                     clickedLabel = label
                     if (address == null) {
                         isNeedLocationDescribe = true
-                        clickedName = "加载中..."
+                        isReverseGeoCoding = true
+                        clickedName = LOCATION_ADDRESS_LOADING
                     } else {
                         isNeedLocationDescribe = false
+                        isReverseGeoCoding = false
                         clickedName = address
                     }
                 },
                 onMarkerDragged = { position ->
                     hapticFeedback.performHapticFeedback(HapticFeedbackType.ContextClick)
                     isNeedLocationDescribe = false
+                    isReverseGeoCoding = true
                     clickedPosition = position
+                    clickedName = LOCATION_ADDRESS_LOADING
                     clickedLabel = null
                 }
             ).also { session ->
@@ -312,8 +331,20 @@ fun GetLocationComponent(
             Button(
                 onClick = {
                     if (isLocationResultSubmitted) return@Button
-                    if (!mapSession.hasSelectedMarker) {
-                        snackbarHost.displaySnackbar("请先点击地图选择位置", coroutineScope)
+                    val rejection = validateLocationSubmission(
+                        hasSelectedPosition = mapSession.hasSelectedMarker,
+                        latitude = clickedPosition.latitude,
+                        longitude = clickedPosition.longitude,
+                        address = clickedName,
+                        isReverseGeoCoding = isReverseGeoCoding
+                    )
+                    if (rejection != null) {
+                        val message = when (rejection) {
+                            LocationSubmitRejection.NO_SELECTED_POSITION -> "请先点击地图选择位置"
+                            LocationSubmitRejection.RESOLVING_ADDRESS -> "正在解析位置地址，请稍候"
+                            LocationSubmitRejection.INVALID_ADDRESS -> "请等待位置地址解析完成或手动填写地址"
+                        }
+                        snackbarHost.displaySnackbar(message, coroutineScope)
                         hapticFeedback.performHapticFeedback(HapticFeedbackType.Reject)
                         return@Button
                     }
@@ -356,7 +387,6 @@ fun GetLocationComponent(
                 onDismiss = { isShowDialog = false },
                 onConfirm = { newPosition ->
                     clickedPosition = newPosition
-                    clickedName = dialogAddress
                     isNeedLocationDescribe = false
                     mapSession.selectPosition(
                         newPosition,
@@ -364,7 +394,12 @@ fun GetLocationComponent(
                     )
                     if (dialogAddress == dialogOriginalName) {
                         clickedLabel = null
+                        clickedName = LOCATION_ADDRESS_LOADING
+                        isReverseGeoCoding = true
                         mapSession.reverseGeoCode(newPosition)
+                    } else {
+                        clickedName = dialogAddress.trim().ifBlank { "自定义位置" }
+                        isReverseGeoCoding = false
                     }
                     isShowDialog = false
                 }
@@ -398,6 +433,7 @@ fun GetLocationComponent(
                 onSelectLocation = { target ->
                     val position = LatLng(target.latitude, target.longitude)
                     isNeedLocationDescribe = false
+                    isReverseGeoCoding = false
                     clickedPosition = position
                     clickedName = target.address
                     clickedLabel = target.label
@@ -413,6 +449,8 @@ fun GetLocationComponent(
                         favoriteLocations[index] = updated
                     }
                     if (target.sameCoordinatesAs(clickedPosition.latitude, clickedPosition.longitude)) {
+                        isReverseGeoCoding = false
+                        mapSession.cancelPendingReverseGeoCode()
                         clickedName = newAddress
                         clickedLabel = newLabel
                     }

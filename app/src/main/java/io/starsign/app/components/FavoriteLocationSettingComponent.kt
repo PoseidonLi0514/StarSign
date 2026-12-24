@@ -54,9 +54,12 @@ import io.starsign.app.entity.sameCoordinatesAs
 import io.starsign.app.feature.location.BaiduMapHost
 import io.starsign.app.feature.location.BaiduMapSession
 import io.starsign.app.feature.location.BaiduMapSessionConfig
+import io.starsign.app.feature.location.LOCATION_ADDRESS_LOADING
+import io.starsign.app.feature.location.LOCATION_ADDRESS_UNSPECIFIED
 import io.starsign.app.feature.location.LocationPermissionPlaceholder
+import io.starsign.app.feature.location.LocationSubmitRejection
 import io.starsign.app.feature.location.MapSatelliteToggleFab
-import io.starsign.app.feature.location.isValidMapCoordinate
+import io.starsign.app.feature.location.validateLocationSubmission
 import io.starsign.app.utilities.LocalSnackbarHostState
 import io.starsign.app.utilities.chaoxingDataStore
 import io.starsign.app.utilities.displaySnackbar
@@ -105,9 +108,10 @@ fun FavoriteLocationSettingComponent(modifier: Modifier = Modifier) {
     var isShowFavoriteLocationDialog by remember { mutableStateOf(false) }
     val favoriteLocations = remember { mutableStateListOf<ChaoxingLocation>() }
     var isNeedLocationDescribe by remember { mutableStateOf(false) }
+    var isReverseGeoCoding by remember { mutableStateOf(false) }
     var isUserLocationRequested by remember { mutableStateOf(false) }
     var clickedPosition by remember { mutableStateOf(LatLng(0.0, 0.0)) }
-    var clickedName by remember { mutableStateOf("未指定") }
+    var clickedName by remember { mutableStateOf(LOCATION_ADDRESS_UNSPECIFIED) }
     var clickedLabel by remember { mutableStateOf<String?>(null) }
 
     val mapSession = remember {
@@ -122,8 +126,9 @@ fun FavoriteLocationSettingComponent(modifier: Modifier = Modifier) {
             onLocationReceived = { location ->
                 isUserLocationRequested = false
                 val currentPosition = LatLng(location.latitude, location.longitude)
-                if (clickedName == "未指定") {
+                if (clickedName == LOCATION_ADDRESS_UNSPECIFIED) {
                     isNeedLocationDescribe = false
+                    isReverseGeoCoding = false
                     sessionRef?.moveCamera(currentPosition)
                     clickedPosition = currentPosition
                     clickedName = location.addrStr?.removePrefix("中国")?.takeIf { it.isNotBlank() }
@@ -148,6 +153,7 @@ fun FavoriteLocationSettingComponent(modifier: Modifier = Modifier) {
                 }
             },
             onReverseGeoCodeResult = { result ->
+                isReverseGeoCoding = false
                 val firstPoi = result.poiList?.firstOrNull()?.name?.takeIf { it.isNotBlank() }
                 val resolvedAddress = result.address?.takeIf { it.isNotBlank() }
                     ?: firstPoi
@@ -162,8 +168,12 @@ fun FavoriteLocationSettingComponent(modifier: Modifier = Modifier) {
                 }
             },
             onReverseGeoCodeFailed = {
+                isReverseGeoCoding = false
                 isNeedLocationDescribe = false
-                if (clickedName == "加载中..." || clickedName == "未指定" || clickedName.isBlank()) {
+                if (clickedName == LOCATION_ADDRESS_LOADING ||
+                    clickedName == LOCATION_ADDRESS_UNSPECIFIED ||
+                    clickedName.isBlank()
+                ) {
                     clickedName = clickedLabel?.takeIf { it.isNotBlank() } ?: "自定义位置"
                 }
                 snackbarHost.displaySnackbar("获取位置描述失败，已使用默认名称", coroutineScope)
@@ -171,7 +181,9 @@ fun FavoriteLocationSettingComponent(modifier: Modifier = Modifier) {
             onMapClick = { position ->
                 hapticFeedback.performHapticFeedback(HapticFeedbackType.ContextClick)
                 isNeedLocationDescribe = false
+                isReverseGeoCoding = true
                 clickedPosition = position
+                clickedName = LOCATION_ADDRESS_LOADING
                 clickedLabel = null
             },
             onMapPoiClick = { poi ->
@@ -180,22 +192,27 @@ fun FavoriteLocationSettingComponent(modifier: Modifier = Modifier) {
                 clickedName = poi.name
                 clickedLabel = poi.name
                 isNeedLocationDescribe = true
+                isReverseGeoCoding = true
             },
             onFavoriteMarkerClick = { position, label, address ->
                 clickedPosition = position
                 clickedLabel = label
                 if (address == null) {
                     isNeedLocationDescribe = true
-                    clickedName = "加载中..."
+                    isReverseGeoCoding = true
+                    clickedName = LOCATION_ADDRESS_LOADING
                 } else {
                     isNeedLocationDescribe = false
+                    isReverseGeoCoding = false
                     clickedName = address
                 }
             },
             onMarkerDragged = { position ->
                 hapticFeedback.performHapticFeedback(HapticFeedbackType.ContextClick)
                 isNeedLocationDescribe = false
+                isReverseGeoCoding = true
                 clickedPosition = position
+                clickedName = LOCATION_ADDRESS_LOADING
                 clickedLabel = null
             }
         ).also { sessionRef = it }
@@ -216,6 +233,7 @@ fun FavoriteLocationSettingComponent(modifier: Modifier = Modifier) {
             onSelectLocation = { target ->
                 val position = LatLng(target.latitude, target.longitude)
                 isNeedLocationDescribe = false
+                isReverseGeoCoding = false
                 clickedPosition = position
                 clickedName = target.address
                 clickedLabel = target.label
@@ -231,6 +249,8 @@ fun FavoriteLocationSettingComponent(modifier: Modifier = Modifier) {
                     favoriteLocations[index] = updated
                 }
                 if (target.sameCoordinatesAs(clickedPosition.latitude, clickedPosition.longitude)) {
+                    isReverseGeoCoding = false
+                    mapSession.cancelPendingReverseGeoCode()
                     clickedName = newAddress
                     clickedLabel = newLabel
                 }
@@ -299,17 +319,20 @@ fun FavoriteLocationSettingComponent(modifier: Modifier = Modifier) {
                 Spacer(modifier = Modifier.height(8.dp))
                 FloatingActionButton(onClick = {
                     hapticFeedback.performHapticFeedback(HapticFeedbackType.ContextClick)
-                    if (!isValidMapCoordinate(clickedPosition.latitude, clickedPosition.longitude) ||
-                        clickedName.isBlank() ||
-                        clickedName == "未指定" ||
-                        clickedName == "加载中..."
-                    ) {
+                    val rejection = validateLocationSubmission(
+                        hasSelectedPosition = true,
+                        latitude = clickedPosition.latitude,
+                        longitude = clickedPosition.longitude,
+                        address = clickedName,
+                        isReverseGeoCoding = isReverseGeoCoding
+                    )
+                    if (rejection != null) {
                         hapticFeedback.performHapticFeedback(HapticFeedbackType.Reject)
                         snackbarHost.displaySnackbar(
-                            if (clickedName == "加载中...") {
-                                "正在解析位置地址，请稍候"
-                            } else {
-                                "请先点击地图选择要收藏的位置"
+                            when (rejection) {
+                                LocationSubmitRejection.RESOLVING_ADDRESS -> "正在解析位置地址，请稍候"
+                                LocationSubmitRejection.NO_SELECTED_POSITION,
+                                LocationSubmitRejection.INVALID_ADDRESS -> "请先点击地图选择要收藏的位置"
                             },
                             coroutineScope
                         )

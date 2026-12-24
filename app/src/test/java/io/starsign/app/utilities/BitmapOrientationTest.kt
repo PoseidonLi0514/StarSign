@@ -33,6 +33,51 @@ class BitmapOrientationTest {
             BitmapOrientationTransform(90f, true),
             resolveBitmapOrientationTransform(ExifInterface.ORIENTATION_TRANSPOSE, fallbackRotationDegrees = 0)
         )
+        assertEquals(
+            BitmapOrientationTransform(270f, true),
+            resolveBitmapOrientationTransform(ExifInterface.ORIENTATION_TRANSVERSE, fallbackRotationDegrees = 0)
+        )
+    }
+
+    @Test
+    fun appliesRotateBeforeHorizontalFlipForAllExifOrientations() {
+        // 以屏幕坐标系（+x 向右，+y 向下）向量 (2, 3) 校验先旋转再水平镜像的线性变换语义
+        assertEquals(
+            2 to 3,
+            resolveBitmapOrientationTransform(ExifInterface.ORIENTATION_NORMAL, 0).mapVector(2, 3)
+        )
+        assertEquals(
+            -2 to 3,
+            resolveBitmapOrientationTransform(ExifInterface.ORIENTATION_FLIP_HORIZONTAL, 0).mapVector(2, 3)
+        )
+        assertEquals(
+            -2 to -3,
+            resolveBitmapOrientationTransform(ExifInterface.ORIENTATION_ROTATE_180, 0).mapVector(2, 3)
+        )
+        assertEquals(
+            2 to -3,
+            resolveBitmapOrientationTransform(ExifInterface.ORIENTATION_FLIP_VERTICAL, 0).mapVector(2, 3)
+        )
+        // EXIF 5 (TRANSPOSE)：主对角线翻转 (x, y) -> (y, x)
+        assertEquals(
+            3 to 2,
+            resolveBitmapOrientationTransform(ExifInterface.ORIENTATION_TRANSPOSE, 0).mapVector(2, 3)
+        )
+        // EXIF 6 (ROTATE_90)：顺时针 90° (x, y) -> (-y, x)
+        assertEquals(
+            -3 to 2,
+            resolveBitmapOrientationTransform(ExifInterface.ORIENTATION_ROTATE_90, 0).mapVector(2, 3)
+        )
+        // EXIF 7 (TRANSVERSE)：反对角线翻转 (x, y) -> (-y, -x)
+        assertEquals(
+            -3 to -2,
+            resolveBitmapOrientationTransform(ExifInterface.ORIENTATION_TRANSVERSE, 0).mapVector(2, 3)
+        )
+        // EXIF 8 (ROTATE_270)：顺时针 270° (x, y) -> (y, -x)
+        assertEquals(
+            3 to -2,
+            resolveBitmapOrientationTransform(ExifInterface.ORIENTATION_ROTATE_270, 0).mapVector(2, 3)
+        )
     }
 
     @Test

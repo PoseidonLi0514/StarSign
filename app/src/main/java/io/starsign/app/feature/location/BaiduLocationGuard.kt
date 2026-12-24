@@ -16,7 +16,45 @@ internal val VALID_BAIDU_LOC_TYPES: Set<Int> = setOf(61, 65, 66, 161)
 
 private const val INVALID_ORIGIN_EPSILON = 1e-6
 private const val REVERSE_GEOCODE_MATCH_TOLERANCE_DEG = 1e-3
+private const val REVERSE_GEOCODE_SINGLE_FALLBACK_TOLERANCE_DEG = 5e-3
+private const val DISTANCE_TIE_EPSILON = 1e-12
 private const val MAX_TRACKED_REVERSE_GEOCODE_REQUESTS = 32
+
+internal const val LOCATION_ADDRESS_LOADING = "加载中..."
+internal const val LOCATION_ADDRESS_UNSPECIFIED = "未指定"
+
+internal enum class LocationSubmitRejection {
+    /** 尚未选点或坐标本身非法。 */
+    NO_SELECTED_POSITION,
+
+    /** 反地理编码尚在进行中或地址仍处于加载占位态。 */
+    RESOLVING_ADDRESS,
+
+    /** 地址为空或仍为未指定占位态。 */
+    INVALID_ADDRESS
+}
+
+/**
+ * 校验当前选点是否允许提交（签到或保存收藏），防止在反地理编码未完成时误提交 `"加载中..."`、`"未指定"` 或旧点地址。
+ */
+internal fun validateLocationSubmission(
+    hasSelectedPosition: Boolean,
+    latitude: Double,
+    longitude: Double,
+    address: String,
+    isReverseGeoCoding: Boolean
+): LocationSubmitRejection? = when {
+    !hasSelectedPosition || !isValidMapCoordinate(latitude, longitude) ->
+        LocationSubmitRejection.NO_SELECTED_POSITION
+
+    isReverseGeoCoding || address == LOCATION_ADDRESS_LOADING ->
+        LocationSubmitRejection.RESOLVING_ADDRESS
+
+    address.isBlank() || address == LOCATION_ADDRESS_UNSPECIFIED ->
+        LocationSubmitRejection.INVALID_ADDRESS
+
+    else -> null
+}
 
 /**
  * 校验经纬度是否合法：排除 NaN/Infinity、越界坐标、百度定位失败哨兵值 [Double.MIN_VALUE] 与未初始化的 (0, 0)。
@@ -106,23 +144,43 @@ internal class ReverseGeoCodeRequestGuard {
         if (resultLatitude != null && resultLongitude != null &&
             resultLatitude.isFinite() && resultLongitude.isFinite()
         ) {
-            val matchedIndex = inFlightRequests.indexOfFirst { pending ->
-                abs(pending.latitude - resultLatitude) <= REVERSE_GEOCODE_MATCH_TOLERANCE_DEG &&
-                    abs(pending.longitude - resultLongitude) <= REVERSE_GEOCODE_MATCH_TOLERANCE_DEG
+            // 1. 容差内取坐标距离最近的在途请求（距离相同时优先最新请求），避免近距离微调乱序返回错配旧请求
+            var bestIndex = -1
+            var bestDistanceSq = Double.POSITIVE_INFINITY
+            for (index in inFlightRequests.indices) {
+                val pending = inFlightRequests[index]
+                val dLat = abs(pending.latitude - resultLatitude)
+                val dLng = abs(pending.longitude - resultLongitude)
+                if (dLat <= REVERSE_GEOCODE_MATCH_TOLERANCE_DEG &&
+                    dLng <= REVERSE_GEOCODE_MATCH_TOLERANCE_DEG
+                ) {
+                    val distanceSq = dLat * dLat + dLng * dLng
+                    val isCloser = distanceSq < bestDistanceSq - DISTANCE_TIE_EPSILON
+                    val isTieButNewer = abs(distanceSq - bestDistanceSq) <= DISTANCE_TIE_EPSILON &&
+                        (bestIndex < 0 || pending.sequence > inFlightRequests[bestIndex].sequence)
+                    if (isCloser || isTieButNewer) {
+                        bestIndex = index
+                        bestDistanceSq = distanceSq
+                    }
+                }
             }
-            if (matchedIndex >= 0) {
-                return inFlightRequests.removeAt(matchedIndex)
+            if (bestIndex >= 0) {
+                return inFlightRequests.removeAt(bestIndex)
             }
-            // 仅剩单条在途请求且为当前激活请求时，兼容 SDK 对坐标微调超出容差的情况
+            // 2. 仅剩单条激活请求且在有界兜底容差内时，兼容 SDK 对坐标吸附到邻近道路/POI 的偏移
             if (inFlightRequests.size == 1 && inFlightRequests.first().sequence == activeSequence) {
-                return inFlightRequests.removeFirst()
+                val active = inFlightRequests.first()
+                val isWithinFallback =
+                    abs(active.latitude - resultLatitude) <= REVERSE_GEOCODE_SINGLE_FALLBACK_TOLERANCE_DEG &&
+                        abs(active.longitude - resultLongitude) <= REVERSE_GEOCODE_SINGLE_FALLBACK_TOLERANCE_DEG
+                return if (isWithinFallback) inFlightRequests.removeFirst() else null
             }
-            // 否则按 FIFO 消费最旧的非激活请求，避免迟到异常坐标错配最新点
+            // 3. 否则仅移除最旧的非激活请求；若已无非激活请求则保留激活请求并丢弃远距离异常/迟到回调
             val staleIndex = inFlightRequests.indexOfFirst { it.sequence != activeSequence }
             return if (staleIndex >= 0) {
                 inFlightRequests.removeAt(staleIndex)
             } else {
-                inFlightRequests.removeFirst()
+                null
             }
         }
         return inFlightRequests.removeFirst()

@@ -48,6 +48,8 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import coil3.compose.AsyncImage
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -72,8 +74,8 @@ fun CaptchaHandlerDialog(
     onResult: suspend (Result<CaptchaResolution>) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    var data by remember { mutableStateOf<ChaoxingCaptchaDataEntity?>(null) }
-    var shadeImageBitmap by remember { mutableStateOf<Bitmap?>(null) }
+    var data by remember(signer, onResult) { mutableStateOf<ChaoxingCaptchaDataEntity?>(null) }
+    var shadeImageBitmap by remember(signer, onResult) { mutableStateOf<Bitmap?>(null) }
     val cutoutImageUrl by remember(data) { mutableStateOf(data?.cutoutImageUrl) }
     var sliderPosition by remember(data) { mutableFloatStateOf(0f) }
     var containerWidth by remember { mutableFloatStateOf(320f) }
@@ -130,24 +132,25 @@ fun CaptchaHandlerDialog(
                     isCheckingCaptcha?.set(false)
                     return false
                 } else {
-                    onResult(Result.success(CaptchaResolution(result, isAutoCheck)))
+                    // 先清空外层弹窗槽位，再恢复协程续体，防止二次重试快速写入新请求后被旧弹窗的 onDismiss 覆盖
                     onDismiss()
+                    onResult(Result.success(CaptchaResolution(result, isAutoCheck)))
                     isCheckingCaptcha?.set(false)
                     return true
                 }
             }
     }
 
-    var isDisplayCaptchaDialog by remember { mutableStateOf(false) }
+    var isDisplayCaptchaDialog by remember(signer, onResult) { mutableStateOf(false) }
 
     fun dismissWithCancel() {
-        coroutineScope.launch {
+        onDismiss()
+        coroutineScope.launch(start = CoroutineStart.UNDISPATCHED) {
             onResult(Result.failure(ChaoxingCaptchaCancelledException()))
         }
-        onDismiss()
     }
 
-    LaunchedEffect(signer) {
+    LaunchedEffect(signer, onResult) {
         runCatching {
             val shadeBitmap = refreshCaptcha()
             val predictedOffset = withContext(Dispatchers.IO) {
@@ -170,14 +173,9 @@ fun CaptchaHandlerDialog(
             } == true
             if (!isAutoCheckPassed) isDisplayCaptchaDialog = true
         }.onFailure {
-            it.snackbarReport(
-                snackbar,
-                coroutineScope,
-                "获取验证码信息失败",
-                hapticFeedback
-            )
-            onResult(Result.failure(it))
+            if (it is CancellationException) throw it
             onDismiss()
+            onResult(Result.failure(it))
         }
     }
 
@@ -244,15 +242,10 @@ fun CaptchaHandlerDialog(
 
                                         check(normalizedPosition, isCheckingCaptcha)
                                     }.onFailure {
-                                        it.snackbarReport(
-                                            dialogSnackbarHost,
-                                            coroutineScope,
-                                            "验证码校验失败",
-                                            hapticFeedback
-                                        )
-                                        onResult(Result.failure(it))
-                                        onDismiss()
                                         isCheckingCaptcha.set(false)
+                                        if (it is CancellationException) throw it
+                                        onDismiss()
+                                        onResult(Result.failure(it))
                                     }
                                 }
                             },

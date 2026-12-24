@@ -145,10 +145,27 @@ fun ImageProxy.readJpegBytes(): ByteArray {
     return bytes
 }
 
+/**
+ * 方向变换参数：约定先执行顺时针旋转 [rotationDegrees]，再按 [isFlippedHorizontally] 执行水平镜像
+ * （矩阵乘法顺序 `S(-1, 1) * R(rotationDegrees)`，确保 `TRANSPOSE` 与 `TRANSVERSE` 与 EXIF 规范一致）。
+ */
 internal data class BitmapOrientationTransform(
     val rotationDegrees: Float,
     val isFlippedHorizontally: Boolean
-)
+) {
+    /**
+     * 按与 [applyOrientation] 一致的线性变换（先顺时针旋转、再水平镜像）映射平面坐标，供单测校验。
+     */
+    internal fun mapVector(x: Int, y: Int): Pair<Int, Int> {
+        val (rx, ry) = when ((((rotationDegrees.toInt() % 360) + 360) % 360)) {
+            90 -> -y to x
+            180 -> -x to -y
+            270 -> y to -x
+            else -> x to y
+        }
+        return if (isFlippedHorizontally) -rx to ry else rx to ry
+    }
+}
 
 /**
  * 解析最终方向变换：优先采用 JPEG EXIF 方向；若 EXIF 为未定义或正向，则回退采用 CameraX 上报的 rotationDegrees。
@@ -177,8 +194,9 @@ private fun Bitmap.applyOrientation(
     val transform = resolveBitmapOrientationTransform(exifOrientation, fallbackRotationDegrees)
     if (transform.rotationDegrees == 0f && !transform.isFlippedHorizontally) return this
     val matrix = Matrix().apply {
-        if (transform.isFlippedHorizontally) postScale(-1f, 1f)
+        // 先旋转再水平镜像：S(-1, 1) * R(90) -> (y, x) 为 TRANSPOSE；S(-1, 1) * R(270) -> (-y, -x) 为 TRANSVERSE
         if (transform.rotationDegrees != 0f) postRotate(transform.rotationDegrees)
+        if (transform.isFlippedHorizontally) postScale(-1f, 1f)
     }
     val transformed = Bitmap.createBitmap(this, 0, 0, width, height, matrix, true)
     if (transformed !== this && !isRecycled) recycle()

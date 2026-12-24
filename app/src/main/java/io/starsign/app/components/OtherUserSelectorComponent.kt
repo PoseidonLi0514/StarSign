@@ -206,19 +206,32 @@ fun OtherUserSelectorComponent(
                     onRepairSuccess = { repairedIndex, repairedSession ->
                         signUserList[repairedIndex] = repairedSession
                         onClearObsoleteSession(repairedIndex + 1)
-                        snackbarHost.displaySnackbar(
-                            "用户 ${repairedSession.name} 已成功修复",
-                            coroutineScope
-                        )
                         if (hasSignRealtimeParameter) {
+                            snackbarHost.displaySnackbar(
+                                "用户 ${repairedSession.name} 已成功修复",
+                                coroutineScope
+                            )
                             repairedSessionForRetry = repairedIndex to repairedSession
                         } else {
                             repairSessionIndex = null
-                            launchRetrySign(repairedIndex, repairedSession, false)
+                            val started = launchRetrySign(repairedIndex, repairedSession, false)
+                            snackbarHost.displaySnackbar(
+                                if (started) {
+                                    "用户 ${repairedSession.name} 已成功修复"
+                                } else {
+                                    "用户 ${repairedSession.name} 已修复，当前正在签到请稍后手动重试"
+                                },
+                                coroutineScope
+                            )
                         }
                     },
                     onRetryRequest = { retryIndex, retrySession ->
-                        launchRetrySign(retryIndex, retrySession, false)
+                        if (!launchRetrySign(retryIndex, retrySession, false)) {
+                            snackbarHost.displaySnackbar(
+                                "当前正在签到，请稍后手动重试 ${retrySession.name}",
+                                coroutineScope
+                            )
+                        }
                     }
                 )
             }
@@ -606,9 +619,9 @@ fun OtherUserSelectorComponent(
                     }
                     OtherUserSelectionList(
                         rows = rows,
-                        isEnabled = !isSigning.value,
+                        isEnabled = isSignBusy.not(),
                         onCheckedChange = { i, checked ->
-                            if (isSigning.value) return@OtherUserSelectionList
+                            if (isSignBusy) return@OtherUserSelectionList
                             onSelectionsChange(UserSelectionChange.Set(i, checked))
                         },
                         onPositioned = { i, coordinates -> userRowCoordinates[i] = coordinates },
@@ -618,7 +631,11 @@ fun OtherUserSelectorComponent(
                             null
                         },
                         onInspectFailed = { inspectedFailedFaceImagePhoneNumber = rows[it].id ?: self.phoneNumber },
-                        onRepair = { repairSessionIndex = it - 1 },
+                        onRepair = {
+                            if (!isSignBusy) {
+                                repairSessionIndex = it - 1
+                            }
+                        },
                         avatarModel = { i ->
                             if (i == 0) {
                                 var selfAvatarModel by remember {

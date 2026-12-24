@@ -20,6 +20,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -180,6 +181,13 @@ fun SignLocationPickerOverlay(
     onCancel: () -> Unit,
     onLocationSelected: (ChaoxingLocationSignEntity) -> Unit
 ) {
+    // 仅在由隐藏切为可见时递增会话序号，确保 300ms 退场动画期间保持锁定，再次打开时可靠复位
+    var openSessionId by remember { mutableIntStateOf(0) }
+    var previousVisible by remember { mutableStateOf(false) }
+    if (isVisible && !previousVisible) {
+        openSessionId++
+    }
+    previousVisible = isVisible
     AnimatedVisibility(
         visible = isVisible,
         enter = slideInHorizontally(
@@ -193,7 +201,7 @@ fun SignLocationPickerOverlay(
         modifier = Modifier.zIndex(1f)
     ) {
         // 防止 300ms 退场动画期间连点确认按钮导致 onLocationSelected 重复触发
-        var hasDeliveredSelection by remember(isVisible) { mutableStateOf(false) }
+        var hasDeliveredSelection by remember(openSessionId) { mutableStateOf(false) }
         BackHandler(isVisible) {
             onCancel()
         }
@@ -201,6 +209,7 @@ fun SignLocationPickerOverlay(
             locationInfo = locationInfo,
             classId = classId,
             confirmButtonText = { Text(confirmButtonText) },
+            submissionSessionKey = openSessionId,
             onLocationResult = { selected ->
                 if (!hasDeliveredSelection) {
                     hasDeliveredSelection = true
