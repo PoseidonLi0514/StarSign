@@ -2,8 +2,8 @@
 
 > 记录来源：对照各阶段重构前的 `main` 基线复核发现的历史既有缺陷（R1–R2：`751cce9`；R3–R4：`e2ea2a9`；R5–R7：`1e83759`）。
 >
-> 处理原则：按 [TODO.md](../TODO.md)“发现行为缺陷单独记录，不夹带修复”的迁移约束，本清单中的问题**不阻塞当前架构重构主线（R0–R7）**，待结构稳定后统一排期修复。  
-> 注：由重构本身新引入或放大的问题不放此处，分别在 [R2_REVIEW_TODO.md](./R2_REVIEW_TODO.md)、[R3_R4_REVIEW_TODO.md](./R3_R4_REVIEW_TODO.md) 和 [R5_R7_REVIEW_TODO.md](./R5_R7_REVIEW_TODO.md) 中追踪；**人脸识别模块相关问题统一单独归档于文末第四节，当前暂不修复**。
+> 处理原则：按 [TODO.md](./archive/TODO.md)“发现行为缺陷单独记录，不夹带修复”的迁移约束，本清单中的问题**不阻塞当前架构重构主线（R0–R7）**，待结构稳定后统一排期修复。  
+> 注：由重构本身新引入或放大的问题不放此处，已分别在 [R2_REVIEW_TODO.md](./archive/R2_REVIEW_TODO.md)、[R3_R4_REVIEW_TODO.md](./archive/R3_R4_REVIEW_TODO.md) 和 [R5_R7_REVIEW_TODO.md](./archive/R5_R7_REVIEW_TODO.md) 中追踪并归档；**人脸识别模块相关问题统一单独归档于文末第四节，当前暂不修复**。
 
 ---
 
@@ -91,7 +91,7 @@
 - **涉及文件**：`app/src/main/java/io/starsign/app/MainActivity.kt`（基线 `e2ea2a9:178-180`，R3 后 `79e27f3:30-49`）。
 - **原因**：基线每次 `onCreate` 都解析启动 Intent。R3 改为队列后，新 Activity 实例仍会创建空队列并无条件执行 `enqueueExternalIntent(intent)`，未区分首次创建与恢复。队列内的事件 ID 不能跨实例识别已处理的启动请求。
 - **待设备验证**：从外部打开设置并关闭提示，旋转屏幕或恢复 Activity，检查提示是否再次出现；从外部打开课程详情后旋转，检查返回栈是否重复压入详情页。
-- **修复方向**：区分首次启动、状态恢复与 `onNewIntent` 收到的新请求。保存已消费标记和待处理状态，确保已完成的请求不重放、尚未处理的请求不丢失。此处与 [R3–R4 复核清单](./R3_R4_REVIEW_TODO.md) 第 1 项不同：后者是同一实例中提前出队导致跳转被取消。
+- **修复方向**：区分首次启动、状态恢复与 `onNewIntent` 收到的新请求。保存已消费标记和待处理状态，确保已完成的请求不重放、尚未处理的请求不丢失。此处与 [R3–R4 复核清单](./archive/R3_R4_REVIEW_TODO.md) 第 1 项不同：后者是同一实例中提前出队导致跳转被取消。
 
 ---
 

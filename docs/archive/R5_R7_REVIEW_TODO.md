@@ -1,8 +1,8 @@
 # R5–R7 重构复核修复 TODO
 
-> 复核范围：`refactor/r5-r7-layering-sign-cleanup`，基线 `main` @ `1e83759`。R5：`4b69934`；R6.2–R6.3：`1f957a3`；R6.1：`1ba12fb`；R7：`f01c129`。下文源码路径相对 [应用源码目录](../app/src/main/java/org/aquamarine5/brainspark/chaoxingsignfaker/)。
+> 复核范围：`refactor/r5-r7-layering-sign-cleanup`，基线 `main` @ `1e83759`。R5：`4b69934`；R6.2–R6.3：`1f957a3`；R6.1：`1ba12fb`；R7：`f01c129`。下文源码路径相对历史目录 `app/src/main/java/org/aquamarine5/brainspark/chaoxingsignfaker/`（后已迁至 `app/src/main/java/io/starsign/app/`）。
 >
-> 本清单追踪 R5–R7 重构新引入或放大的问题。基线既有缺陷已统一补记于 [KNOWN_BUGS.md](./KNOWN_BUGS.md) 第三节；**人脸识别模块相关问题（含本轮复核发现项与基线项）因后续可能弃用该功能，已统一单独归档于 [KNOWN_BUGS.md](./KNOWN_BUGS.md) 第四节，暂不修复**。不改动主计划 [TODO.md](../TODO.md)。
+> 本清单追踪 R5–R7 重构新引入或放大的问题。基线既有缺陷已统一补记于 [KNOWN_BUGS.md](../KNOWN_BUGS.md) 第三节；**人脸识别模块相关问题（含本轮复核发现项与基线项）因后续可能弃用该功能，已统一单独归档于 [KNOWN_BUGS.md](../KNOWN_BUGS.md) 第四节，暂不修复**。不改动主计划 [TODO.md](./TODO.md)。
 
 **结论：已完成除人脸识别外全部新引入/放大问题（#1–#7、#9–#12）的源码修复与回归单测补充；#8（人脸识别拍照覆盖层 `BackHandler` 遮蔽）按规划单独归档至 `KNOWN_BUGS.md` 第四节暂不修复。** R5–R7 在消除底层对 UI 反向依赖（0）、收口 UI 直写 DataStore（0）、拆分超千行文件（0）及保持反风控/静态机型表等价性方面达标；本轮补修聚焦于相机/扫码退场动画重叠销毁、告警事件流缓冲、定位按钮回退逻辑、弹窗/页面销毁前落盘以及若干边界状态收尾。
 
@@ -77,7 +77,7 @@
 ### 8. [暂不修 · 人脸识别单独归档] `SignFaceCaptureOverlay` 外层 `BackHandler(isVisible)` 被内层遮蔽
 
 - **位置**：`feature/sign/SignFaceRecognitionHelper.kt:102-119`、`components/FaceRecognitionComponent.kt:76-78`。
-- **裁定**：人脸识别功能后续可能移除，按要求统一单独记录在 [KNOWN_BUGS.md](./KNOWN_BUGS.md) 第四节（F2），当前不修改人脸识别代码。
+- **裁定**：人脸识别功能后续可能移除，按要求统一单独记录在 [KNOWN_BUGS.md](../KNOWN_BUGS.md) 第四节（F2），当前不修改人脸识别代码。
 
 ### 9. [P2] `CourseListScreen` 处理 `SessionExpired` 返回 `emptyList()` 而非 `null`
 

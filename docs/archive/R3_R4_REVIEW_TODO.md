@@ -1,8 +1,8 @@
 # R3–R4 重构复核修复 TODO
 
-> 复核范围：`refactor/r3-r4-shell-settings-course`，基线 `main` @ `e2ea2a9`。R3：`2b45079`、`aae556e`；R4：`79e27f3`。下文行号以 `79e27f3` 为准，源码路径相对 [应用源码目录](../app/src/main/java/org/aquamarine5/brainspark/chaoxingsignfaker/)。
+> 复核范围：`refactor/r3-r4-shell-settings-course`，基线 `main` @ `e2ea2a9`。R3：`2b45079`、`aae556e`；R4：`79e27f3`。下文行号以 `79e27f3` 为准，源码路径相对历史目录 `app/src/main/java/org/aquamarine5/brainspark/chaoxingsignfaker/`（后已迁至 `app/src/main/java/io/starsign/app/`）。
 >
-> 本清单追踪重构新引入或放大的问题。Activity 重建时重放启动 Intent 是基线既有问题，单列于 [KNOWN_BUGS.md](./KNOWN_BUGS.md) 第 6 项，不计入下表。不改动主计划 [TODO.md](../TODO.md)。
+> 本清单追踪重构新引入或放大的问题。Activity 重建时重放启动 Intent 是基线既有问题，单列于 [KNOWN_BUGS.md](../KNOWN_BUGS.md) 第 6 项，不计入下表。不改动主计划 [TODO.md](./TODO.md)。
 
 **结论：已按精简方案完成 #1–#4、#6–#8 的源码修复与回归单测；#5 判定为过度修复（在不可取消阻塞请求外加锁会引入队头阻塞），明确不修。** 导航图拆分、偏好集中读写、课程排序规则提取和实体解耦方向合理。主要风险在于 Compose 重建时状态的保存周期不同，以及课程加载、刷新和轮询之间的执行顺序变化。
 

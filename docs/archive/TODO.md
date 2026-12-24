@@ -1,8 +1,10 @@
-# StarSign 代码重构 TODO
+# StarSign 代码重构 TODO（已归档）
+
+> **归档说明**：R0–R7 架构重构代码、单测与包名迁移（`io.starsign.app`）均已合并至 `main` 并发布 `v0.2.0`，本清单作为历史记录归档保存（原记录分支与旧包路径 `org/aquamarine5/brainspark/chaoxingsignfaker/` 按当时快照保留）。剩余已知基线缺陷统一追踪于 [docs/KNOWN_BUGS.md](../KNOWN_BUGS.md)。
 
 **R0–R7 代码重构：Debug 编译、打包和 23 个定向测试类（84 个用例）已通过，R0 设备真机回归待做。** 当前分支 `refactor/r5-r7-layering-sign-cleanup`（基于 `main` @ `1e83759`），`main` 基线 `751cce9`，R3–R4 复核至 `79e27f3`。
 
-开发规范见 [AGENTS.md](./AGENTS.md)，品牌与发版见 [docs/PACKAGING_TODO.md](./docs/PACKAGING_TODO.md)。文末折叠保留旧专项清单，其优先级、勾选状态和构建说明不适用于本轮。
+开发规范见 [AGENTS.md](../../AGENTS.md)，品牌与发版见 [PACKAGING_TODO.md](./PACKAGING_TODO.md)。文末折叠保留旧专项清单，其优先级、勾选状态和构建说明不适用于本轮。
 
 ## 当前指标复核
 
