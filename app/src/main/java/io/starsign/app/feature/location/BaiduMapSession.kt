@@ -168,14 +168,15 @@ class BaiduMapSession(
             override fun onMapClick(position: LatLng?) {
                 if (isReleased || position == null) return
                 selectPosition(position)
-                onMapClick(position)
+                // 显式指向外层构造回调，避免被同名接口方法遮蔽引发无限递归
+                this@BaiduMapSession.onMapClick.invoke(position)
                 reverseGeoCode(position)
             }
 
             override fun onMapPoiClick(poi: MapPoi?) {
                 if (isReleased || poi == null) return
                 selectPosition(poi.position)
-                onMapPoiClick(poi)
+                this@BaiduMapSession.onMapPoiClick.invoke(poi)
                 reverseGeoCode(poi.position, pageSize = 2)
             }
         })
