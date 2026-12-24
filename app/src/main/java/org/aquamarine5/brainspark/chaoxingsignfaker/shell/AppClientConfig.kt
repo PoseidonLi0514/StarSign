@@ -9,6 +9,7 @@ package org.aquamarine5.brainspark.chaoxingsignfaker.shell
 import org.aquamarine5.brainspark.chaoxingsignfaker.api.ChaoxingClientConfig
 import org.aquamarine5.brainspark.chaoxingsignfaker.datastore.Preferences
 import org.aquamarine5.brainspark.chaoxingsignfaker.entity.ChaoxingClientInfo
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 
 /**
@@ -16,12 +17,14 @@ import java.util.concurrent.atomic.AtomicReference
  */
 object AppClientConfig {
     private val activeClientInfo = AtomicReference(ChaoxingClientInfo.XUEZAIXIDIAN)
+    private val isBound = AtomicBoolean(false)
 
     val current: ChaoxingClientInfo
         get() = activeClientInfo.get()
 
     fun bind(clientInfo: ChaoxingClientInfo) {
         activeClientInfo.set(clientInfo)
+        isBound.set(true)
         ChaoxingClientConfig.bindProvider { activeClientInfo.get() }
     }
 
@@ -32,5 +35,27 @@ object AppClientConfig {
         )
         bind(resolved)
         return resolved
+    }
+
+    /**
+     * 仅在尚未由主进程启动/设置页绑定过时从磁盘快照初始化，避免外部 Provider 并发回写旧配置。
+     */
+    fun bindIfUnboundFromPreferences(preferences: Preferences): ChaoxingClientInfo {
+        if (!isBound.compareAndSet(false, true)) {
+            return activeClientInfo.get()
+        }
+        val resolved = ChaoxingClientInfo.resolve(
+            preferences.customizedUserAgent,
+            preferences.customizedPackageName
+        )
+        activeClientInfo.set(resolved)
+        ChaoxingClientConfig.bindProvider { activeClientInfo.get() }
+        return resolved
+    }
+
+    internal fun resetForTest() {
+        isBound.set(false)
+        activeClientInfo.set(ChaoxingClientInfo.XUEZAIXIDIAN)
+        ChaoxingClientConfig.resetToDefault()
     }
 }

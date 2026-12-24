@@ -120,6 +120,7 @@ class ChaoxingSignHandler<in T>(
     class ChaoxingShouldSignOnceBeforeException :
         ChaoxingPredictableException("请先发起一次签到后再重试")
 
+    @Volatile
     private var storedValue: T? = null
     private val planLock = Any()
     private var precomputedPlan: PrecomputedPlan? = null

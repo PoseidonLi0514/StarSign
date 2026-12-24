@@ -68,6 +68,8 @@ import coil3.compose.AsyncImage
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.ListSerializer
@@ -125,6 +127,7 @@ fun GroupListScreen(
         var isFetchedFailure by remember { mutableStateOf<Result<*>?>(null) }
         val groupRepository = remember(context) { GroupRepository(context.chaoxingDataStore) }
         val preferredGroupIds = remember { mutableStateListOf<String>() }
+        val preferredWriteMutex = remember { Mutex() }
 
         LaunchedEffect(Unit) {
             isFetchedFailure = runCatching {
@@ -386,14 +389,28 @@ fun GroupListScreen(
                                                         HapticFeedbackType.ContextClick
                                                     )
                                                     coroutineScope.launch {
-                                                        val updatedIds = withContext(Dispatchers.IO) {
-                                                            groupRepository.setPreferredGroup(
-                                                                item.id,
-                                                                isPreferred = !isPreferred
-                                                            )
+                                                        preferredWriteMutex.withLock {
+                                                            val targetPreferred = !preferredGroupIds.contains(item.id)
+                                                            runCatching {
+                                                                withContext(Dispatchers.IO) {
+                                                                    groupRepository.setPreferredGroup(
+                                                                        item.id,
+                                                                        isPreferred = targetPreferred
+                                                                    )
+                                                                }
+                                                            }.onSuccess { updatedIds ->
+                                                                preferredGroupIds.clear()
+                                                                preferredGroupIds.addAll(updatedIds)
+                                                            }.onFailure { throwable ->
+                                                                if (throwable is CancellationException) throw throwable
+                                                                throwable.snackbarReport(
+                                                                    snackbarHostState,
+                                                                    coroutineScope,
+                                                                    "更新群聊星标失败",
+                                                                    hapticFeedback
+                                                                )
+                                                            }
                                                         }
-                                                        preferredGroupIds.clear()
-                                                        preferredGroupIds.addAll(updatedIds)
                                                     }
                                                 })
                                         }

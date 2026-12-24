@@ -31,7 +31,10 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -76,6 +79,16 @@ fun QRCodeSignScanOverlay(
     onScanResult: (Barcode) -> Unit
 ) {
     val resources = LocalResources.current
+    val latestIsVisible by rememberUpdatedState(isVisible)
+    val latestOnScanResult by rememberUpdatedState(onScanResult)
+
+    // 隐藏态与退场动画期间立即暂停扫描，拦截 400ms slideOut 内相机帧与相册迟到回调。
+    LaunchedEffect(isVisible) {
+        if (!isVisible) {
+            isScanPaused.value = true
+        }
+    }
+
     AnimatedVisibility(
         visible = isVisible,
         enter = slideInHorizontally(
@@ -94,7 +107,10 @@ fun QRCodeSignScanOverlay(
             isPause = isScanPaused,
             isLoading = isParsing,
             onClose = onClose,
-            onScanResult = onScanResult
+            onScanResult = { barcode ->
+                if (!latestIsVisible || isScanPaused.value) return@QRCodeScanComponent
+                latestOnScanResult(barcode)
+            }
         ) {
             Column(
                 modifier = Modifier

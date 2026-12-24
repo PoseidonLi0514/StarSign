@@ -50,7 +50,7 @@ class ChaoxingExternalCourseProvider : ContentProvider() {
             return result
         }
         runCatching {
-            AppClientConfig.bindFromPreferences(datastore.preferences)
+            AppClientConfig.bindIfUnboundFromPreferences(datastore.preferences)
             val client = ChaoxingHttpClient.instance ?: runBlocking {
                 requirePredictable(datastore.agreeTerms && datastore.hasLoginSession()) {
                     "请先打开 StarSign 登录学习通"

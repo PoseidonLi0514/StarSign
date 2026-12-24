@@ -40,18 +40,25 @@ class TooltipRepositoryTest {
                     assertFalse("Expected $key initially false", repository.isLearnt(key))
                 }
 
-                repository.markLearnt(
-                    AppTooltipKey.CAMERA_SELECTED_FROM_GALLERY,
-                    AppTooltipKey.CAMERA_SELECTED_MULTIPLE_IMAGES_FROM_GALLERY
-                )
-                assertTrue(repository.isLearnt(AppTooltipKey.CAMERA_SELECTED_FROM_GALLERY))
-                assertTrue(
-                    repository.isLearnt(AppTooltipKey.CAMERA_SELECTED_MULTIPLE_IMAGES_FROM_GALLERY)
-                )
-                assertFalse(repository.isLearnt(AppTooltipKey.MAP_SUPPORT_NORMAL_SATELLITE_SWITCH))
+                // 空参幂等
+                repository.markLearnt()
+                AppTooltipKey.entries.forEach { key ->
+                    assertFalse("Expected $key still false after empty markLearnt", repository.isLearnt(key))
+                }
 
+                // 逐键隔离断言：每标记一个 key，仅该 key 置 true，其余未标记 key 均保持 false
+                val marked = mutableSetOf<AppTooltipKey>()
                 AppTooltipKey.entries.forEach { key ->
                     repository.markLearnt(key)
+                    marked.add(key)
+                    val snapshot = repository.readLearntTooltips()
+                    AppTooltipKey.entries.forEach { candidate ->
+                        if (candidate in marked) {
+                            assertTrue("Expected $candidate true after marking $key", snapshot.isLearnt(candidate))
+                        } else {
+                            assertFalse("Expected $candidate false when only $marked marked", snapshot.isLearnt(candidate))
+                        }
+                    }
                 }
             }
 

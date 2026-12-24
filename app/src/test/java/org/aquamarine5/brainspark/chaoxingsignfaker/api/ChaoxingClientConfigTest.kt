@@ -11,8 +11,10 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.aquamarine5.brainspark.chaoxingsignfaker.data.settings.SettingsRepository
+import org.aquamarine5.brainspark.chaoxingsignfaker.datastore.Preferences
 import org.aquamarine5.brainspark.chaoxingsignfaker.entity.ChaoxingClientInfo
 import org.aquamarine5.brainspark.chaoxingsignfaker.shell.AppClientConfig
 import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.DataStoreSerializer
@@ -21,17 +23,21 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.File
 import java.nio.file.Files
 
 class ChaoxingClientConfigTest {
     @After
     fun tearDown() {
-        ChaoxingClientConfig.resetToDefault()
+        AppClientConfig.resetForTest()
     }
 
     @Test
     fun appClientConfigBindsReadOnlyProviderAndPersistsViaSettingsRepository() = runBlocking {
-        val dir = Files.createTempDirectory("client-config-test").toFile()
+        val root = generateSequence(File("").absoluteFile) { it.parentFile }
+            .first { File(it, "settings.gradle").exists() }
+        val temp = File(root, ".temp").apply { mkdirs() }
+        val dir = Files.createTempDirectory(temp.toPath(), "client-config-test-").toFile()
         val file = dir.resolve("test.pb")
         val job = Job()
         try {
@@ -70,5 +76,36 @@ class ChaoxingClientConfigTest {
             job.cancelAndJoin()
             dir.deleteRecursively()
         }
+    }
+
+    @Test
+    fun bindIfUnboundDoesNotOverwriteExplicitBindingFromMainProcess() {
+        val custom = ChaoxingClientInfo.resolve(
+            userAgent = "CustomAgent/2.0 (Android 15)",
+            packageName = "com.example.latest"
+        )
+        AppClientConfig.bind(custom)
+
+        val stalePreferences = Preferences.newBuilder()
+            .setCustomizedUserAgent(ChaoxingClientInfo.DEFAULT.identity)
+            .setCustomizedPackageName(ChaoxingClientInfo.DEFAULT.packageName)
+            .build()
+        val result = AppClientConfig.bindIfUnboundFromPreferences(stalePreferences)
+
+        assertEquals(custom, result)
+        assertEquals(custom, ChaoxingClientConfig.current)
+
+        AppClientConfig.resetForTest()
+        val initialized = AppClientConfig.bindIfUnboundFromPreferences(stalePreferences)
+        assertEquals(ChaoxingClientInfo.DEFAULT, initialized)
+        assertEquals(ChaoxingClientInfo.DEFAULT, ChaoxingClientConfig.current)
+    }
+
+    @Test
+    fun warningMessagesBufferWhenNoCollectorIsAttached() = runBlocking {
+        val expected = "缓冲告警-${System.nanoTime()}"
+        ChaoxingHttpClient.emitWarningMessage(expected)
+        val received = ChaoxingHttpClient.warningMessages.first()
+        assertEquals(expected, received)
     }
 }

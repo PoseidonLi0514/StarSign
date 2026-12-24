@@ -42,7 +42,7 @@ fun SignExecutionEffectHost(stateHolder: SignExecutionStateHolder) {
     val hapticFeedback = LocalHapticFeedback.current
     val coroutineScope = rememberCoroutineScope()
 
-    LaunchedEffect(uiState.pendingEffects) {
+    LaunchedEffect(stateHolder, uiState.pendingEffects) {
         uiState.pendingEffects.forEach { pending ->
             val effect = stateHolder.consumeEffect(pending.id) ?: return@forEach
             when (effect) {

@@ -216,6 +216,7 @@ fun MultiUserPhotoSignContent(
     signer: ChaoxingPhotoSigner,
     signOutEntity: ChaoxingSignOutEntity?,
     isCurrentAlreadySigned: Boolean,
+    isActive: Boolean,
     onRequestCaptcha: (CaptchaHandlerParams<ChaoxingPhotoSigner>) -> Unit,
     onBackToModeSelector: () -> Unit,
     onNavigateToOtherSign: (SignDestination) -> Unit,
@@ -313,7 +314,7 @@ fun MultiUserPhotoSignContent(
         )
     }
 
-    BackHandler(!isCamera) {
+    BackHandler(isActive && !isCamera) {
         onBackToModeSelector()
     }
 
@@ -477,6 +478,7 @@ fun SingleSelfPhotoSignContent(
     destination: PhotoSignDestination,
     signer: ChaoxingPhotoSigner,
     signOutEntity: ChaoxingSignOutEntity?,
+    isActive: Boolean,
     onRequestCaptcha: (CaptchaHandlerParams<ChaoxingPhotoSigner>) -> Unit,
     onBackToModeSelector: () -> Unit,
     onNavigateToOtherSign: (SignDestination) -> Unit,
@@ -489,7 +491,7 @@ fun SingleSelfPhotoSignContent(
     var isSignSuccess by remember { mutableStateOf(false) }
     var isShowPhotoPicker by remember { mutableStateOf(false) }
 
-    BackHandler {
+    BackHandler(isActive) {
         onBackToModeSelector()
     }
 

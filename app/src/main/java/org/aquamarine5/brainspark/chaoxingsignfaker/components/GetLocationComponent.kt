@@ -139,11 +139,15 @@ fun GetLocationComponent(
             locationInfo?.takeIf { it.isAvailable() }?.locationRange
         }
         val targetCenter = remember(locationInfo) {
-            locationInfo?.takeIf { it.isAvailable() }?.let {
-                LatLng(it.latitude!!, it.longitude!!)
+            locationInfo?.takeIf { it.isAvailable() }?.let { info ->
+                val latitude = info.latitude
+                val longitude = info.longitude
+                if (latitude != null && longitude != null) LatLng(latitude, longitude) else null
             }
         }
         var isNeedLocationDescribe by remember { mutableStateOf(false) }
+        var hasAppliedInitialLocation by remember { mutableStateOf(false) }
+        var isUserLocationRequested by remember { mutableStateOf(false) }
         var clickedPosition by remember { mutableStateOf(LatLng(0.0, 0.0)) }
         var clickedName by remember { mutableStateOf("未指定") }
         var clickedLabel by remember { mutableStateOf<String?>(null) }
@@ -162,7 +166,10 @@ fun GetLocationComponent(
                 ),
                 onLocationReceived = { location ->
                     val session = sessionRef ?: return@BaiduMapSession
-                    if (!session.hasSelectedMarker) {
+                    val isExplicitLocate = isUserLocationRequested
+                    isUserLocationRequested = false
+                    if (!isExplicitLocate && !hasAppliedInitialLocation && !session.hasSelectedMarker) {
+                        hasAppliedInitialLocation = true
                         val remembered = rememberedSignedLocation
                         val initialPosition = remembered?.let {
                             LatLng(it.latitude, it.longitude)
@@ -173,6 +180,7 @@ fun GetLocationComponent(
                             ?: location.addrStr?.removePrefix("中国") ?: ""
                         clickedLabel = remembered?.label
                     } else {
+                        hasAppliedInitialLocation = true
                         session.moveCamera(
                             position = LatLng(location.latitude, location.longitude),
                             isAnimated = true,
@@ -481,6 +489,7 @@ fun GetLocationComponent(
                 Spacer(modifier = Modifier.height(8.dp))
                 FloatingActionButton(onClick = {
                     hapticFeedback.performHapticFeedback(HapticFeedbackType.ContextClick)
+                    isUserLocationRequested = true
                     mapSession.requestCurrentLocation()
                 }) {
                     Icon(

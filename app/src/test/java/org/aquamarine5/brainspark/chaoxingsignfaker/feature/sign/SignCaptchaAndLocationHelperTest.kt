@@ -49,6 +49,47 @@ class SignCaptchaAndLocationHelperTest {
     }
 
     @Test
+    fun tighteningIsIsolatedPerPhoneNumber() = runBlocking {
+        val tracker = ChaoxingLocationTighteningTracker()
+        val location = ChaoxingLocationSignEntity(34.1234, 108.5678, "实验楼")
+
+        executeWithLocationTightening(
+            phoneNumber = "13800000001",
+            currentLocation = location,
+            tracker = tracker,
+            onInvalidateLocation = {}
+        ) { snapshot ->
+            assertFalse(snapshot!!.isRandomizationTightened)
+            throw ChaoxingSigner.WrongPositionException(isAlreadyDisabledRandomizedLocation = false)
+        }
+
+        // 同一账号再次生成快照应已收紧，但另一账号不受影响
+        var userATightened: Boolean? = null
+        var userBTightened: Boolean? = null
+        executeWithLocationTightening(
+            phoneNumber = "13800000001",
+            currentLocation = location,
+            tracker = tracker,
+            onInvalidateLocation = {}
+        ) { snapshot ->
+            userATightened = snapshot?.isRandomizationTightened
+            ChaoxingSignResult(isCaptchaSigning = false, isCaptchaResolvedByModel = false)
+        }
+        executeWithLocationTightening(
+            phoneNumber = "13800000002",
+            currentLocation = location,
+            tracker = tracker,
+            onInvalidateLocation = {}
+        ) { snapshot ->
+            userBTightened = snapshot?.isRandomizationTightened
+            ChaoxingSignResult(isCaptchaSigning = false, isCaptchaResolvedByModel = false)
+        }
+
+        assertEquals(true, userATightened)
+        assertEquals(false, userBTightened)
+    }
+
+    @Test
     fun confirmedValidLocationIsNotInvalidatedBySubsequentUserFailure() = runBlocking {
         val tracker = ChaoxingLocationTighteningTracker()
         val location = ChaoxingLocationSignEntity(34.1234, 108.5678, "教学楼")

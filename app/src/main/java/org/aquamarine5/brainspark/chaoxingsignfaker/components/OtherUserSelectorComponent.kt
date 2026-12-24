@@ -673,15 +673,17 @@ fun OtherUserSelectorComponent(
                     )
                 }
 
+                val isSignActionEnabled = isSigning.value.not() && isDatastoreLoadReady
                 Button(
                     onClick = { performSign() },
                     modifier = Modifier.fillMaxWidth(),
-                    enabled = isSigning.value.not()
+                    enabled = isSignActionEnabled
                 ) {
                     Text("签到")
                 }
                 Spacer(modifier = Modifier.height(12.dp))
             }
+            val isFabSignEnabled = isSigning.value.not() && isDatastoreLoadReady
             AnimatedVisibility(
                 visible = showFab,
                 enter = fadeIn() + scaleIn(),
@@ -692,20 +694,20 @@ fun OtherUserSelectorComponent(
             ) {
                 FloatingActionButton(
                     onClick = {
-                        if (isSigning.value.not())
+                        if (isFabSignEnabled)
                             performSign()
                     },
-                    containerColor = if (isSigning.value) {
+                    containerColor = if (!isFabSignEnabled) {
                         MaterialTheme.colorScheme.surfaceVariant
                     } else {
                         FloatingActionButtonDefaults.containerColor
                     },
-                    contentColor = if (isSigning.value) {
+                    contentColor = if (!isFabSignEnabled) {
                         MaterialTheme.colorScheme.onSurfaceVariant
                     } else {
                         MaterialTheme.colorScheme.onPrimaryContainer
                     },
-                    modifier = Modifier.alpha(if (isSigning.value) 0.6f else 1f)
+                    modifier = Modifier.alpha(if (!isFabSignEnabled) 0.6f else 1f)
                 ) {
                     Icon(
                         painterResource(R.drawable.ic_clipboard_pen_line),

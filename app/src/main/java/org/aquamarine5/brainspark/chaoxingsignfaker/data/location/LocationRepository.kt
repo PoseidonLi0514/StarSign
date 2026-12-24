@@ -40,7 +40,12 @@ class LocationRepository(
 
     suspend fun addFavoriteLocation(location: ChaoxingLocation): List<ChaoxingLocation> {
         val updated = store.updateData { current ->
-            current.toBuilder().addLocations(location).build()
+            val existingIndex = current.locationsList.indexOfFirst { it.sameCoordinatesAs(location) }
+            if (existingIndex >= 0) {
+                current.toBuilder().setLocations(existingIndex, location).build()
+            } else {
+                current.toBuilder().addLocations(location).build()
+            }
         }
         return updated.locationsList
     }
@@ -56,6 +61,7 @@ class LocationRepository(
             .build()
         var isUpdated = false
         store.updateData { current ->
+            isUpdated = false
             val index = current.locationsList.indexOfFirst { it.sameCoordinatesAs(target) }
             if (index >= 0) {
                 isUpdated = true
@@ -70,10 +76,14 @@ class LocationRepository(
     suspend fun removeFavoriteLocation(target: ChaoxingLocation): Boolean {
         var isRemoved = false
         store.updateData { current ->
-            val index = current.locationsList.indexOfFirst { it.sameCoordinatesAs(target) }
-            if (index >= 0) {
+            isRemoved = false
+            val remaining = current.locationsList.filterNot { it.sameCoordinatesAs(target) }
+            if (remaining.size < current.locationsCount) {
                 isRemoved = true
-                current.toBuilder().removeLocations(index).build()
+                current.toBuilder()
+                    .clearLocations()
+                    .addAllLocations(remaining)
+                    .build()
             } else {
                 current
             }

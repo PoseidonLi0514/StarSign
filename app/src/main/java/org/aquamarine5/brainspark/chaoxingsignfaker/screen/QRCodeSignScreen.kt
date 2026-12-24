@@ -315,6 +315,11 @@ fun QRCodeSignScreen(
                         suspendCancellableCoroutine { continuation ->
                             getQRCodeContinuation?.cancel()
                             getQRCodeContinuation = continuation
+                            continuation.invokeOnCancellation {
+                                if (getQRCodeContinuation === continuation) {
+                                    getQRCodeContinuation = null
+                                }
+                            }
                             isQRCodeScanPause.value = false
                             isQRCodeParsing.value = false
                             isQRCodeScanning = true
@@ -537,7 +542,7 @@ fun QRCodeSignScreen(
                 isSigning.value = false
                 isQRCodeScanning = false
                 isQRCodeParsing.value = false
-                isQRCodeScanPause.value = false
+                isQRCodeScanPause.value = true
                 isQRCodeIllegal = false
             }
         }
@@ -587,6 +592,7 @@ fun QRCodeSignScreen(
                     }
                     val continuation = getQRCodeContinuation
                     getQRCodeContinuation = null
+                    isQRCodeScanPause.value = true
                     isQRCodeScanning = false
                     if (continuation?.isActive == true) {
                         continuation.resume(parseResult)
@@ -594,6 +600,7 @@ fun QRCodeSignScreen(
                 }.onFailure { throwable ->
                     val continuation = getQRCodeContinuation
                     getQRCodeContinuation = null
+                    isQRCodeScanPause.value = true
                     isQRCodeScanning = false
                     if (continuation?.isActive == true) {
                         continuation.resumeWith(Result.failure(throwable))
@@ -602,66 +609,7 @@ fun QRCodeSignScreen(
                 return
             }
 
-            isSigning.value = true
-            isQRCodeScanPause.value = true
-            isQRCodeParsing.value = true
-            runCatching {
-                ChaoxingQRCodeSigner.parseQRCode(result)
-            }.onSuccess { parseResult ->
-                coroutineScope.launch {
-                    if (expiredEnc != null && parseResult.enc != null && parseResult.enc == expiredEnc) {
-                        isQRCodeIllegal = true
-                        isQRCodeScanPause.value = true
-                        qrcodeIllegalText = "二维码已过期"
-                        hapticFeedback.performHapticFeedback(HapticFeedbackType.Reject)
-                        illegalPromptResetJob?.cancel()
-                        illegalPromptResetJob = coroutineScope.launch {
-                            delay(1.seconds)
-                            isQRCodeScanPause.value = false
-                            delay(1.seconds)
-                            isQRCodeIllegal = false
-                        }
-                        return@launch
-                    }
-                    val pendingSelf =
-                        isSelfForSign && userSelections[0] && !signStateHolder.isTargetSucceeded(0)
-                    val pendingOthers = signUserList.mapIndexed { index, session ->
-                        if (session != null && userSelections[index + 1] &&
-                            !signStateHolder.isTargetSucceeded(index + 1)
-                        ) {
-                            session
-                        } else {
-                            null
-                        }
-                    }
-                    if (!pendingSelf && pendingOthers.all { it == null }) {
-                        isSigning.value = false
-                        isQRCodeScanning = false
-                        isQRCodeScanPause.value = true
-                        isQRCodeParsing.value = false
-                        return@launch
-                    }
-                    isQRCodeScanning = false
-                    signHandler.startSigning(
-                        parseResult,
-                        pendingSelf,
-                        pendingOthers,
-                        coroutineScope
-                    )
-                }
-            }.onFailure { throwable ->
-                logQrCodeParseError(throwable)
-                isQRCodeIllegal = true
-                isQRCodeScanPause.value = true
-                qrcodeIllegalText = throwable.message ?: "二维码解析失败，不是正确码。"
-                illegalPromptResetJob?.cancel()
-                illegalPromptResetJob = coroutineScope.launch {
-                    delay(1.seconds)
-                    isQRCodeScanPause.value = false
-                    delay(1.seconds)
-                    isQRCodeIllegal = false
-                }
-            }
+            // 既非连续签到会话又无待恢复的单次重试请求（如退场动画期残余回调），直接忽略。
         }
 
         Box(

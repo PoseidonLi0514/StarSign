@@ -133,6 +133,66 @@ class LocationRepositoryTest {
         }
     }
 
+    @Test
+    fun duplicateCoordinateFavoritesDeduplicateOnAddAndClearAllOnRemoveAndSaveSelectedIsolated() =
+        runBlocking {
+            withTestFile { file ->
+                val dupA = ChaoxingLocation.newBuilder()
+                    .setLatitude(34.123456)
+                    .setLongitude(108.567890)
+                    .setLabel("历史旧条目A")
+                    .setAddress("旧地址A")
+                    .build()
+                val dupB = dupA.toBuilder()
+                    .setLabel("历史旧条目B")
+                    .setAddress("旧地址B")
+                    .build()
+                val other = ChaoxingLocation.newBuilder()
+                    .setLatitude(34.999999)
+                    .setLongitude(108.111111)
+                    .setLabel("体育馆")
+                    .setAddress("西安体育馆")
+                    .build()
+                val initial = ChaoxingSignFakerDataStore.newBuilder()
+                    .addLocations(dupA)
+                    .addLocations(dupB)
+                    .addLocations(other)
+                    .build()
+                file.writeBytes(initial.toByteArray())
+
+                openStore(file) { store ->
+                    val repository = LocationRepository(store)
+                    assertEquals(3, repository.readFavoriteLocations().size)
+
+                    // 同坐标再次添加会覆盖首条而非无限叠加；更新不存在目标返回 null
+                    val nonExistent = ChaoxingLocation.newBuilder()
+                        .setLatitude(10.0)
+                        .setLongitude(20.0)
+                        .setLabel("不存在")
+                        .setAddress("不存在")
+                        .build()
+                    assertNull(repository.updateFavoriteLocation(nonExistent, "新名", "新地址"))
+
+                    val replaced = dupA.toBuilder().setLabel("新标签").setAddress("新地址").build()
+                    val afterAdd = repository.addFavoriteLocation(replaced)
+                    assertEquals(3, afterAdd.size)
+                    assertEquals("新标签", afterAdd[0].label)
+
+                    // 删除同坐标条目会一次性清空历史重复项，保留其他坐标收藏
+                    assertTrue(repository.removeFavoriteLocation(dupA))
+                    val remaining = repository.readFavoriteLocations()
+                    assertEquals(1, remaining.size)
+                    assertEquals("体育馆", remaining[0].label)
+
+                    // saveClassSelectedLocation 仅写 classSelectedLocation，不影响 classRememberedLocation / lastSignedLocation
+                    val selectedOnly = ChaoxingLocationSignEntity(35.0, 109.0, "实验楼")
+                    repository.saveClassSelectedLocation(3003, selectedOnly)
+                    assertEquals(selectedOnly, repository.readClassSelectedLocation(3003))
+                    assertNull(repository.readRememberedLocation(3003))
+                }
+            }
+        }
+
     private suspend fun withTestFile(block: suspend (File) -> Unit) {
         val root = generateSequence(File("").absoluteFile) { it.parentFile }
             .first { File(it, "settings.gradle").exists() }

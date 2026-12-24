@@ -63,9 +63,14 @@ class SignExecutionStateHolder(
 
     fun initializeStatuses(otherUserCount: Int, isCurrentAlreadySigned: Boolean) {
         _uiState.update { state ->
-            val selfStatus = (state.statuses.firstOrNull() ?: ChaoxingSignStatus()).copy(
-                isSuccess = if (isCurrentAlreadySigned) true else null
-            )
+            val currentSelf = state.statuses.firstOrNull() ?: ChaoxingSignStatus()
+            val hasSelfProgressed =
+                currentSelf.isLoading || currentSelf.isSuccess != null || currentSelf.error.isNotEmpty()
+            val selfStatus = when {
+                isCurrentAlreadySigned -> currentSelf.copy(isSuccess = true)
+                hasSelfProgressed -> currentSelf
+                else -> currentSelf.copy(isSuccess = null)
+            }
             val resized = List(1 + otherUserCount.coerceAtLeast(0)) { index ->
                 if (index == 0) selfStatus else ChaoxingSignStatus()
             }

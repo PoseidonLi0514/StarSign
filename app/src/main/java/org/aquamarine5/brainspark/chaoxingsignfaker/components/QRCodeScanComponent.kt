@@ -188,7 +188,6 @@ fun QRCodeScanComponent(
 
         DisposableEffect(lifecycleOwner) {
             var isDisposed = false
-            var boundProvider: ProcessCameraProvider? = null
             val cameraBarcodeScanner = createQrCodeScanner()
 
             cameraProviderFuture.addListener({
@@ -196,7 +195,6 @@ fun QRCodeScanComponent(
                 runCatching {
                     val cameraProvider = cameraProviderFuture.get()
                     if (isDisposed || !isComponentActive.get()) return@runCatching
-                    boundProvider = cameraProvider
                     cameraProvider.unbindAll()
 
                     controller.setImageAnalysisAnalyzer(
@@ -249,13 +247,9 @@ fun QRCodeScanComponent(
 
             onDispose {
                 isDisposed = true
+                // 仅解绑当前 LifecycleCameraController 持有的用例，避免过渡动画重叠期误杀新挂载的相机/扫码器。
                 runCatching { controller.clearImageAnalysisAnalyzer() }
                 runCatching { controller.unbind() }
-                runCatching {
-                    val provider = boundProvider
-                        ?: if (cameraProviderFuture.isDone) cameraProviderFuture.get() else null
-                    provider?.unbindAll()
-                }
                 runCatching { cameraBarcodeScanner.close() }
                 runCatching { previewView.overlay.clear() }
                 isQrCodeOverlayAdded.value = false

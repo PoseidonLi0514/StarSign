@@ -314,4 +314,78 @@ class SignExecutionFlowTest {
         val snackbar = stateHolder.uiState.value.pendingEffects.single() as SignUiEffect.SnackbarMessage
         assertEquals("签到位置超出范围，请重新选择位置", snackbar.message)
     }
+
+    @Test
+    fun initializeStatusesPreservesInProgressSelfStatus() {
+        val stateHolder = SignExecutionStateHolder()
+        stateHolder.applyEvent(ChaoxingSignEvent.StatusLoading(0))
+        stateHolder.initializeStatuses(otherUserCount = 2, isCurrentAlreadySigned = false)
+
+        assertEquals(3, stateHolder.statuses.size)
+        assertTrue(stateHolder.statuses[0].isLoading)
+        assertNull(stateHolder.statuses[0].isSuccess)
+    }
+
+    @Test
+    fun continuousSigningRetriesOnExpiredQrCodeAndCompletesAllTargets() = runBlocking {
+        val stateHolder = SignExecutionStateHolder()
+        stateHolder.initializeStatuses(otherUserCount = 1, isCurrentAlreadySigned = false)
+        val visitedTargets = mutableListOf<Int?>()
+        val finishedFlags = mutableListOf<Boolean>()
+        var qrAttempts = 0
+        var selfAttempts = 0
+
+        val handler = ChaoxingSignHandler<String>(
+            onSelfSigning = { code ->
+                selfAttempts++
+                if (code == "OLD_ENC") {
+                    Result.failure(ChaoxingQRCodeSigner.QRCodeExpiredException())
+                } else {
+                    Result.success(ChaoxingSignResult(false, false))
+                }
+            },
+            onOtherUserSigning = { code, _, _, _ ->
+                assertEquals("FRESH_ENC", code)
+                Result.success(ChaoxingSignResult(false, false))
+            },
+            signEndTime = null,
+            onSigningFinished = { _, _, _ -> },
+            isTargetSucceeded = stateHolder::isTargetSucceeded,
+            hasAnySucceeded = stateHolder::hasAnySucceeded,
+            onEvent = { event ->
+                stateHolder.applyEvent(event)
+                when (event) {
+                    is ChaoxingSignEvent.CurrentTargetChanged -> visitedTargets.add(event.target)
+                    is ChaoxingSignEvent.AllFinished -> finishedFlags.add(event.isSuccessful)
+                    else -> Unit
+                }
+            },
+            selfPhoneNumberProvider = { "13800000000" },
+            selfNameProvider = { "本人" },
+            delayProvider = {}
+        )
+
+        val plan = SigningExecutionPlan(
+            targets = listOf(-1, 0),
+            standardDelays = listOf(0.milliseconds, 0.milliseconds),
+            shortDelays = listOf(0.milliseconds, 0.milliseconds)
+        )
+        val other = fakeOtherUser("13900000001", "甲")
+        handler.startContinuousSigning(
+            isSelf = true,
+            otherUserSessionList = listOf(other),
+            coroutineScope = this,
+            getFreshEnc = {
+                qrAttempts++
+                if (qrAttempts == 1) "OLD_ENC" else "FRESH_ENC"
+            },
+            executionPlan = plan
+        ).join()
+
+        assertEquals(2, selfAttempts)
+        assertEquals(true, stateHolder.statuses[0].isSuccess)
+        assertEquals(true, stateHolder.statuses[1].isSuccess)
+        assertEquals(listOf(true), finishedFlags)
+        assertEquals(listOf(-1, 0, null), visitedTargets)
+    }
 }

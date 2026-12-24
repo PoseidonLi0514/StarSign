@@ -168,7 +168,7 @@ fun CourseListScreen(
                             ).show()
                             latestNavToLogin()
                         }
-                        emptyList()
+                        null
                     }
                 }
             }

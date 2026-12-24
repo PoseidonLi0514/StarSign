@@ -11,13 +11,13 @@ import android.content.pm.PackageManager
 import com.alibaba.fastjson2.JSONObject
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.withContext
 import okhttp3.Cookie
 import okhttp3.CookieJar
@@ -165,8 +165,12 @@ class ChaoxingHttpClient internal constructor(
         private val _cloneInstanceFlow = MutableStateFlow<ChaoxingHttpClient?>(null)
         val cloneInstanceFlow: StateFlow<ChaoxingHttpClient?> = _cloneInstanceFlow.asStateFlow()
 
-        private val _warningMessages = MutableSharedFlow<String>(extraBufferCapacity = 4)
-        val warningMessages: SharedFlow<String> = _warningMessages.asSharedFlow()
+        private val _warningMessages = Channel<String>(capacity = Channel.BUFFERED)
+        val warningMessages: Flow<String> = _warningMessages.receiveAsFlow()
+
+        internal fun emitWarningMessage(message: String) {
+            _warningMessages.trySend(message)
+        }
 
         var cloneInstance: ChaoxingHttpClient?
             get() = _cloneInstanceFlow.value
@@ -392,7 +396,7 @@ class ChaoxingHttpClient internal constructor(
                                     )
                                 }.onFailure {
                                     if (it is CancellationException) throw it
-                                    _warningMessages.tryEmit(
+                                    emitWarningMessage(
                                         "人脸识别相关数据获取失败，请尝试在本机安装学习通软件"
                                     )
                                     if (it !is PackageManager.NameNotFoundException)

@@ -143,22 +143,38 @@ fun CameraComponent(
             }
             val lifecycleOwner = LocalLifecycleOwner.current
             val photoList = remember { mutableListOf<Bitmap>() }
+            var lastPictureCount by remember { mutableIntStateOf(pictureCount) }
             var needTakePictureCount by remember { mutableIntStateOf(pictureCount) }
             var isPictureResultDelivered by remember { mutableStateOf(false) }
             var isCapturing by remember { mutableStateOf(false) }
             val isComponentActive = remember { AtomicBoolean(true) }
+
+            fun Bitmap.recycleSafely() {
+                if (!isRecycled) {
+                    runCatching { recycle() }
+                }
+            }
+
+            fun clearUndeliveredPhotos() {
+                if (!isPictureResultDelivered) {
+                    photoList.forEach { it.recycleSafely() }
+                }
+                photoList.clear()
+            }
 
             DisposableEffect(Unit) {
                 isComponentActive.set(true)
                 onDispose {
                     isComponentActive.set(false)
                     takeImage = null
+                    clearUndeliveredPhotos()
                 }
             }
 
             LaunchedEffect(pictureCount) {
-                if (pictureCount != needTakePictureCount) {
-                    photoList.clear()
+                if (pictureCount != lastPictureCount) {
+                    clearUndeliveredPhotos()
+                    lastPictureCount = pictureCount
                     needTakePictureCount = pictureCount
                     isPictureResultDelivered = false
                 }
@@ -205,9 +221,10 @@ fun CameraComponent(
 
                 onDispose {
                     isDisposed = true
+                    // 仅解绑当前组件持有的用例，避免 400ms 退场动画期间误杀刚挂载的新相机/扫码会话。
                     runCatching {
                         val provider = boundProvider ?: if (future.isDone) future.get() else null
-                        provider?.unbindAll()
+                        provider?.unbind(preview, imageCapture)
                     }
                     preview.surfaceProvider = null
                 }
@@ -218,9 +235,10 @@ fun CameraComponent(
                 modifier = Modifier.fillMaxSize()
             )
 
-            fun addCapturedPhoto(bitmap: Bitmap) {
+            fun addCapturedPhoto(bitmap: Bitmap): Boolean {
                 if (!isComponentActive.get() || isPictureResultDelivered || photoList.size >= pictureCount) {
-                    return
+                    bitmap.recycleSafely()
+                    return false
                 }
                 photoList.add(bitmap)
                 takeImage = bitmap
@@ -232,6 +250,7 @@ fun CameraComponent(
                 } else {
                     latestOnNextPhoto?.invoke()
                 }
+                return true
             }
 
             Box(modifier = Modifier.align(Alignment.Center)) {
@@ -277,18 +296,28 @@ fun CameraComponent(
                             appContext.contentResolver.decodePhotoBitmap(uri)
                                 ?.scaleDownToMaxDimension()
                                 ?: throw ChaoxingPredictableException("无法读取图片")
+                        }.onFailure {
+                            if (it is CancellationException) throw it
                         }
-                        withContext(Dispatchers.Main) {
-                            if (!isComponentActive.get()) return@withContext
-                            decoded.onSuccess { addCapturedPhoto(it) }.onFailure {
-                                if (it is CancellationException) throw it
-                                it.snackbarReport(
-                                    snackbarHost,
-                                    coroutineScope,
-                                    "选择图片失败",
-                                    hapticFeedback
-                                )
-                                hapticFeedback.performHapticFeedback(HapticFeedbackType.Reject)
+                        var isTransferred = false
+                        try {
+                            withContext(Dispatchers.Main) {
+                                if (!isComponentActive.get()) return@withContext
+                                decoded.onSuccess { bitmap ->
+                                    isTransferred = true
+                                    addCapturedPhoto(bitmap)
+                                }.onFailure {
+                                    it.snackbarReport(
+                                        snackbarHost,
+                                        coroutineScope,
+                                        "选择图片失败",
+                                        hapticFeedback
+                                    )
+                                }
+                            }
+                        } finally {
+                            if (!isTransferred) {
+                                decoded.getOrNull()?.recycleSafely()
                             }
                         }
                     }
@@ -299,26 +328,39 @@ fun CameraComponent(
                 onResult = { uris ->
                     if (uris.isEmpty() || !isComponentActive.get()) return@rememberLauncherForActivityResult
                     coroutineScope.launch(Dispatchers.IO) {
+                        val decodedBitmaps = mutableListOf<Bitmap>()
                         val decodedList = runCatching {
-                            uris.map { uri ->
-                                appContext.contentResolver.decodePhotoBitmap(uri)
+                            uris.forEach { uri ->
+                                val bitmap = appContext.contentResolver.decodePhotoBitmap(uri)
                                     ?.scaleDownToMaxDimension()
                                     ?: throw ChaoxingPredictableException("无法读取图片")
+                                decodedBitmaps.add(bitmap)
                             }
+                            decodedBitmaps.toList()
+                        }.onFailure {
+                            decodedBitmaps.forEach { bitmap -> bitmap.recycleSafely() }
+                            decodedBitmaps.clear()
+                            if (it is CancellationException) throw it
                         }
-                        withContext(Dispatchers.Main) {
-                            if (!isComponentActive.get()) return@withContext
-                            decodedList.onSuccess { bitmaps ->
-                                bitmaps.forEach { addCapturedPhoto(it) }
-                            }.onFailure {
-                                if (it is CancellationException) throw it
-                                it.snackbarReport(
-                                    snackbarHost,
-                                    coroutineScope,
-                                    "选择图片失败",
-                                    hapticFeedback
-                                )
-                                hapticFeedback.performHapticFeedback(HapticFeedbackType.Reject)
+                        var isTransferred = false
+                        try {
+                            withContext(Dispatchers.Main) {
+                                if (!isComponentActive.get()) return@withContext
+                                decodedList.onSuccess { bitmaps ->
+                                    isTransferred = true
+                                    bitmaps.forEach { addCapturedPhoto(it) }
+                                }.onFailure {
+                                    it.snackbarReport(
+                                        snackbarHost,
+                                        coroutineScope,
+                                        "选择图片失败",
+                                        hapticFeedback
+                                    )
+                                }
+                            }
+                        } finally {
+                            if (!isTransferred) {
+                                decodedList.getOrNull()?.forEach { bitmap -> bitmap.recycleSafely() }
                             }
                         }
                     }
@@ -487,18 +529,29 @@ fun CameraComponent(
                                 coroutineScope.launch(Dispatchers.IO) {
                                     val result = runCatching {
                                         jpegBytes.decodeCapturedBitmap().scaleDownToMaxDimension()
+                                    }.onFailure {
+                                        if (it is CancellationException) throw it
                                     }
-                                    withContext(Dispatchers.Main) {
-                                        if (!isComponentActive.get()) return@withContext
-                                        isCapturing = false
-                                        result.onSuccess { addCapturedPhoto(it) }.onFailure {
-                                            if (it is CancellationException) throw it
-                                            it.snackbarReport(
-                                                snackbarHost,
-                                                coroutineScope,
-                                                "照片解析失败，请重新拍摄",
-                                                hapticFeedback
-                                            )
+                                    var isTransferred = false
+                                    try {
+                                        withContext(Dispatchers.Main) {
+                                            if (!isComponentActive.get()) return@withContext
+                                            isCapturing = false
+                                            result.onSuccess { bitmap ->
+                                                isTransferred = true
+                                                addCapturedPhoto(bitmap)
+                                            }.onFailure {
+                                                it.snackbarReport(
+                                                    snackbarHost,
+                                                    coroutineScope,
+                                                    "照片解析失败，请重新拍摄",
+                                                    hapticFeedback
+                                                )
+                                            }
+                                        }
+                                    } finally {
+                                        if (!isTransferred) {
+                                            result.getOrNull()?.recycleSafely()
                                         }
                                     }
                                 }

@@ -20,6 +20,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import org.aquamarine5.brainspark.chaoxingsignfaker.components.CenterCircularProgressIndicator
 import org.aquamarine5.brainspark.chaoxingsignfaker.components.NetworkExceptionComponent
@@ -61,6 +62,7 @@ fun <T> SignActivityStageScaffold(
     var loadResult by remember { mutableStateOf<Result<SignActivityPreloadResult<T>>?>(null) }
     var signActivityStatus by remember { mutableStateOf<ChaoxingSignActivityStatus?>(null) }
     var isSignForOther by remember { mutableStateOf(false) }
+    var loadJob by remember { mutableStateOf<Job?>(null) }
 
     suspend fun performLoad() {
         val result = runCatching {
@@ -89,9 +91,14 @@ fun <T> SignActivityStageScaffold(
             CenterCircularProgressIndicator()
         } else if (state.isFailure) {
             NetworkExceptionComponent(state.exceptionOrNull()!!) {
+                if (loadJob?.isActive == true) return@NetworkExceptionComponent
                 loadResult = null
-                coroutineScope.launch {
-                    performLoad()
+                loadJob = coroutineScope.launch {
+                    try {
+                        performLoad()
+                    } finally {
+                        loadJob = null
+                    }
                 }
             }
         } else {
