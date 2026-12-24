@@ -2,7 +2,7 @@
 
 **R0–R7 代码重构：Debug 编译、打包和 23 个定向测试类（84 个用例）已通过，R0 设备真机回归待做。** 当前分支 `refactor/r5-r7-layering-sign-cleanup`（基于 `main` @ `1e83759`），`main` 基线 `751cce9`，R3–R4 复核至 `79e27f3`。
 
-开发规范见 [AGENTS.md](./AGENTS.md)，品牌与发版见 [PACKAGING_TODO.md](./PACKAGING_TODO.md)。文末折叠保留旧专项清单，其优先级、勾选状态和构建说明不适用于本轮。
+开发规范见 [AGENTS.md](./AGENTS.md)，品牌与发版见 [docs/PACKAGING_TODO.md](./docs/PACKAGING_TODO.md)。文末折叠保留旧专项清单，其优先级、勾选状态和构建说明不适用于本轮。
 
 ## 当前指标复核
 
