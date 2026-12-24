@@ -6,6 +6,7 @@
 
 package org.aquamarine5.brainspark.chaoxingsignfaker.screen
 
+import android.widget.Toast
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.VisibilityThreshold
@@ -44,13 +45,16 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import org.aquamarine5.brainspark.chaoxingsignfaker.R
 import org.aquamarine5.brainspark.chaoxingsignfaker.api.ChaoxingCourseHelper
 import org.aquamarine5.brainspark.chaoxingsignfaker.api.ChaoxingHttpClient
 import org.aquamarine5.brainspark.chaoxingsignfaker.api.ChaoxingIMHelper
 import org.aquamarine5.brainspark.chaoxingsignfaker.api.ChaoxingLessonHelper
-import org.aquamarine5.brainspark.chaoxingsignfaker.api.ChaoxingSignHelper
+import org.aquamarine5.brainspark.chaoxingsignfaker.api.CourseListFetchResult
+import org.aquamarine5.brainspark.chaoxingsignfaker.feature.sign.predictedSignIconRes
 import org.aquamarine5.brainspark.chaoxingsignfaker.components.CenterCircularProgressIndicator
 import org.aquamarine5.brainspark.chaoxingsignfaker.components.CourseInfoColumnCard
 import org.aquamarine5.brainspark.chaoxingsignfaker.components.NetworkExceptionComponent
@@ -107,8 +111,14 @@ fun CourseListScreen(
     val snackbarHost = LocalSnackbarHostState.current
     val coroutineScope = rememberCoroutineScope()
 
-    val activeClient = ChaoxingHttpClient.getClientInstanceOrClone(destination.isCloneSession)
-    val courseCacheKey = "${activeClient?.phoneNumber}:${activeClient?.configuredFid}"
+    val cloneClient by ChaoxingHttpClient.cloneInstanceFlow.collectAsState()
+    val activeClient = if (destination.isCloneSession && cloneClient != null) {
+        cloneClient
+    } else {
+        ChaoxingHttpClient.instance
+    }
+    val activeConfiguredFid = activeClient?.configuredFidFlow?.collectAsState()?.value
+    val courseCacheKey = "${activeClient?.phoneNumber}:$activeConfiguredFid"
 
     val savedState = rememberSaveable(stateSaver = CourseListSavedStateSaver) {
         mutableStateOf(CourseListSavedState(cacheKey = courseCacheKey))
@@ -141,12 +151,26 @@ fun CourseListScreen(
             override suspend fun fetchAllCourses(): List<ChaoxingCourseEntity>? {
                 val isClone = latestIsCloneSession
                 val httpClient = ChaoxingHttpClient.getClientInstanceOrClone(isClone) ?: return null
-                return ChaoxingCourseHelper.getAllCourse(
-                    httpClient,
-                    appContext,
-                    isClone,
-                    latestNavToLogin
-                )
+                return when (
+                    val result = ChaoxingCourseHelper.fetchCoursesWithRelogin(
+                        httpClient,
+                        appContext,
+                        isClone
+                    )
+                ) {
+                    is CourseListFetchResult.Success -> result.courses
+                    is CourseListFetchResult.SessionExpired -> {
+                        withContext(Dispatchers.Main) {
+                            Toast.makeText(
+                                appContext,
+                                result.message,
+                                if (result.isLongNotice) Toast.LENGTH_LONG else Toast.LENGTH_SHORT
+                            ).show()
+                            latestNavToLogin()
+                        }
+                        null
+                    }
+                }
             }
 
             override suspend fun refreshLessonScheduleIfNeeded() {
@@ -256,10 +280,10 @@ fun CourseListScreen(
                                                     className = item.courseName,
                                                     timeText = item.startTimeTitle,
                                                     activityName = item.title,
-                                                    iconRes = ChaoxingSignHelper.getPredictedSignIconRes(
+                                                    iconRes = predictedSignIconRes(
                                                         item.activeTypeName
                                                     ),
-                                                    destination = item.signDestination
+                                                    target = item.signTarget
                                                 )
                                             },
                                             onNavigateToSignActivity = navToSignActivityDestination
@@ -282,7 +306,7 @@ fun CourseListScreen(
                                                     ),
                                                     activityName = item.activityName,
                                                     iconRes = null,
-                                                    destination = item.destination
+                                                    target = item.signTarget
                                                 )
                                             },
                                             onNavigateToSignActivity = navToSignActivityDestination

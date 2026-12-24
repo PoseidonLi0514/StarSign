@@ -7,19 +7,29 @@
 package org.aquamarine5.brainspark.chaoxingsignfaker.api
 
 import android.content.Context
-import android.widget.Toast
 import com.alibaba.fastjson2.JSONArray
 import com.alibaba.fastjson2.JSONObject
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.Request
+import okhttp3.Response
 import org.aquamarine5.brainspark.chaoxingsignfaker.entity.ChaoxingCourseEntity
 import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.ChaoxingParseDataException
 import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.OnlyAppDevelopedMode
-import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.checkResponse
 import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.checkResponseThrowException
 import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.logUnexpectedError
+
+/**
+ * 课程列表拉取结果：将“需要重新登录”与错误提示交由 UI 层呈现和导航，避免 api 层弹出 Toast 或驱动路由。
+ */
+sealed interface CourseListFetchResult {
+    data class Success(val courses: List<ChaoxingCourseEntity>) : CourseListFetchResult
+    data class SessionExpired(
+        val message: String,
+        val isLongNotice: Boolean = false
+    ) : CourseListFetchResult
+}
 
 object ChaoxingCourseHelper {
     private val URL_COURSE_LIST =
@@ -158,61 +168,62 @@ object ChaoxingCourseHelper {
             }
         }
 
-    suspend fun getAllCourse(
+    private fun Response.httpFailureMessageOrNull(): String? =
+        if (isSuccessful) {
+            null
+        } else {
+            when (code) {
+                403 -> "网络异常，访问被拒绝"
+                404 -> "网络异常，资源未找到"
+                500 -> "网络异常，服务器内部错误"
+                else -> "网络异常，错误码：$code"
+            }
+        }
+
+    suspend fun fetchCoursesWithRelogin(
         client: ChaoxingHttpClient,
         context: Context,
-        isCloneSession: Boolean,
-        naviToLogin: () -> Unit
-    ): List<ChaoxingCourseEntity> =
+        isCloneSession: Boolean
+    ): CourseListFetchResult =
         withContext(Dispatchers.IO) {
-            buildList {
-                client.newCall(Request.Builder().get().url(URL_COURSE_LIST).build()).execute()
-                    .use { rawResponse ->
-                        if (rawResponse.checkResponse(context)) {
-                            withContext(Dispatchers.Main) {
-                                naviToLogin()
-                            }
-                            return@withContext emptyList<ChaoxingCourseEntity>()
-                        }
-                        var jsonResult = JSONObject.parseObject(rawResponse.body.string())
-                        var channelList = jsonResult.getJSONArray("channelList")
-                        if (jsonResult.getInteger("result") == 0 || channelList == null) {
-                            if (client.reLogin(context).not()) {
-                                withContext(Dispatchers.Main) {
-                                    Toast.makeText(
-                                        context,
-                                        "登录信息已过期，请重新登录",
-                                        Toast.LENGTH_SHORT
-                                    ).show()
-                                    naviToLogin()
-                                }
-                                return@withContext emptyList<ChaoxingCourseEntity>()
-                            } else {
-                                client.newCall(Request.Builder().get().url(URL_COURSE_LIST).build())
-                                    .execute().use {
-                                        if (it.checkResponse(context)) {
-                                            withContext(Dispatchers.Main) {
-                                                naviToLogin()
-                                            }
-                                            return@withContext emptyList<ChaoxingCourseEntity>()
-                                        }
-                                        jsonResult = JSONObject.parseObject(it.body.string())
-                                        channelList = jsonResult.getJSONArray("channelList")
-                                        if (jsonResult.getInteger("result") == 0 || channelList == null) {
-                                            withContext(Dispatchers.Main) {
-                                                Toast.makeText(
-                                                    context,
-                                                    "登录信息已过期，请重新登录",
-                                                    Toast.LENGTH_SHORT
-                                                ).show()
-                                                naviToLogin()
-                                            }
-                                        }
-                                    }
-                            }
-                        }
-                        parseCourseListData(channelList, isCloneSession)
+            client.newCall(Request.Builder().get().url(URL_COURSE_LIST).build()).execute()
+                .use { rawResponse ->
+                    rawResponse.httpFailureMessageOrNull()?.let { errorMessage ->
+                        return@withContext CourseListFetchResult.SessionExpired(
+                            message = errorMessage,
+                            isLongNotice = true
+                        )
                     }
-            }
+                    var jsonResult = JSONObject.parseObject(rawResponse.body.string())
+                    var channelList = jsonResult.getJSONArray("channelList")
+                    if (jsonResult.getInteger("result") == 0 || channelList == null) {
+                        if (client.reLogin(context).not()) {
+                            return@withContext CourseListFetchResult.SessionExpired(
+                                message = "登录信息已过期，请重新登录"
+                            )
+                        }
+                        client.newCall(Request.Builder().get().url(URL_COURSE_LIST).build())
+                            .execute().use { retryResponse ->
+                                retryResponse.httpFailureMessageOrNull()?.let { errorMessage ->
+                                    return@withContext CourseListFetchResult.SessionExpired(
+                                        message = errorMessage,
+                                        isLongNotice = true
+                                    )
+                                }
+                                jsonResult = JSONObject.parseObject(retryResponse.body.string())
+                                channelList = jsonResult.getJSONArray("channelList")
+                                if (jsonResult.getInteger("result") == 0 || channelList == null) {
+                                    return@withContext CourseListFetchResult.SessionExpired(
+                                        message = "登录信息已过期，请重新登录"
+                                    )
+                                }
+                            }
+                    }
+                    CourseListFetchResult.Success(
+                        buildList {
+                            parseCourseListData(channelList, isCloneSession)
+                        }
+                    )
+                }
         }
 }

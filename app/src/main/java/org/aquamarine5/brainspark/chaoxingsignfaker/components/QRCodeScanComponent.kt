@@ -52,9 +52,11 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableState
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -71,18 +73,21 @@ import com.google.accompanist.permissions.ExperimentalPermissionsApi
 import com.google.accompanist.permissions.PermissionStatus
 import com.google.accompanist.permissions.rememberPermissionState
 import com.google.accompanist.permissions.shouldShowRationale
+import com.google.mlkit.vision.barcode.BarcodeScanner
 import com.google.mlkit.vision.barcode.BarcodeScannerOptions
 import com.google.mlkit.vision.barcode.BarcodeScanning
 import com.google.mlkit.vision.barcode.common.Barcode
 import com.google.mlkit.vision.common.InputImage
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import org.aquamarine5.brainspark.chaoxingsignfaker.R
+import org.aquamarine5.brainspark.chaoxingsignfaker.data.settings.AppTooltipKey
+import org.aquamarine5.brainspark.chaoxingsignfaker.data.settings.TooltipRepository
 import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.LocalSnackbarHostState
 import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.chaoxingDataStore
 import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.displaySnackbar
 import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.snackbarReport
+import java.util.concurrent.atomic.AtomicBoolean
 
 @OptIn(ExperimentalPermissionsApi::class, ExperimentalMaterial3Api::class)
 @Composable
@@ -97,70 +102,68 @@ fun QRCodeScanComponent(
     val cameraPermission = rememberPermissionState(android.Manifest.permission.CAMERA)
     val hapticFeedback = LocalHapticFeedback.current
     val snackbarHostState = LocalSnackbarHostState.current
+    val latestOnScanResult by rememberUpdatedState(onScanResult)
+
     if (cameraPermission.status == PermissionStatus.Granted) {
         val context = LocalContext.current
+        val appContext = remember(context) { context.applicationContext }
+        val tooltipRepository = remember(context) { TooltipRepository(context.chaoxingDataStore) }
         val lifecycleOwner = LocalLifecycleOwner.current
-        val cameraExecutor = remember(context) { ContextCompat.getMainExecutor(context) }
-        val cameraProviderFuture = remember { ProcessCameraProvider.getInstance(context) }
-        context.let { context ->
-            val previewView = remember { PreviewView(context) }
-            val controller = remember {
-                LifecycleCameraController(context).apply {
-                    previewView.controller = this
-                    isTapToFocusEnabled = true
-                    isPinchToZoomEnabled = true
-                    setEnabledUseCases(LifecycleCameraController.IMAGE_ANALYSIS)
-                    ResolutionSelector.Builder()
-                        .setResolutionStrategy(ResolutionStrategy.HIGHEST_AVAILABLE_STRATEGY)
-                        .build().let {
-                            previewResolutionSelector = it
-                            imageAnalysisResolutionSelector = it
+        val cameraExecutor = remember(appContext) { ContextCompat.getMainExecutor(appContext) }
+        val cameraProviderFuture = remember(appContext) {
+            ProcessCameraProvider.getInstance(appContext)
+        }
+        val previewView = remember(context) { PreviewView(context) }
+        val controller = remember(context) {
+            LifecycleCameraController(context).apply {
+                previewView.controller = this
+                isTapToFocusEnabled = true
+                isPinchToZoomEnabled = true
+                setEnabledUseCases(LifecycleCameraController.IMAGE_ANALYSIS)
+                ResolutionSelector.Builder()
+                    .setResolutionStrategy(ResolutionStrategy.HIGHEST_AVAILABLE_STRATEGY)
+                    .build().let {
+                        previewResolutionSelector = it
+                        imageAnalysisResolutionSelector = it
+                    }
+                cameraSelector = CameraSelector.DEFAULT_BACK_CAMERA
+            }
+        }
+        val qrCodeDrawable = remember { QRCodeDrawable() }
+        val isQrCodeOverlayAdded = remember { mutableStateOf(false) }
+        val lastScannedValue = remember { mutableStateOf<String?>(null) }
+        val isComponentActive = remember { AtomicBoolean(true) }
+
+        DisposableEffect(Unit) {
+            isComponentActive.set(true)
+            onDispose {
+                isComponentActive.set(false)
+            }
+        }
+
+        // 相册选图识别使用独立短生命周期 BarcodeScanner，避免与相机绑定生命周期相互关闭冲突。
+        val photoPickerLauncher = rememberLauncherForActivityResult(
+            contract = ActivityResultContracts.PickVisualMedia()
+        ) { uri: Uri? ->
+            if (uri == null || !isComponentActive.get()) return@rememberLauncherForActivityResult
+            val galleryScanner = createQrCodeScanner()
+            runCatching {
+                val inputImage = InputImage.fromFilePath(appContext, uri)
+                galleryScanner.process(inputImage)
+                    .addOnSuccessListener { barcodes ->
+                        if (!isComponentActive.get()) return@addOnSuccessListener
+                        if (barcodes.isNotEmpty()) {
+                            latestOnScanResult(barcodes[0])
+                        } else {
+                            hapticFeedback.performHapticFeedback(HapticFeedbackType.Reject)
+                            snackbarHostState.displaySnackbar(
+                                "未能识别出二维码",
+                                coroutineScope
+                            )
                         }
-                    cameraSelector = CameraSelector.DEFAULT_BACK_CAMERA
-                }
-            }
-            val barcodeScanner = remember {
-                BarcodeScanning.getClient(
-                    BarcodeScannerOptions.Builder().setBarcodeFormats(
-                        Barcode.FORMAT_QR_CODE
-                    )
-//                        .setZoomSuggestionOptions(ZoomSuggestionOptions.Builder { ratio ->
-//                        controller.setZoomRatio(ratio)
-//                        return@Builder true
-//                    }
-//                        .build())
-                        .build()
-                )
-            }
-            val qrCodeDrawable = remember { QRCodeDrawable() }
-            val isQrCodeOverlayAdded = remember { mutableStateOf(false) }
-            val lastScannedValue = remember { mutableStateOf<String?>(null) }
-            val photoPickerLauncher = rememberLauncherForActivityResult(
-                contract = ActivityResultContracts.PickVisualMedia()
-            ) { uri: Uri? ->
-                if (uri != null) {
-                    runCatching {
-                        barcodeScanner.process(InputImage.fromFilePath(context, uri))
-                            .addOnSuccessListener { barcodes ->
-                                if (barcodes.isNotEmpty()) {
-                                    onScanResult(barcodes[0])
-                                } else {
-                                    hapticFeedback.performHapticFeedback(HapticFeedbackType.Reject)
-                                    snackbarHostState.displaySnackbar(
-                                        "未能识别出二维码",
-                                        coroutineScope
-                                    )
-                                }
-                            }
-                            .addOnFailureListener {
-                                it.snackbarReport(
-                                    snackbarHostState,
-                                    coroutineScope,
-                                    "无法处理选中的图片",
-                                    hapticFeedback
-                                )
-                            }
-                    }.onFailure {
+                    }
+                    .addOnFailureListener {
+                        if (!isComponentActive.get()) return@addOnFailureListener
                         it.snackbarReport(
                             snackbarHostState,
                             coroutineScope,
@@ -168,21 +171,42 @@ fun QRCodeScanComponent(
                             hapticFeedback
                         )
                     }
-                }
+                    .addOnCompleteListener {
+                        runCatching { galleryScanner.close() }
+                    }
+            }.onFailure {
+                runCatching { galleryScanner.close() }
+                if (!isComponentActive.get()) return@onFailure
+                it.snackbarReport(
+                    snackbarHostState,
+                    coroutineScope,
+                    "无法处理选中的图片",
+                    hapticFeedback
+                )
             }
-            DisposableEffect(lifecycleOwner) {
-                cameraProviderFuture.addListener({
+        }
+
+        DisposableEffect(lifecycleOwner) {
+            var isDisposed = false
+            val cameraBarcodeScanner = createQrCodeScanner()
+
+            cameraProviderFuture.addListener({
+                if (isDisposed || !isComponentActive.get()) return@addListener
+                runCatching {
                     val cameraProvider = cameraProviderFuture.get()
+                    if (isDisposed || !isComponentActive.get()) return@runCatching
                     cameraProvider.unbindAll()
 
                     controller.setImageAnalysisAnalyzer(
-                        cameraExecutor, MlKitAnalyzer(
-                            listOf(barcodeScanner),
+                        cameraExecutor,
+                        MlKitAnalyzer(
+                            listOf(cameraBarcodeScanner),
                             ImageAnalysis.COORDINATE_SYSTEM_VIEW_REFERENCED,
-                            cameraExecutor,
-                        ) {
-                            it?.let { result ->
-                                val barcodeResult = result.getValue(barcodeScanner)
+                            cameraExecutor
+                        ) { result ->
+                            if (isDisposed || !isComponentActive.get()) return@MlKitAnalyzer
+                            result?.let { analysisResult ->
+                                val barcodeResult = analysisResult.getValue(cameraBarcodeScanner)
                                 if (barcodeResult.isNullOrEmpty()) {
                                     if (isQrCodeOverlayAdded.value) {
                                         previewView.overlay.clear()
@@ -200,128 +224,141 @@ fun QRCodeScanComponent(
                                     val rawValue = barcode.rawValue
                                     if (rawValue != null && rawValue != lastScannedValue.value) {
                                         lastScannedValue.value = rawValue
-                                        hapticFeedback.performHapticFeedback(HapticFeedbackType.ContextClick)
-                                    }
-                                    onScanResult(barcode)
-                                }
-                            }
-                        })
-
-                    controller.bindToLifecycle(lifecycleOwner)
-                }, cameraExecutor)
-                onDispose {
-                    barcodeScanner.close()
-                    controller.clearImageAnalysisAnalyzer()
-                    controller.unbind()
-                }
-            }
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(MaterialTheme.colorScheme.background)
-            ) {
-                if (isLoading.value) {
-                    CenterCircularProgressIndicator()
-                }
-                Column(
-                    modifier = Modifier
-                        .align(Alignment.BottomEnd)
-                        .zIndex(1f)
-                        .padding(22.dp)
-                ) {
-                    val qrcodeSupportScanFromGalleryTooltipState =
-                        rememberTooltipState(isPersistent = true)
-                    LaunchedEffect(Unit) {
-                        context.chaoxingDataStore.data.first().let {
-                            if (it.learntTooltips.qrcodeSupportScanFromGallery.not()) {
-                                qrcodeSupportScanFromGalleryTooltipState.show()
-                            }
-                        }
-                    }
-                    TooltipBox(
-                        onDismissRequest = {},
-                        positionProvider = TooltipDefaults.rememberTooltipPositionProvider(
-                            TooltipAnchorPosition.Start,
-                            spacingBetweenTooltipAndAnchor = 12.dp
-                        ),
-                        hasAction = true,
-                        tooltip = {
-                            RichTooltip(
-                                maxWidth = 200.dp, caretShape = TooltipDefaults.caretShape(
-                                    DpSize(14.dp, 7.dp)
-                                )
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.Center,
-                                    modifier = Modifier.padding(2.dp, 6.dp, 0.dp, 6.dp)
-                                ) {
-                                    Text(
-                                        "现在可以从相册扫描二维码了。",
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                    IconButton(
-                                        onClick = {
-                                            hapticFeedback.performHapticFeedback(HapticFeedbackType.ContextClick)
-                                            qrcodeSupportScanFromGalleryTooltipState.dismiss()
-                                            coroutineScope.launch(Dispatchers.IO) {
-                                                context.chaoxingDataStore.updateData {
-                                                    it.toBuilder().setLearntTooltips(
-                                                        it.learntTooltips.toBuilder()
-                                                            .setQrcodeSupportScanFromGallery(
-                                                                true
-                                                            ).build()
-                                                    ).build()
-                                                }
-                                            }
-                                        },
-                                        modifier = Modifier.size(32.dp)
-                                    ) {
-                                        Icon(
-                                            painterResource(R.drawable.ic_x),
-                                            contentDescription = "关闭提示"
+                                        hapticFeedback.performHapticFeedback(
+                                            HapticFeedbackType.ContextClick
                                         )
                                     }
+                                    latestOnScanResult(barcode)
                                 }
                             }
-                        }, state = qrcodeSupportScanFromGalleryTooltipState
-                    ) {
-                        FloatingActionButton(
-                            onClick = {
-                                hapticFeedback.performHapticFeedback(HapticFeedbackType.ContextClick)
-                                photoPickerLauncher.launch(
-                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                                )
-                            },
-                        ) {
-                            Icon(
-                                painterResource(R.drawable.ic_images),
-                                contentDescription = "Scan from Gallery"
-                            )
                         }
+                    )
+
+                    controller.bindToLifecycle(lifecycleOwner)
+                }.onFailure {
+                    it.snackbarReport(
+                        snackbarHostState,
+                        coroutineScope,
+                        "扫码相机初始化失败",
+                        hapticFeedback
+                    )
+                }
+            }, cameraExecutor)
+
+            onDispose {
+                isDisposed = true
+                // 仅解绑当前 LifecycleCameraController 持有的用例，避免过渡动画重叠期误杀新挂载的相机/扫码器。
+                runCatching { controller.clearImageAnalysisAnalyzer() }
+                runCatching { controller.unbind() }
+                runCatching { cameraBarcodeScanner.close() }
+                runCatching { previewView.overlay.clear() }
+                isQrCodeOverlayAdded.value = false
+            }
+        }
+
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(MaterialTheme.colorScheme.background)
+        ) {
+            if (isLoading.value) {
+                CenterCircularProgressIndicator()
+            }
+            Column(
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .zIndex(1f)
+                    .padding(22.dp)
+            ) {
+                val qrcodeSupportScanFromGalleryTooltipState =
+                    rememberTooltipState(isPersistent = true)
+                LaunchedEffect(Unit) {
+                    if (!tooltipRepository.isLearnt(AppTooltipKey.QRCODE_SUPPORT_SCAN_FROM_GALLERY)) {
+                        qrcodeSupportScanFromGalleryTooltipState.show()
                     }
                 }
-                AndroidView(
-                    factory = { previewView },
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .zIndex(0f)
-                )
-                Button(
-                    onClick = {
-                        hapticFeedback.performHapticFeedback(HapticFeedbackType.ContextClick)
-                        onClose()
+                TooltipBox(
+                    onDismissRequest = {},
+                    positionProvider = TooltipDefaults.rememberTooltipPositionProvider(
+                        TooltipAnchorPosition.Start,
+                        spacingBetweenTooltipAndAnchor = 12.dp
+                    ),
+                    hasAction = true,
+                    tooltip = {
+                        RichTooltip(
+                            maxWidth = 200.dp,
+                            caretShape = TooltipDefaults.caretShape(DpSize(14.dp, 7.dp))
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.Center,
+                                modifier = Modifier.padding(2.dp, 6.dp, 0.dp, 6.dp)
+                            ) {
+                                Text(
+                                    "现在可以从相册扫描二维码了。",
+                                    modifier = Modifier.weight(1f)
+                                )
+                                IconButton(
+                                    onClick = {
+                                        hapticFeedback.performHapticFeedback(
+                                            HapticFeedbackType.ContextClick
+                                        )
+                                        qrcodeSupportScanFromGalleryTooltipState.dismiss()
+                                        coroutineScope.launch(Dispatchers.IO) {
+                                            tooltipRepository.markLearnt(
+                                                AppTooltipKey.QRCODE_SUPPORT_SCAN_FROM_GALLERY
+                                            )
+                                        }
+                                    },
+                                    modifier = Modifier.size(32.dp)
+                                ) {
+                                    Icon(
+                                        painterResource(R.drawable.ic_x),
+                                        contentDescription = "关闭提示"
+                                    )
+                                }
+                            }
+                        }
                     },
-                    modifier = Modifier
-                        .align(Alignment.TopStart)
-                        .padding(8.dp)
-                        .offset(y = 20.dp)
+                    state = qrcodeSupportScanFromGalleryTooltipState
                 ) {
-                    Icon(painterResource(R.drawable.ic_arrow_left), "返回")
+                    FloatingActionButton(
+                        onClick = {
+                            hapticFeedback.performHapticFeedback(HapticFeedbackType.ContextClick)
+                            photoPickerLauncher.launch(
+                                PickVisualMediaRequest(
+                                    ActivityResultContracts.PickVisualMedia.ImageOnly
+                                )
+                            )
+                        }
+                    ) {
+                        Icon(
+                            painterResource(R.drawable.ic_images),
+                            contentDescription = "Scan from Gallery"
+                        )
+                    }
                 }
-
-                content()
             }
+            AndroidView(
+                factory = { previewView },
+                modifier = Modifier
+                    .fillMaxSize()
+                    .zIndex(0f)
+            )
+            Button(
+                onClick = {
+                    hapticFeedback.performHapticFeedback(HapticFeedbackType.ContextClick)
+                    onClose()
+                },
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(8.dp)
+                    .offset(y = 20.dp)
+            ) {
+                Icon(painterResource(R.drawable.ic_arrow_left), "返回")
+            }
+
+            content()
         }
     } else {
         Column(
@@ -329,7 +366,7 @@ fun QRCodeScanComponent(
                 .fillMaxSize()
                 .background(MaterialTheme.colorScheme.background),
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.Center,
+            verticalArrangement = Arrangement.Center
         ) {
             val text = if (cameraPermission.status.shouldShowRationale) {
                 "相机权限已拒绝，点击按钮再次请求"
@@ -345,6 +382,14 @@ fun QRCodeScanComponent(
             }
         }
     }
+}
+
+private fun createQrCodeScanner(): BarcodeScanner {
+    return BarcodeScanning.getClient(
+        BarcodeScannerOptions.Builder()
+            .setBarcodeFormats(Barcode.FORMAT_QR_CODE)
+            .build()
+    )
 }
 
 class QRCodeDrawable : Drawable() {

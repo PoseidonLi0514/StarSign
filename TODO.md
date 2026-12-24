@@ -1,6 +1,6 @@
 # StarSign 代码重构 TODO
 
-**R0–R4：Debug 编译、打包和 16 个定向测试类（56 个用例）已通过，设备回归待做。** 当前分支 `main`，基线 `main` @ `751cce9`，R3–R4 代码复核至 `79e27f3`。R5–R7 尚未实施。
+**R0–R7 代码重构：Debug 编译、打包和 23 个定向测试类（84 个用例）已通过，R0 设备真机回归待做。** 当前分支 `refactor/r5-r7-layering-sign-cleanup`（基于 `main` @ `1e83759`），`main` 基线 `751cce9`，R3–R4 复核至 `79e27f3`。
 
 开发规范见 [AGENTS.md](./AGENTS.md)，品牌与发版见 [PACKAGING_TODO.md](./PACKAGING_TODO.md)。文末折叠保留旧专项清单，其优先级、勾选状态和构建说明不适用于本轮。
 
@@ -8,27 +8,31 @@
 
 路径相对 `app/src/main/java/org/aquamarine5/brainspark/chaoxingsignfaker/`。按文末 `rg -c '^'` 统计手写 Kotlin 源码，含注释和空行，不含生成代码、测试和 `ref/`。
 
-| 指标 | `main` 基线 | R0–R4 后 | 说明 |
-| --- | ---: | ---: | --- |
-| `OtherUserScreen.kt` / `OtherUserSelectorComponent.kt` | 3,404 / 1,268 行 | 859 / 716 行 | 两个入口均低于 1,000 行 |
-| `MainActivity.kt` / `SettingScreen.kt` | 945 / 915 行 | 67 / 370 行 | 拆出 `shell/`、`navigation/`、`data/settings/`、`feature/settings/`，最长新文件 `StarSignApp.kt` 383 行 |
-| `CourseListScreen.kt` / `ChaoxingCourseEntity.kt` | 1,071 / 94 行 | 401 / 24 行 | 拆出 `data/course/`、`feature/course/` 与 `navigation/CourseNavTypes.kt`，最长新文件 `CourseListController.kt` 475 行 |
-| Kotlin 文件 / 总行数 | 117 / 32,720 | 166 / 34,562 | 按功能拆分后模块职责清晰，新增文件均低于 500 行 |
-| 超过 500 行的文件 | 19 | 16 | 仍需逐个复核职责，纯静态表等例外须说明理由 |
-| 超过 1,000 行的文件 | 5 | 2 | 剩余 `ChaoxingDeviceInfoHelper`（1,247 行）、`QRCodeSignScreen`（1,358 行），分别归 R5、R6 |
-| `api/`、`signer/` 对 UI 的直接导入 | 14 | 14 | R5 范围，本轮未处理 |
-| UI 直接写 `chaoxingDataStore.updateData` | 16 个文件 / 42 行 | 13 个文件 / 19 行 | 用户管理页、设置页、课程列表页及 `MainActivity`/`shell`/`navigation` 已全部清零 |
+| 指标 | `main` 基线 | R0–R4 后 | R5–R7 后 | 说明 |
+| --- | ---: | ---: | ---: | --- |
+| `OtherUserScreen.kt` / `OtherUserSelectorComponent.kt` | 3,404 / 1,268 行 | 859 / 716 行 | 859 / 719 行 | R5 解除 `OtherUserSelectorComponent` 对 IO 线程可变结果列表的直接修改 |
+| `MainActivity.kt` / `SettingScreen.kt` | 945 / 915 行 | 67 / 370 行 | 67 / 372 行 | `SettingScreen` 通过 `cloneInstanceFlow` 订阅克隆态，移除底层 Compose 状态依赖 |
+| `CourseListScreen.kt` / `ChaoxingCourseEntity.kt` | 1,071 / 94 行 | 401 / 24 行 | 425 / 24 行 | R5 将登录跳转与 Toast 从 `ChaoxingCourseHelper` 收回页面处理 |
+| `ChaoxingDeviceInfoHelper.kt` / `ChaoxingDeviceCatalog.kt` | 1,247 / — 行 | 1,247 / — 行 | 603 / 659 行 | R5.2 原样抽出静态机型/品牌查找表，运行时代码降至 603 行 |
+| `ChaoxingSignHelper.kt` / `ChaoxingSignHandler.kt` | 463 / 665 行 | 463 / 665 行 | 278 / 575 行 | R5.3–R5.4 剥离图标/路由/Snackbar/震动，改为事件流 + 状态持有者 |
+| `QRCodeSignScreen.kt` / `PhotoSignScreen.kt` / `LocationSignScreen.kt` | 1,354 / 942 / 776 行 | 1,358 / 960 / 776 行 | 794 / 220 / 456 行 | R6.1 抽出通用阶段骨架、验证码/定位收紧、人脸、拍照子视图及扫码浮层 |
+| `GetLocationComponent.kt` / `FavoriteLocationSettingComponent.kt` | 862 / 587 行 | 862 / 587 行 | 586 / 324 行 | R6.2 抽出 `BaiduMapSession`/`BaiduMapHost` 与 `LocationRepository` |
+| Kotlin 文件 / 总行数 | 117 / 32,720 | 166 / 34,562 | 189 / 35,102 | 全仓无超 1,000 行文件，R6.1 单阶段净减少 515 行重复签到页模板代码 |
+| 超过 500 行的文件 | 19 | 16 | 16 | 均低于 1,000 行，例外与保留理由见下方 R7 说明 |
+| 超过 1,000 行的文件 | 5 | 2 | **0** | 达成 R7 目标 |
+| `api/`、`signer/`（及 `utilities/`、`data/`）对 UI 的直接导入/FQN | 14（+`utilities/` 2） | 14（+`utilities/` 2） | **0** | 达成 R7 目标；`api/`、`signer/` 及纯 `entity/` 均无 Compose/Navigation/Toast 导入 |
+| UI 直接写 `chaoxingDataStore.updateData` | 16 个文件 / 42 行 | 13 个文件 / 19 行 | **0 个文件 / 0 行** | 达成 R7 目标；全部收口至 `data/{otheruser,settings,course,location,group}/` |
 
-## R0–R4 验证记录
+## R0–R7 验证记录
 
 在项目根目录用 PowerShell / Git Bash 复测（先确保 `.temp/` 存在）：
 
 ```powershell
-.\gradlew.bat :app:compileDebugKotlin :app:testDebugUnitTest --tests *OtherUserUiStateTest --tests *OtherUserRepositoryTest --tests *DragAutoScrollTest --tests *TagRulesTest --tests *TagChangesTest --tests *TagRepositoryTest --tests *TagFilterTest --tests *SettingsRepositoryTest --tests *SettingsCommandParserTest --tests *AppStartupTest --tests *AppExternalEventTest --tests *CourseOrderTest --tests *CourseRepositoryTest --tests *CourseNavTypesTest --tests *CourseListSaverTest --tests *CourseListControllerTest :app:assembleDebug --console=plain *> .temp/r3-r4-final-verify.log
+.\gradlew.bat :app:compileDebugKotlin :app:testDebugUnitTest --tests *OtherUserUiStateTest --tests *OtherUserRepositoryTest --tests *DragAutoScrollTest --tests *TagRulesTest --tests *TagChangesTest --tests *TagRepositoryTest --tests *TagFilterTest --tests *SettingsRepositoryTest --tests *SettingsCommandParserTest --tests *AppStartupTest --tests *AppExternalEventTest --tests *CourseOrderTest --tests *CourseRepositoryTest --tests *CourseNavTypesTest --tests *CourseListSaverTest --tests *CourseListControllerTest --tests *ChaoxingClientConfigTest --tests *SignDestinationMapperTest --tests *SignExecutionFlowTest --tests *LocationRepositoryTest --tests *TooltipRepositoryTest --tests *SignCaptchaAndLocationHelperTest --tests *GroupRepositoryTest :app:assembleDebug --console=plain *> .temp/r5-r7-final-verify.log
 ```
 
-- 编译、D8 和 Debug 打包通过。产物：`app/build/outputs/apk/debug/StarSign-v0.1.1-arm64-v8a-debug.apk`。`0aaa9a7` 修复了只在打包时暴露的 `return@key` 字节码错误，后续修改入口时保留 `:app:assembleDebug` 检查。
-- `app/build/test-results/testDebugUnitTest/`：16 个测试类，56 个用例，失败、错误、跳过均为 0（R1–R2：7 个类 26 项；R3：4 个类 13 项；R4：5 个类 17 项）。`git diff --check` 通过。
+- 编译、D8 和 Debug 打包通过。产物：`app/build/outputs/apk/debug/StarSign-v0.1.1-arm64-v8a-debug.apk`。`0aaa9a7` 曾修复只在打包时暴露的 `return@key` 字节码错误，后续修改入口继续保留 `:app:assembleDebug` 检查。
+- `app/build/test-results/testDebugUnitTest/`：**23 个测试类，84 个用例，失败 0、错误 0、跳过 0**（含 R5 新增 3 类 11 项、R6 新增 3 类 6 项、R7 新增 1 类 1 项及 `SettingsRepositoryTest` 补充 1 项）。`git diff --check` 通过。
 - 下方手测表记录的是预期行为，不是设备实测结果（设备真机回归待做）。单测只使用虚构数据，不访问真实账号或外部服务。
 
 ## 基线热点与长期目标
@@ -114,27 +118,32 @@
 
 ### R5 · P1 消除底层对 UI 的反向依赖
 
-- [ ] 将 `components/CustomizeClientCard.kt` 声明的全局 `chaoxingClientInfo` 移出组件，由应用层提供只读配置。逐个替换 `api/` 和日志工具对该组件的导入。
-- [ ] 将 `ChaoxingDeviceInfoHelper` 的静态表原样移到独立数据文件，保留原入口，不改数据内容或算法。对 `ChaoxingSigner` 等仍超过 500 行的类先列明职责和依赖，再判断是否值得拆分。
-- [ ] 将 `ChaoxingSignHelper` 的图标选择和目标页构造分别移到 UI、导航层。五个具体 `Signer` 不再导入 `screen` 下的 `Destination` 或其类型别名，由导航边界转换成不含 UI 类型的输入。只移动路由类到另一个包不算完成。
-- [ ] 将 `ChaoxingSignStatus.ResultCard` 移到展示层。把 `ChaoxingSignHandler`、`ChaoxingHttpClient` 等接收的 Snackbar、触感反馈和 Compose 可变列表改为只读结果或事件，由 UI 负责呈现；清理 `ChaoxingCloudDriveHelper` 等遗留的 Compose 副作用。
+- [x] `4b69934`：移除 `components/CustomizeClientCard.kt` 中的全局 `lateinit var chaoxingClientInfo`，改为 `api/ChaoxingClientConfig.kt` 只读配置提供者（默认安全回落 `ChaoxingClientInfo.XUEZAIXIDIAN`）与 `shell/AppClientConfig.kt` 原子绑定，并在 `SettingsRepository` 新增 `setCustomizedClient(...)` 收口写入；全部 `api/` 与 `UaHeaderDebugLogger.kt` 已切换至 `ChaoxingClientConfig.current`。
+- [x] `4b69934`：将 `ChaoxingDeviceInfoHelper` 中的静态机型列表、Chrome 版本表与品牌规格原样迁至 `api/ChaoxingDeviceCatalog.kt`（659 行），不改动数据内容与算法，`ChaoxingDeviceInfoHelper.kt` 降至 603 行；复核 `ChaoxingSigner`、`ChaoxingHttpClient`、`ChaoxingHttpRequester`、`ChaoxingOtherUserHelper` 后确认职责内聚且无 UI 耦合，保留协议边界不做硬拆。
+- [x] `4b69934`：新增 `entity/ChaoxingSignInput.kt`、`feature/sign/SignActivityIcons.kt` 与 `navigation/SignDestinationMapper.kt`；`ChaoxingSignHelper` 不再构造 Compose 图标/路由或弹 Toast，改为返回纯实体 `ChaoxingSignTarget`；五个具体 `Signer` 统一接收 `ChaoxingSignInput`（移除 `PhotoSignScreen.kt` 的 `ChaoxingPhotoActivityEntity` 类型别名）。
+- [x] `4b69934`：将 `ChaoxingSignStatus` 改为纯不可变数据类，抽出 `feature/sign/SignResultCard.kt`、`signer/ChaoxingSignEvent.kt`、`feature/sign/SignExecutionState.kt` 与 `feature/sign/SignExecutionEffectHost.kt`；`ChaoxingSignHandler` 剥离 Snackbar/震动/UI 可变列表，改为发出单次消费事件；`ChaoxingHttpClient`/`ChaoxingHttpRequester`/`ChaoxingCourseHelper`/`ChaoxingCloudDriveHelper`/`ChaoxingRecommendHelper`/`ChaoxingOtherUserHelper` 全部移除 Compose 状态、Toast、导航与遗留副作用（`GetPhotoFromMediaStore` 迁至 `feature/sign/SignPhotoPicker.kt`）。
 
-**验收**：反向导入 14 → 0；底层不持有 Compose 控件、可变界面状态和导航对象。用模拟结果检查加载、失败、取消和提示只消费一次，不向真实服务发起回归请求。
+**已验证**：`ChaoxingClientConfigTest` 1 项、`SignDestinationMapperTest` 3 项、`SignExecutionFlowTest` 7 项（覆盖客户端配置默认值与只读绑定、签到目标路由映射、加载/成功/失败/取消与一次性提示单次消费）；`api/`、`signer/` 反向导入 UI 14 → 0，且不再导入 Compose、Navigation 或 Toast。
 
 ### R6 · P2 逐页收敛重复 UI，明确地图与相机生命周期
 
-- [ ] 对照 `GestureSignScreen` 与 `PasswordSignScreen`，先提取两处一致的加载、错误、结果和返回区块，再逐页迁移 `LocationSignScreen`、`PhotoSignScreen`、`QRCodeSignScreen`。输入控件和专有状态留在各页，不建带大量布尔开关的万能基类。
-- [ ] 分离 `GetLocationComponent`、`FavoriteLocationSettingComponent` 共用的地图视图管理与收藏编辑；将收藏读写移出 `FavoriteLocationSettingDialog`，把 `toChaoxingLocation` 转换移出组件包，解除 `utilities` 对 UI 的依赖。
-- [ ] 复核 `CameraComponent`、`QRCodeScanComponent` 的 `DisposableEffect` 与地图的 `AndroidView.onRelease`。明确绑定、解绑、取消回调的唯一负责方，不让页面状态持有视图或大图对象。
+- [x] `1ba12fb`：抽出 `feature/sign/SignActivityStageScaffold.kt`（统一首次加载、失败重试、未就绪提示与顶部风险提示）、`feature/sign/SignCaptchaAndLocationHelper.kt`（滑块二次提交、定位收紧追踪、代签 `classId` 回查、选点摘要行与选点浮层）与 `feature/sign/SignFaceRecognitionHelper.kt`；按顺序完成 `GestureSignScreen`、`PasswordSignScreen`、`LocationSignScreen`、`PhotoSignScreen`（拆出 `feature/sign/photo/PhotoSignSubViews.kt`）与 `QRCodeSignScreen`（拆出 `feature/sign/qrcode/{QRCodeSignScanOverlay,QRCodeSignLocationSuffix}.kt`）迁移，各页输入控件与特化状态保持局部独立。
+- [x] `1f957a3`：新增 `entity/ChaoxingLocationMappers.kt`、`data/location/LocationRepository.kt`、`data/settings/TooltipRepository.kt`、`feature/location/BaiduMapSession.kt` 与 `feature/location/BaiduMapHost.kt`；重构 `FavoriteLocationSettingDialog` 为纯只读列表 + 回调弹窗，重构 `SaveFavoriteLocationDialog`、`GetLocationComponent` 与 `FavoriteLocationSettingComponent` 复用单所有权地图会话与仓库层，同时移除 `utilities/BaiduMapExtensions.kt` 对 `components` 的反向依赖及业务写入扩展。
+- [x] `1f957a3`：复核并加固 `BaiduMapSession`/`BaiduMapHost`（按 `ON_RESUME`/`ON_PAUSE` 同步生命周期、离屏按“注销定位监听 → 停定位 → 销毁 GeoCoder → 关闭定位图层 → onPause/onDestroy → 回收图标”固定顺序幂等释放，所有 SDK 回调带 `isReleased` 守卫）、`CameraComponent`（单所有权 `DisposableEffect(lifecycleOwner, isBackCamera)` 绑定/解绑、`isDisposed`/`isComponentActive` 守卫、移除主线程阻塞 `future.get()` 与 `LocalActivity.current!!`）和 `QRCodeScanComponent`（相机分析 `BarcodeScanner` 生命周期随绑定创建销毁、相册识别使用独立短生命周期实例并自动关闭、清理 `previewView.overlay`）。
 
-**验收**：拒绝权限、取消选择、切后台再返回、旋转和反复进出时，无重复弹层、残留定位监听、相机占用或离页后的 UI 更新。
+**已验证**：`LocationRepositoryTest` 2 项、`TooltipRepositoryTest` 1 项、`SignCaptchaAndLocationHelperTest` 3 项（覆盖临时 Proto 跨重开读写与无关字段保留、班级选点/记忆位置回退、定位收紧与取消异常透传）；`utilities/` 反向导入清零，全仓超 1,000 行文件清零。权限拒绝、切后台、旋转及反复进出等交互表现待 R0 真机回归确认。
 
 ### R7 · P2 收尾与防回退
 
-- [ ] 扫描遗漏的 `WelcomeScreen`、`GroupListScreen`、提示组件等写入点，迁至对应数据层。清理无人调用的旧入口、可变全局量及临时适配器，不为了减少行数把业务堆入 `utilities/`。
-- [ ] 在相同统计口径下回填三个指标的实际值和例外理由，复测 R0 场景。只有在包边界稳定且有独立测试或构建收益时，另行评估 Gradle 分模块。
+- [x] 迁移最后 3 处 UI 直写 DataStore：`WelcomeScreen`（接入 `SettingsRepository.setTermsAgreed`）、`GroupListScreen`（新增 `data/group/GroupRepository.kt` 并修正 `preferredGroupIds` 回到主线程更新）与 `FaceRecognitionNewFeatureTips`（接入 `TooltipRepository`）；全仓扫描确认无顶层可变全局量、无 `api/`/`signer/`/`utilities/`/`data/` 反向 FQN/别名依赖、无新增写入堆入 `utilities/`，并清理了 `ChaoxingSignHandler` 两处多余非空断言。
+- [ ] 回填全量指标、例外理由与分模块评估已完成，**R0 真机手测回归待设备实测**（故本项保持未勾选）：
+  - **超过 500 行文件复核（共 16 个，均低于 1,000 行）**：
+    - 静态数据表例外：`api/ChaoxingDeviceCatalog.kt`（659 行，纯静态品牌与机型映射表）。
+    - 底层网络/协议/签名核心类（受协议与风控稳定性边界约束，无 UI 依赖，保持内聚不强拆）：`api/ChaoxingHttpClient.kt`（752）、`signer/ChaoxingSigner.kt`（693）、`api/ChaoxingDeviceInfoHelper.kt`（603）、`api/ChaoxingOtherUserHelper.kt`（590）、`api/ChaoxingHttpRequester.kt`（578）、`signer/ChaoxingSignHandler.kt`（575）。
+    - 业务入口与视图模块（均控制在 536–859 行）：`screen/OtherUserScreen.kt`（859）、`screen/QRCodeSignScreen.kt`（794）、`components/OtherUserSelectorComponent.kt`（719）、`screen/PasswordSignScreen.kt`（619）、`feature/sign/photo/PhotoSignSubViews.kt`（619）、`screen/GestureSignScreen.kt`（616）、`components/GetLocationComponent.kt`（586）、`components/CameraComponent.kt`（569）、`feature/course/CourseListController.kt`（536）。
+  - **Gradle 分模块评估**：当前全仓 189 个 Kotlin 文件，单 `:app` 模块增量编译与定向单测在 1 分钟左右完成，且已通过清晰包边界（`data/`、`entity/`、`api/`、`signer/`、`feature/`、`navigation/`、`shell/`）实现 0 反向依赖与纯 JVM 单测覆盖；现阶段拆分 Gradle 多模块会增加 Protobuf/Compose 插件装配与构建维护成本，收益不足，结论为**继续保持单 `:app` 模块**。
 
-**验收**：达到上表目标，相关纯逻辑测试、Debug 编译与手工回归通过；未验证项保持未勾选，注明原因。
+**验收**：代码与纯逻辑指标均已达标（超 1,000 行文件 0、底层反向依赖 0、UI 直写存储 0；23 个测试类 84 项用例与 `:app:assembleDebug` 通过），仅 R0 设备手工回归尚未执行，故对应条目保持未勾选。
 
 ## 每次改动的检查清单
 

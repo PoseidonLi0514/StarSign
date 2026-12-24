@@ -7,7 +7,6 @@
 package org.aquamarine5.brainspark.chaoxingsignfaker.api
 
 import android.content.Context
-import androidx.compose.material3.SnackbarHostState
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
@@ -47,20 +46,6 @@ object ChaoxingRecommendHelper {
             habit.dayOfWeek == currentDayOfWeek &&
                     abs(habit.minuteOfDay - currentMinuteOfDay) <= FIND_RECOMMEND_HABIT_INTERVAL
         }.map { it.classId to it.courseId }.distinct().toList()
-    }
-
-    suspend fun checkPreferredActivities(
-        context: Context,
-        snackbarHostState: SnackbarHostState
-    ): List<RecommendActivityEntity> = withContext(
-        Dispatchers.IO
-    ) {
-        context.chaoxingDataStore.data.first().apply {
-            if (version <= 0)
-                return@withContext emptyList()
-            // TODO()
-        }
-        return@withContext emptyList()
     }
 
     suspend fun checkRecommendedActivities(

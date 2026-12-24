@@ -8,15 +8,16 @@ package org.aquamarine5.brainspark.chaoxingsignfaker.api
 
 import android.content.Context
 import android.content.pm.PackageManager
-import android.widget.Toast
-import androidx.compose.material3.SnackbarHostState
-import androidx.compose.runtime.mutableStateOf
 import com.alibaba.fastjson2.JSONObject
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.withContext
 import okhttp3.Cookie
 import okhttp3.CookieJar
@@ -25,7 +26,6 @@ import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
-import org.aquamarine5.brainspark.chaoxingsignfaker.components.chaoxingClientInfo
 import org.aquamarine5.brainspark.chaoxingsignfaker.datastore.ChaoxingLoginSession
 import org.aquamarine5.brainspark.chaoxingsignfaker.datastore.ChaoxingOtherUserSession
 import org.aquamarine5.brainspark.chaoxingsignfaker.datastore.ChaoxingSignFakerDataStore
@@ -40,7 +40,6 @@ import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.UaHeaderDebugLogge
 import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.chaoxingDataStore
 import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.checkPredictable
 import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.checkResponseThrowException
-import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.displaySnackbar
 import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.requirePredictable
 import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.logUnexpectedError
 import java.security.MessageDigest
@@ -163,12 +162,20 @@ class ChaoxingHttpClient internal constructor(
 
         var instance: ChaoxingHttpClient? = null
 
-        private var cloneInstanceState = mutableStateOf<ChaoxingHttpClient?>(null)
+        private val _cloneInstanceFlow = MutableStateFlow<ChaoxingHttpClient?>(null)
+        val cloneInstanceFlow: StateFlow<ChaoxingHttpClient?> = _cloneInstanceFlow.asStateFlow()
+
+        private val _warningMessages = Channel<String>(capacity = Channel.BUFFERED)
+        val warningMessages: Flow<String> = _warningMessages.receiveAsFlow()
+
+        internal fun emitWarningMessage(message: String) {
+            _warningMessages.trySend(message)
+        }
 
         var cloneInstance: ChaoxingHttpClient?
-            get() = cloneInstanceState.value
+            get() = _cloneInstanceFlow.value
             set(value) {
-                cloneInstanceState.value = value
+                _cloneInstanceFlow.value = value
             }
 
         fun getClientInstanceOrClone(isCloneSession: Boolean = true) =
@@ -191,11 +198,8 @@ class ChaoxingHttpClient internal constructor(
             }
         }
 
-        fun exitCloning(coroutineScope: CoroutineScope, snackbarHostState: SnackbarHostState) {
+        fun exitCloning() {
             cloneInstance = null
-            coroutineScope.launch {
-                snackbarHostState.displaySnackbar("已退出克隆登录", coroutineScope)
-            }
         }
 
         @Deprecated("Use ChaoxingDeviceInfoHelper.randomizedDeviceCode() instead",
@@ -240,12 +244,12 @@ class ChaoxingHttpClient internal constructor(
                 uniqueId = sessionUniqueId,
                 deviceModel = sessionDeviceModel,
                 virtualDeviceProfile = virtualDeviceProfile,
-                nativeUa = chaoxingClientInfo.resolveUserAgent(
+                nativeUa = ChaoxingClientConfig.current.resolveUserAgent(
                     sessionUniqueId,
                     sessionDeviceModel,
                     virtualDeviceProfile
                 ),
-                webViewUa = chaoxingClientInfo.resolveWebViewUserAgent(
+                webViewUa = ChaoxingClientConfig.current.resolveWebViewUserAgent(
                     sessionUniqueId,
                     sessionDeviceModel,
                     virtualDeviceProfile
@@ -258,14 +262,14 @@ class ChaoxingHttpClient internal constructor(
                 isAddSignRoute = true,
                 isForceOverrideUserAgent = false,
                 webViewUserAgentProvider = {
-                    chaoxingClientInfo.resolveWebViewUserAgent(
+                    ChaoxingClientConfig.current.resolveWebViewUserAgent(
                         sessionUniqueId,
                         sessionDeviceModel,
                         virtualDeviceProfile
                     )
                 }
             ) {
-                chaoxingClientInfo.resolveUserAgent(
+                ChaoxingClientConfig.current.resolveUserAgent(
                     sessionUniqueId,
                     sessionDeviceModel,
                     virtualDeviceProfile
@@ -392,13 +396,9 @@ class ChaoxingHttpClient internal constructor(
                                     )
                                 }.onFailure {
                                     if (it is CancellationException) throw it
-                                    withContext(Dispatchers.Main) {
-                                        Toast.makeText(
-                                            context,
-                                            "人脸识别相关数据获取失败，请尝试在本机安装学习通软件",
-                                            Toast.LENGTH_LONG
-                                        ).show()
-                                    }
+                                    emitWarningMessage(
+                                        "人脸识别相关数据获取失败，请尝试在本机安装学习通软件"
+                                    )
                                     if (it !is PackageManager.NameNotFoundException)
                                         it.logUnexpectedError()
                                     get()
@@ -605,13 +605,13 @@ class ChaoxingHttpClient internal constructor(
                     )
                 }
                 val sessionUserAgent =
-                    chaoxingClientInfo.resolveUserAgent(
+                    ChaoxingClientConfig.current.resolveUserAgent(
                         knownUniqueId,
                         knownDeviceModel,
                         virtualDeviceProfile
                     )
                 val sessionWebViewUserAgent =
-                    chaoxingClientInfo.resolveWebViewUserAgent(
+                    ChaoxingClientConfig.current.resolveWebViewUserAgent(
                         knownUniqueId,
                         knownDeviceModel,
                         virtualDeviceProfile

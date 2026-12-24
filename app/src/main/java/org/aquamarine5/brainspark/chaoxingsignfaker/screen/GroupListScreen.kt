@@ -67,8 +67,9 @@ import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.ListSerializer
@@ -77,6 +78,7 @@ import org.aquamarine5.brainspark.chaoxingsignfaker.R
 import org.aquamarine5.brainspark.chaoxingsignfaker.api.ChaoxingHttpClient
 import org.aquamarine5.brainspark.chaoxingsignfaker.api.ChaoxingIMHelper
 import org.aquamarine5.brainspark.chaoxingsignfaker.components.NetworkExceptionComponent
+import org.aquamarine5.brainspark.chaoxingsignfaker.data.group.GroupRepository
 import org.aquamarine5.brainspark.chaoxingsignfaker.entity.ChaoxingEasemobIMGroup
 import org.aquamarine5.brainspark.chaoxingsignfaker.ui.theme.getLowAttentionGrayColor
 import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.LocalImageLoader
@@ -123,16 +125,17 @@ fun GroupListScreen(
             )
         ) { mutableStateOf<List<ChaoxingEasemobIMGroup>?>(null) }
         var isFetchedFailure by remember { mutableStateOf<Result<*>?>(null) }
+        val groupRepository = remember(context) { GroupRepository(context.chaoxingDataStore) }
         val preferredGroupIds = remember { mutableStateListOf<String>() }
+        val preferredWriteMutex = remember { Mutex() }
 
         LaunchedEffect(Unit) {
             isFetchedFailure = runCatching {
-                withContext(Dispatchers.IO) {
-                    runCatching {
-                        val datastoreData = context.chaoxingDataStore.data.first()
-                        preferredGroupIds.addAll(datastoreData.preferGroupIdList)
-                    }
+                val loadedPreferredIds = withContext(Dispatchers.IO) {
+                    runCatching { groupRepository.readPreferredGroupIds() }.getOrDefault(emptyList())
                 }
+                preferredGroupIds.clear()
+                preferredGroupIds.addAll(loadedPreferredIds)
                 if (imGroupsInfo == null)
                     imGroupsInfo = ChaoxingIMHelper.getEasemobIMGroups(
                         ChaoxingHttpClient.getClientInstanceOrClone(destination.isCloneSession)!!,
@@ -385,24 +388,28 @@ fun GroupListScreen(
                                                     hapticFeedback.performHapticFeedback(
                                                         HapticFeedbackType.ContextClick
                                                     )
-                                                    coroutineScope.launch(Dispatchers.IO) {
-                                                        if (isPreferred) {
-                                                            context.chaoxingDataStore.updateData { dataStore ->
-                                                                dataStore.toBuilder().apply {
-                                                                    val newList =
-                                                                        preferGroupIdList.filterNot { it == item.id }
-                                                                    clearPreferGroupId()
-                                                                    addAllPreferGroupId(newList)
-                                                                }.build()
+                                                    coroutineScope.launch {
+                                                        preferredWriteMutex.withLock {
+                                                            val targetPreferred = !preferredGroupIds.contains(item.id)
+                                                            runCatching {
+                                                                withContext(Dispatchers.IO) {
+                                                                    groupRepository.setPreferredGroup(
+                                                                        item.id,
+                                                                        isPreferred = targetPreferred
+                                                                    )
+                                                                }
+                                                            }.onSuccess { updatedIds ->
+                                                                preferredGroupIds.clear()
+                                                                preferredGroupIds.addAll(updatedIds)
+                                                            }.onFailure { throwable ->
+                                                                if (throwable is CancellationException) throw throwable
+                                                                throwable.snackbarReport(
+                                                                    snackbarHostState,
+                                                                    coroutineScope,
+                                                                    "更新群聊星标失败",
+                                                                    hapticFeedback
+                                                                )
                                                             }
-                                                            preferredGroupIds.remove(item.id)
-                                                        } else {
-                                                            context.chaoxingDataStore.updateData {
-                                                                it.toBuilder()
-                                                                    .addPreferGroupId(item.id)
-                                                                    .build()
-                                                            }
-                                                            preferredGroupIds.add(item.id)
                                                         }
                                                     }
                                                 })

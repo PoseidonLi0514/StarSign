@@ -31,26 +31,17 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.aquamarine5.brainspark.chaoxingsignfaker.data.location.LocationRepository
 import org.aquamarine5.brainspark.chaoxingsignfaker.datastore.ChaoxingLocation
 import org.aquamarine5.brainspark.chaoxingsignfaker.entity.ChaoxingLocationSignEntity
+import org.aquamarine5.brainspark.chaoxingsignfaker.entity.toChaoxingLocation
+import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.LocalSnackbarHostState
 import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.chaoxingDataStore
-
-const val DONT_SAVE_NEARBY_DISTANCE = 500.0
-
-fun ChaoxingLocationSignEntity.toChaoxingLocation(label: String = address): ChaoxingLocation {
-    return ChaoxingLocation.newBuilder()
-        .setAddress(address)
-        .setLabel(label)
-        .setLatitude(latitude)
-        .setLongitude(longitude)
-        .build()
-}
-
-fun ChaoxingLocation.toChaoxingLocationSignEntity(): ChaoxingLocationSignEntity {
-    return ChaoxingLocationSignEntity(latitude, longitude, address)
-}
+import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.snackbarReport
 
 @Composable
 fun SaveFavoriteLocationDialog(
@@ -60,14 +51,17 @@ fun SaveFavoriteLocationDialog(
     label: String? = null
 ) {
     val context = LocalContext.current
+    val locationRepository = remember(context) { LocationRepository(context.chaoxingDataStore) }
     val coroutineScope = rememberCoroutineScope()
     val hapticFeedback = LocalHapticFeedback.current
     var labelInput by remember(location) {
         mutableStateOf(label?.takeIf { it.isNotBlank() } ?: location.address)
     }
+    var isSaving by remember { mutableStateOf(false) }
     val trimmedLabel = labelInput.trim()
     SnackbarAlertDialog(
         onDismissRequest = {
+            if (isSaving) return@SnackbarAlertDialog
             hapticFeedback.performHapticFeedback(HapticFeedbackType.ContextClick)
             onDismiss()
         },
@@ -91,50 +85,88 @@ fun SaveFavoriteLocationDialog(
                     label = { Text("收藏标签") },
                     supportingText = { Text("仅用于本应用内显示，不会上传到学习通") },
                     singleLine = true,
+                    enabled = !isSaving,
                     modifier = Modifier.fillMaxWidth()
                 )
             }
         },
         confirmButton = {
+            val dialogSnackbarHost = LocalSnackbarHostState.current
             Button(
                 onClick = {
+                    if (isSaving) return@Button
+                    isSaving = true
                     hapticFeedback.performHapticFeedback(HapticFeedbackType.Confirm)
                     val savedLocation = location.toChaoxingLocation(trimmedLabel)
-                    coroutineScope.launch(Dispatchers.IO) {
-                        context.chaoxingDataStore.updateData {
-                            it.toBuilder().addLocations(savedLocation).build()
+                    // 等待落盘后再关闭弹窗，避免弹窗销毁取消内部 rememberCoroutineScope 导致写入丢失。
+                    coroutineScope.launch {
+                        runCatching {
+                            withContext(Dispatchers.IO) {
+                                locationRepository.addFavoriteLocation(savedLocation)
+                            }
+                        }.onSuccess {
+                            onSaveToFavorite(savedLocation)
+                            onDismiss()
+                        }.onFailure { throwable ->
+                            if (throwable is CancellationException) throw throwable
+                            isSaving = false
+                            throwable.snackbarReport(
+                                snackbarHostState = dialogSnackbarHost,
+                                coroutineScope = coroutineScope,
+                                prefixTips = "保存收藏位置失败",
+                                hapticFeedback = hapticFeedback
+                            )
                         }
                     }
-                    onSaveToFavorite(savedLocation)
-                    onDismiss()
                 },
-                enabled = trimmedLabel.isNotBlank()
+                enabled = !isSaving && trimmedLabel.isNotBlank()
             ) {
                 Text("是")
             }
         },
         dismissButton = {
+            val dialogSnackbarHost = LocalSnackbarHostState.current
             Row(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                TextButton(onClick = {
-                    hapticFeedback.performHapticFeedback(HapticFeedbackType.ContextClick)
-                    coroutineScope.launch(Dispatchers.IO) {
-                        context.chaoxingDataStore.updateData {
-                            it.toBuilder()
-                                .addDontSaveNearbyPosition(location.toChaoxingLocation(trimmedLabel.ifBlank { location.address }))
-                                .build()
+                TextButton(
+                    enabled = !isSaving,
+                    onClick = {
+                        if (isSaving) return@TextButton
+                        isSaving = true
+                        hapticFeedback.performHapticFeedback(HapticFeedbackType.ContextClick)
+                        val mutedLocation =
+                            location.toChaoxingLocation(trimmedLabel.ifBlank { location.address })
+                        coroutineScope.launch {
+                            runCatching {
+                                withContext(Dispatchers.IO) {
+                                    locationRepository.addDontSaveNearbyPosition(mutedLocation)
+                                }
+                            }.onSuccess {
+                                onDismiss()
+                            }.onFailure { throwable ->
+                                if (throwable is CancellationException) throw throwable
+                                isSaving = false
+                                throwable.snackbarReport(
+                                    snackbarHostState = dialogSnackbarHost,
+                                    coroutineScope = coroutineScope,
+                                    prefixTips = "保存提醒设置失败",
+                                    hapticFeedback = hapticFeedback
+                                )
+                            }
                         }
                     }
-                    onDismiss()
-                }) {
+                ) {
                     Text("此地点附近不再提醒")
                 }
-                FilledTonalButton(onClick = {
-                    hapticFeedback.performHapticFeedback(HapticFeedbackType.ContextClick)
-                    onDismiss()
-                }) {
+                FilledTonalButton(
+                    enabled = !isSaving,
+                    onClick = {
+                        hapticFeedback.performHapticFeedback(HapticFeedbackType.ContextClick)
+                        onDismiss()
+                    }
+                ) {
                     Text("否")
                 }
             }

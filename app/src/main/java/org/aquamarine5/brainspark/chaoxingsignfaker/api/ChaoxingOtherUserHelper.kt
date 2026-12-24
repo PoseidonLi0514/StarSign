@@ -9,8 +9,6 @@ package org.aquamarine5.brainspark.chaoxingsignfaker.api
 import android.content.Context
 import android.graphics.Bitmap
 import android.net.Uri
-import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.dp
 import androidx.core.graphics.createBitmap
 import androidx.core.graphics.set
 import com.google.zxing.BarcodeFormat
@@ -22,7 +20,6 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl
 import okhttp3.OkHttpClient
-import org.aquamarine5.brainspark.chaoxingsignfaker.components.chaoxingClientInfo
 import org.aquamarine5.brainspark.chaoxingsignfaker.datastore.ChaoxingOtherUserSession
 import org.aquamarine5.brainspark.chaoxingsignfaker.datastore.ChaoxingSignFakerDataStore
 import org.aquamarine5.brainspark.chaoxingsignfaker.datastore.HttpCookie
@@ -108,8 +105,8 @@ object ChaoxingOtherUserHelper {
         return (shorterSide * 0.73).toInt()
     }
 
-    fun getQRCodeDpSize(context: Context): Dp {
-        return (getQRCodeSize(context) / context.resources.displayMetrics.density).toInt().dp
+    fun getQRCodeSizeDp(context: Context): Int {
+        return (getQRCodeSize(context) / context.resources.displayMetrics.density).toInt()
     }
 
     fun checkSharedEntity(dataStore: ChaoxingSignFakerDataStore) =
@@ -199,12 +196,12 @@ object ChaoxingOtherUserHelper {
                 sessionForLogin.uniqueId,
                 sessionForLogin.deviceModel
             )
-            val sessionUserAgent = chaoxingClientInfo.resolveUserAgent(
+            val sessionUserAgent = ChaoxingClientConfig.current.resolveUserAgent(
                 sessionForLogin.uniqueId,
                 sessionForLogin.deviceModel,
                 virtualDeviceProfile
             )
-            val sessionWebViewUserAgent = chaoxingClientInfo.resolveWebViewUserAgent(
+            val sessionWebViewUserAgent = ChaoxingClientConfig.current.resolveWebViewUserAgent(
                 sessionForLogin.uniqueId,
                 sessionForLogin.deviceModel,
                 virtualDeviceProfile
@@ -389,12 +386,12 @@ object ChaoxingOtherUserHelper {
                 sessionUniqueId,
                 sessionDeviceModel
             )
-            val sessionUserAgent = chaoxingClientInfo.resolveUserAgent(
+            val sessionUserAgent = ChaoxingClientConfig.current.resolveUserAgent(
                 sessionUniqueId,
                 sessionDeviceModel,
                 virtualDeviceProfile
             )
-            val sessionWebViewUserAgent = chaoxingClientInfo.resolveWebViewUserAgent(
+            val sessionWebViewUserAgent = ChaoxingClientConfig.current.resolveWebViewUserAgent(
                 sessionUniqueId,
                 sessionDeviceModel,
                 virtualDeviceProfile

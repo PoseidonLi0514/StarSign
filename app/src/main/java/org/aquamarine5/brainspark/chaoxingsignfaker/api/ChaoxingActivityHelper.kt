@@ -69,7 +69,7 @@ object ChaoxingActivityHelper {
                         CoroutineScope(Dispatchers.IO).async(
                             start = CoroutineStart.LAZY
                         ) {
-                            ChaoxingSignHelper.getRedirectDestination(
+                            ChaoxingSignHelper.resolveRedirectTarget(
                                 activity.getLong("id"),
                                 classId,
                                 courseId

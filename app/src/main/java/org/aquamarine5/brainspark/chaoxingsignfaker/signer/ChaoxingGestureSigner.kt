@@ -14,24 +14,24 @@ import okhttp3.Request
 import org.aquamarine5.brainspark.chaoxingsignfaker.api.ChaoxingHttpRequester
 import org.aquamarine5.brainspark.chaoxingsignfaker.entity.ChaoxingLocationSignEntity
 import org.aquamarine5.brainspark.chaoxingsignfaker.entity.ChaoxingLocationSnapshot
+import org.aquamarine5.brainspark.chaoxingsignfaker.entity.ChaoxingSignInput
 import org.aquamarine5.brainspark.chaoxingsignfaker.entity.ChaoxingSignOutEntity
-import org.aquamarine5.brainspark.chaoxingsignfaker.screen.GestureSignDestination
 import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.checkResponseThrowException
 import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.requirePredictable
 
 class ChaoxingGestureSigner(
     client: ChaoxingHttpRequester,
-    private val destination: GestureSignDestination,
+    private val signInput: ChaoxingSignInput,
     baseSignInfo: JSONObject? = null
 ) : ChaoxingSigner(
     client,
-    destination.activeId,
-    destination.classId,
-    destination.courseId,
-    destination.extContent,
+    signInput.activeId,
+    signInput.classId,
+    signInput.courseId,
+    signInput.extContent,
     baseSignInfo,
-    destination.isOldSignVersion,
-    destination.chatId
+    signInput.isOldSignVersion,
+    signInput.chatId
 ) {
     companion object {
         private val URL_CHECK_GESTURE =
@@ -66,8 +66,8 @@ class ChaoxingGestureSigner(
                 jsonResult.getLong("signOutPublishTimeStamp").let { time ->
                     if (time == -1L || time == 4999L) null else time
                 },
-                destination.classId,
-                destination.courseId
+                signInput.classId,
+                signInput.courseId
             )
         }
     }
@@ -115,7 +115,7 @@ class ChaoxingGestureSigner(
         client.newCall(
             Request.Builder().url(
                 URL_SIGN_NO_PARAMETER.newBuilder()
-                    .addQueryParameter("activeId", destination.activeId.toString())
+                    .addQueryParameter("activeId", signInput.activeId.toString())
                     .addCourseIdParameter()
                     .addQueryParameter("uid", client.puid.toString())
                     .addQueryParameter("clientip", "")

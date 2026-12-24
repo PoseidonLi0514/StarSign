@@ -35,10 +35,13 @@ import androidx.compose.ui.text.style.LineBreak
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.launch
 import org.aquamarine5.brainspark.chaoxingsignfaker.R
+import org.aquamarine5.brainspark.chaoxingsignfaker.entity.ChaoxingSignTarget
 import org.aquamarine5.brainspark.chaoxingsignfaker.entity.SignDestination
+import org.aquamarine5.brainspark.chaoxingsignfaker.navigation.toSignDestination
 import org.aquamarine5.brainspark.chaoxingsignfaker.ui.theme.FontGilroy
 import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.LocalSnackbarHostState
 import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.snackbarReport
@@ -48,7 +51,7 @@ internal data class SignActivityPromptItem(
     val timeText: String,
     val activityName: String,
     val iconRes: Int?,
-    val destination: Deferred<SignDestination>
+    val target: Deferred<ChaoxingSignTarget>
 )
 
 /**
@@ -127,9 +130,10 @@ internal fun SignActivityPromptCard(
                             onClick = {
                                 hapticFeedback.performHapticFeedback(HapticFeedbackType.ContextClick)
                                 coroutineScope.launch {
-                                    runCatching { item.destination.await() }
+                                    runCatching { item.target.await().toSignDestination() }
                                         .onSuccess { onNavigateToSignActivity(it) }
                                         .onFailure {
+                                            if (it is CancellationException) throw it
                                             it.snackbarReport(
                                                 snackbarHost,
                                                 coroutineScope,

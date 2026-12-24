@@ -12,8 +12,8 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.Request
+import org.aquamarine5.brainspark.chaoxingsignfaker.api.ChaoxingClientConfig
 import org.aquamarine5.brainspark.chaoxingsignfaker.api.ChaoxingDeviceInfoHelper
-import org.aquamarine5.brainspark.chaoxingsignfaker.components.chaoxingClientInfo
 import java.io.File
 import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
@@ -85,7 +85,7 @@ object UaHeaderDebugLogger {
         nativeUa: String,
         webViewUa: String
     ) {
-        val clientInfo = chaoxingClientInfo
+        val clientInfo = ChaoxingClientConfig.current
         val mode = if (virtualDeviceProfile != null) "virtual" else "local"
         val brand = virtualDeviceProfile?.brand ?: Build.BRAND.orEmpty()
         val model = virtualDeviceProfile?.model ?: deviceModel
@@ -168,7 +168,7 @@ object UaHeaderDebugLogger {
             val content = readAllLogText()
             val runtimeLineCount =
                 if (content.isBlank()) 0 else content.lineSequence().count { it.isNotEmpty() }
-            val clientInfo = chaoxingClientInfo
+            val clientInfo = ChaoxingClientConfig.current
             val header = buildString {
                 appendLine("# StarSign UA & WebView Header Routing Debug Log")
                 appendLine("# ExportedAt: ${LocalDateTime.now().format(timeFormatter)}")
@@ -234,7 +234,7 @@ object UaHeaderDebugLogger {
             if (throwable is CancellationException) throw throwable
             return "# --- Stored Accounts Snapshot Failed: ${throwable.javaClass.simpleName}: ${throwable.message} ---\n\n"
         }
-        val clientInfo = chaoxingClientInfo
+        val clientInfo = ChaoxingClientConfig.current
         return buildString {
             appendLine("# --- Stored Accounts Snapshot (self + ${dataStore.otherUsersList.size} otherUsers) ---")
             val loginSession = dataStore.loginSession

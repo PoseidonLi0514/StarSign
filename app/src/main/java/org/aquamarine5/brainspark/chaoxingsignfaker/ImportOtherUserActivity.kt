@@ -8,6 +8,7 @@ package org.aquamarine5.brainspark.chaoxingsignfaker
 
 import android.content.Intent
 import android.os.Bundle
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -41,11 +42,14 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.CancellationException
+import org.aquamarine5.brainspark.chaoxingsignfaker.api.ChaoxingHttpClient
 import org.aquamarine5.brainspark.chaoxingsignfaker.api.ChaoxingOtherUserHelper
 import org.aquamarine5.brainspark.chaoxingsignfaker.data.settings.AppPreferences
 import org.aquamarine5.brainspark.chaoxingsignfaker.data.settings.SettingsRepository
 import org.aquamarine5.brainspark.chaoxingsignfaker.entity.ChaoxingImportOtherUserResultStatus
 import org.aquamarine5.brainspark.chaoxingsignfaker.entity.ChaoxingOtherUserSharedEntity
+import org.aquamarine5.brainspark.chaoxingsignfaker.shell.AppClientConfig
 import org.aquamarine5.brainspark.chaoxingsignfaker.ui.theme.StarSignTheme
 import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.chaoxingDataStore
 import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.toastReport
@@ -61,6 +65,11 @@ class ImportOtherUserActivity : ComponentActivity() {
             val appPreferences by remember(settingsRepository) {
                 settingsRepository.preferences
             }.collectAsState(initial = AppPreferences())
+            LaunchedEffect(Unit) {
+                ChaoxingHttpClient.warningMessages.collect { message ->
+                    Toast.makeText(applicationContext, message, Toast.LENGTH_LONG).show()
+                }
+            }
             StarSignTheme(dynamicColor = appPreferences.isUseDynamicColor) {
             Scaffold { innerPadding ->
                 Column(
@@ -116,6 +125,9 @@ class ImportOtherUserActivity : ComponentActivity() {
                                         LaunchedEffect(Unit) {
                                             isLoading = true
                                             runCatching {
+                                                AppClientConfig.bindFromPreferences(
+                                                    settingsRepository.readSnapshot().preferences
+                                                )
                                                 ChaoxingOtherUserHelper.saveOtherUser(
                                                     this@ImportOtherUserActivity,
                                                     ChaoxingOtherUserSharedEntity(
@@ -132,6 +144,7 @@ class ImportOtherUserActivity : ComponentActivity() {
                                                 isSuccess = true
                                                 isLoading = false
                                             }.onFailure { failure ->
+                                                if (failure is CancellationException) throw failure
                                                 errorTips =
                                                     failure.message ?: failure.localizedMessage
                                                             ?: "导入失败，请重试"

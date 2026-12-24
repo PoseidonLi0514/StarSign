@@ -7,32 +7,26 @@
 package org.aquamarine5.brainspark.chaoxingsignfaker.components
 
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.MutableState
-import androidx.compose.ui.Alignment
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import org.aquamarine5.brainspark.chaoxingsignfaker.R
+import org.aquamarine5.brainspark.chaoxingsignfaker.data.settings.AppTooltipKey
+import org.aquamarine5.brainspark.chaoxingsignfaker.data.settings.TooltipRepository
 import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.chaoxingDataStore
 
 @Composable
 fun FaceRecognitionNewFeatureTips(isDisplayNewFeature: MutableState<Boolean>) {
+    val context = LocalContext.current
+    val tooltipRepository = remember(context) { TooltipRepository(context.chaoxingDataStore) }
     Column {
         CommonCardTip(
             icon = R.drawable.ic_scan_face,
@@ -40,7 +34,6 @@ fun FaceRecognitionNewFeatureTips(isDisplayNewFeature: MutableState<Boolean>) {
             text = "感谢 @miloce 提供人脸识别技术支持。\n拍摄或上传人脸识别照片时，请选择竖屏正脸睁眼照片。",
             modifier = Modifier.zIndex(1f)
         )
-        val context = LocalContext.current
         NewFeatureTipsCard(
             isDisplayNewFeature,
             tipsContent = {
@@ -52,12 +45,7 @@ fun FaceRecognitionNewFeatureTips(isDisplayNewFeature: MutableState<Boolean>) {
             },
             modifier = Modifier.padding(0.dp, 1.dp)
         ) {
-            context.chaoxingDataStore.updateData {
-                it.toBuilder().setLearntTooltips(
-                    it.learntTooltips.toBuilder().setSaveFaceRecognitionImagesToLocal(true)
-                        .build()
-                ).build()
-            }
+            tooltipRepository.markLearnt(AppTooltipKey.SAVE_FACE_RECOGNITION_IMAGES_TO_LOCAL)
         }
     }
 }

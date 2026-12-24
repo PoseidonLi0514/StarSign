@@ -7,7 +7,6 @@
 package org.aquamarine5.brainspark.chaoxingsignfaker.components
 
 import android.graphics.Bitmap
-import androidx.activity.compose.LocalActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -62,6 +61,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -84,12 +84,13 @@ import com.google.accompanist.permissions.ExperimentalPermissionsApi
 import com.google.accompanist.permissions.PermissionStatus
 import com.google.accompanist.permissions.rememberPermissionState
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.aquamarine5.brainspark.chaoxingsignfaker.R
+import org.aquamarine5.brainspark.chaoxingsignfaker.data.settings.AppTooltipKey
+import org.aquamarine5.brainspark.chaoxingsignfaker.data.settings.TooltipRepository
+import org.aquamarine5.brainspark.chaoxingsignfaker.data.settings.isLearnt
 import org.aquamarine5.brainspark.chaoxingsignfaker.ui.theme.FontGilroy
 import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.ChaoxingPredictableException
 import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.LocalSnackbarHostState
@@ -99,6 +100,7 @@ import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.decodePhotoBitmap
 import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.readJpegBytes
 import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.scaleDownToMaxDimension
 import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.snackbarReport
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.coroutines.cancellation.CancellationException
 import kotlin.time.Duration.Companion.milliseconds
 
@@ -115,6 +117,10 @@ fun CameraComponent(
     val hapticFeedback = LocalHapticFeedback.current
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
+    val tooltipRepository = remember(context) { TooltipRepository(context.chaoxingDataStore) }
+    val latestOnPictureResult by rememberUpdatedState(onPictureResult)
+    val latestOnNextPhoto by rememberUpdatedState(onNextPhoto)
+
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -122,158 +128,257 @@ fun CameraComponent(
     ) {
         val snackbarHost = LocalSnackbarHostState.current
         if (cameraPermission.status == PermissionStatus.Granted) {
-            val application = LocalActivity.current!!
-            val future = remember { ProcessCameraProvider.getInstance(application) }
+            val appContext = remember(context) { context.applicationContext }
+            val cameraExecutor = remember(appContext) { ContextCompat.getMainExecutor(appContext) }
+            val future = remember(appContext) { ProcessCameraProvider.getInstance(appContext) }
             val imageCapture = remember { ImageCapture.Builder().build() }
-            val previewView = remember { PreviewView(application) }
+            val previewView = remember(context) { PreviewView(context) }
             val preview = remember { Preview.Builder().build() }
             var takeImage by remember { mutableStateOf<Bitmap?>(null) }
             val takeProcessedImage by remember(takeImage) {
                 derivedStateOf { takeImage?.asImageBitmap() }
             }
-            var isBackCamera = remember { isDefaultBackCamera }
+            var isBackCamera by remember(isDefaultBackCamera) {
+                mutableStateOf(isDefaultBackCamera)
+            }
             val lifecycleOwner = LocalLifecycleOwner.current
             val photoList = remember { mutableListOf<Bitmap>() }
+            var lastPictureCount by remember { mutableIntStateOf(pictureCount) }
             var needTakePictureCount by remember { mutableIntStateOf(pictureCount) }
             var isPictureResultDelivered by remember { mutableStateOf(false) }
             var isCapturing by remember { mutableStateOf(false) }
+            val isComponentActive = remember { AtomicBoolean(true) }
+
+            fun Bitmap.recycleSafely() {
+                if (!isRecycled) {
+                    runCatching { recycle() }
+                }
+            }
+
+            fun clearUndeliveredPhotos() {
+                if (!isPictureResultDelivered) {
+                    photoList.forEach { it.recycleSafely() }
+                }
+                photoList.clear()
+            }
+
+            DisposableEffect(Unit) {
+                isComponentActive.set(true)
+                onDispose {
+                    isComponentActive.set(false)
+                    takeImage = null
+                    clearUndeliveredPhotos()
+                }
+            }
+
             LaunchedEffect(pictureCount) {
-                if (pictureCount != needTakePictureCount) {
-                    photoList.clear()
+                if (pictureCount != lastPictureCount) {
+                    clearUndeliveredPhotos()
+                    lastPictureCount = pictureCount
                     needTakePictureCount = pictureCount
                     isPictureResultDelivered = false
                 }
             }
-            DisposableEffect(lifecycleOwner) {
-                future.addListener({
-                    val cameraProvider = future.get()
-                    cameraProvider.unbindAll()
-                    preview.surfaceProvider = previewView.surfaceProvider
-                    cameraProvider.bindToLifecycle(
-                        lifecycleOwner,
-                        if (isBackCamera) CameraSelector.DEFAULT_BACK_CAMERA else CameraSelector.DEFAULT_FRONT_CAMERA,
-                        preview,
-                        imageCapture
-                    )
-                }, ContextCompat.getMainExecutor(application))
 
-                onDispose {
-                    future.get().unbindAll()
+            LaunchedEffect(takeImage) {
+                if (takeImage != null) {
+                    delay(500.milliseconds)
+                    takeImage = null
                 }
             }
+
+            // 单所有权相机绑定：前后摄切换通过 isBackCamera 键驱动重绑，销毁前使用 isDisposed 拦截延迟回调。
+            DisposableEffect(lifecycleOwner, isBackCamera) {
+                var isDisposed = false
+                var boundProvider: ProcessCameraProvider? = null
+                future.addListener({
+                    if (isDisposed || !isComponentActive.get()) return@addListener
+                    runCatching {
+                        val cameraProvider = future.get()
+                        if (isDisposed || !isComponentActive.get()) return@runCatching
+                        boundProvider = cameraProvider
+                        cameraProvider.unbindAll()
+                        preview.surfaceProvider = previewView.surfaceProvider
+                        cameraProvider.bindToLifecycle(
+                            lifecycleOwner,
+                            if (isBackCamera) {
+                                CameraSelector.DEFAULT_BACK_CAMERA
+                            } else {
+                                CameraSelector.DEFAULT_FRONT_CAMERA
+                            },
+                            preview,
+                            imageCapture
+                        )
+                    }.onFailure {
+                        it.snackbarReport(
+                            snackbarHost,
+                            coroutineScope,
+                            "相机初始化失败",
+                            hapticFeedback
+                        )
+                    }
+                }, cameraExecutor)
+
+                onDispose {
+                    isDisposed = true
+                    // 仅解绑当前组件持有的用例，避免 400ms 退场动画期间误杀刚挂载的新相机/扫码会话。
+                    runCatching {
+                        val provider = boundProvider ?: if (future.isDone) future.get() else null
+                        provider?.unbind(preview, imageCapture)
+                    }
+                    preview.surfaceProvider = null
+                }
+            }
+
             AndroidView(
                 factory = { previewView },
                 modifier = Modifier.fillMaxSize()
             )
-            var job: Job? = remember { null }
 
-            fun addCapturedPhoto(bitmap: Bitmap) {
-                if (isPictureResultDelivered || photoList.size >= pictureCount) return
+            fun addCapturedPhoto(bitmap: Bitmap): Boolean {
+                if (!isComponentActive.get() || isPictureResultDelivered || photoList.size >= pictureCount) {
+                    bitmap.recycleSafely()
+                    return false
+                }
                 photoList.add(bitmap)
-                job?.cancel()
                 takeImage = bitmap
                 needTakePictureCount = pictureCount - photoList.size
                 hapticFeedback.performHapticFeedback(HapticFeedbackType.ContextClick)
                 if (needTakePictureCount <= 0) {
                     isPictureResultDelivered = true
-                    onPictureResult(photoList.toList())
+                    latestOnPictureResult(photoList.toList())
                 } else {
-                    onNextPhoto?.invoke()
+                    latestOnNextPhoto?.invoke()
                 }
+                return true
             }
+
             Box(modifier = Modifier.align(Alignment.Center)) {
                 AnimatedContent(
                     takeProcessedImage,
                     modifier = Modifier.zIndex(2f),
                     transitionSpec = {
                         (fadeIn(animationSpec = tween(220, delayMillis = 90)) +
-                                scaleIn(
-                                    initialScale = 0.96f,
-                                    animationSpec = tween(220, delayMillis = 90)
-                                ) +
-                                slideInHorizontally(
-                                    animationSpec = tween(220, delayMillis = 90),
-                                    initialOffsetX = { -it / 4 })
-                                )
+                            scaleIn(
+                                initialScale = 0.96f,
+                                animationSpec = tween(220, delayMillis = 90)
+                            ) +
+                            slideInHorizontally(
+                                animationSpec = tween(220, delayMillis = 90),
+                                initialOffsetX = { -it / 4 }
+                            ))
                             .togetherWith(
                                 fadeOut(animationSpec = tween(180)) + slideOutHorizontally(
                                     animationSpec = tween(180),
                                     targetOffsetX = { it / 4 }
-                                ))
-                    }) {
-                    if (it != null) {
+                                )
+                            )
+                    }
+                ) { processedImage ->
+                    if (processedImage != null) {
                         Box(
                             modifier = Modifier
                                 .fillMaxSize(0.8f)
                                 .border(4.dp, Color.White, RectangleShape)
                         ) {
-                            Image(
-                                it,
-                                null
-                            )
-                        }
-                    }
-                    LaunchedEffect(it) {
-                        job = launch {
-                            delay(500.milliseconds)
-                            takeImage = null
+                            Image(processedImage, null)
                         }
                     }
                 }
             }
+
             val gallerySingle = rememberLauncherForActivityResult(
                 contract = ActivityResultContracts.PickVisualMedia(),
                 onResult = { uri ->
-                    if (uri == null) return@rememberLauncherForActivityResult
-                    runCatching {
-                        val image = application.contentResolver.decodePhotoBitmap(uri)
-                            ?.scaleDownToMaxDimension()
-                            ?: error("无法读取图片")
-                        addCapturedPhoto(image)
-                    }.onFailure {
-                        it.snackbarReport(
-                            snackbarHost,
-                            coroutineScope,
-                            "选择图片失败",
-                            hapticFeedback
-                        )
-                        hapticFeedback.performHapticFeedback(HapticFeedbackType.Reject)
+                    if (uri == null || !isComponentActive.get()) return@rememberLauncherForActivityResult
+                    coroutineScope.launch(Dispatchers.IO) {
+                        val decoded = runCatching {
+                            appContext.contentResolver.decodePhotoBitmap(uri)
+                                ?.scaleDownToMaxDimension()
+                                ?: throw ChaoxingPredictableException("无法读取图片")
+                        }.onFailure {
+                            if (it is CancellationException) throw it
+                        }
+                        var isTransferred = false
+                        try {
+                            withContext(Dispatchers.Main) {
+                                if (!isComponentActive.get()) return@withContext
+                                decoded.onSuccess { bitmap ->
+                                    isTransferred = true
+                                    addCapturedPhoto(bitmap)
+                                }.onFailure {
+                                    it.snackbarReport(
+                                        snackbarHost,
+                                        coroutineScope,
+                                        "选择图片失败",
+                                        hapticFeedback
+                                    )
+                                }
+                            }
+                        } finally {
+                            if (!isTransferred) {
+                                decoded.getOrNull()?.recycleSafely()
+                            }
+                        }
                     }
                 }
             )
             val galleryMultiple = rememberLauncherForActivityResult(
                 contract = ActivityResultContracts.PickMultipleVisualMedia(),
                 onResult = { uris ->
-                    if (uris.isEmpty()) return@rememberLauncherForActivityResult
-                    runCatching {
-                        uris.forEach { uri ->
-                            val image = application.contentResolver.decodePhotoBitmap(uri)
-                                ?.scaleDownToMaxDimension()
-                                ?: throw ChaoxingPredictableException("无法读取图片")
-                            addCapturedPhoto(image)
+                    if (uris.isEmpty() || !isComponentActive.get()) return@rememberLauncherForActivityResult
+                    coroutineScope.launch(Dispatchers.IO) {
+                        val decodedBitmaps = mutableListOf<Bitmap>()
+                        val decodedList = runCatching {
+                            uris.forEach { uri ->
+                                val bitmap = appContext.contentResolver.decodePhotoBitmap(uri)
+                                    ?.scaleDownToMaxDimension()
+                                    ?: throw ChaoxingPredictableException("无法读取图片")
+                                decodedBitmaps.add(bitmap)
+                            }
+                            decodedBitmaps.toList()
+                        }.onFailure {
+                            decodedBitmaps.forEach { bitmap -> bitmap.recycleSafely() }
+                            decodedBitmaps.clear()
+                            if (it is CancellationException) throw it
                         }
-                    }.onFailure {
-                        it.snackbarReport(
-                            snackbarHost,
-                            coroutineScope,
-                            "选择图片失败",
-                            hapticFeedback
-                        )
-                        hapticFeedback.performHapticFeedback(HapticFeedbackType.Reject)
+                        var isTransferred = false
+                        try {
+                            withContext(Dispatchers.Main) {
+                                if (!isComponentActive.get()) return@withContext
+                                decodedList.onSuccess { bitmaps ->
+                                    isTransferred = true
+                                    bitmaps.forEach { addCapturedPhoto(it) }
+                                }.onFailure {
+                                    it.snackbarReport(
+                                        snackbarHost,
+                                        coroutineScope,
+                                        "选择图片失败",
+                                        hapticFeedback
+                                    )
+                                }
+                            }
+                        } finally {
+                            if (!isTransferred) {
+                                decodedList.getOrNull()?.forEach { bitmap -> bitmap.recycleSafely() }
+                            }
+                        }
                     }
                 }
             )
+
             val tooltipState = rememberTooltipState(isPersistent = true)
             var tooltipText by remember { mutableStateOf("") }
             LaunchedEffect(Unit) {
-                context.chaoxingDataStore.data.first().learntTooltips.let {
-                    if (!it.cameraSelectedMultipleImagesFromGallery && pictureCount > 1) {
-                        tooltipText = "点击可以从图库选择多张图片，一次就可以上传完毕"
-                        tooltipState.show()
-                    } else if (!it.cameraSelectedFromGallery) {
-                        tooltipText = "点击可以从图库选择现有图片"
-                        tooltipState.show()
-                    }
+                val learnt = tooltipRepository.readLearntTooltips()
+                if (!learnt.isLearnt(AppTooltipKey.CAMERA_SELECTED_MULTIPLE_IMAGES_FROM_GALLERY) &&
+                    pictureCount > 1
+                ) {
+                    tooltipText = "点击可以从图库选择多张图片，一次就可以上传完毕"
+                    tooltipState.show()
+                } else if (!learnt.isLearnt(AppTooltipKey.CAMERA_SELECTED_FROM_GALLERY)) {
+                    tooltipText = "点击可以从图库选择现有图片"
+                    tooltipState.show()
                 }
             }
             Box(modifier = Modifier.fillMaxSize()) {
@@ -290,12 +395,13 @@ fun CameraComponent(
                         positionProvider = TooltipDefaults.rememberTooltipPositionProvider(
                             TooltipAnchorPosition.Start,
                             13.dp
-                        ), modifier = Modifier.zIndex(2f), hasAction = true,
+                        ),
+                        modifier = Modifier.zIndex(2f),
+                        hasAction = true,
                         tooltip = {
                             RichTooltip(
-                                maxWidth = 200.dp, caretShape = TooltipDefaults.caretShape(
-                                    DpSize(14.dp, 7.dp)
-                                )
+                                maxWidth = 200.dp,
+                                caretShape = TooltipDefaults.caretShape(DpSize(14.dp, 7.dp))
                             ) {
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
@@ -310,20 +416,15 @@ fun CameraComponent(
                                         onClick = {
                                             tooltipState.dismiss()
                                             coroutineScope.launch(Dispatchers.IO) {
-                                                context.chaoxingDataStore.updateData {
-                                                    it.toBuilder().setLearntTooltips(
-                                                        it.learntTooltips.toBuilder()
-                                                            .setCameraSelectedFromGallery(
-                                                                true
-                                                            )
-                                                            .apply {
-                                                                if (pictureCount > 1)
-                                                                    setCameraSelectedMultipleImagesFromGallery(
-                                                                        true
-                                                                    )
-                                                            }
-                                                            .build()
-                                                    ).build()
+                                                if (pictureCount > 1) {
+                                                    tooltipRepository.markLearnt(
+                                                        AppTooltipKey.CAMERA_SELECTED_FROM_GALLERY,
+                                                        AppTooltipKey.CAMERA_SELECTED_MULTIPLE_IMAGES_FROM_GALLERY
+                                                    )
+                                                } else {
+                                                    tooltipRepository.markLearnt(
+                                                        AppTooltipKey.CAMERA_SELECTED_FROM_GALLERY
+                                                    )
                                                 }
                                             }
                                         },
@@ -335,7 +436,6 @@ fun CameraComponent(
                                         )
                                     }
                                 }
-
                             }
                         },
                         state = tooltipState
@@ -344,7 +444,7 @@ fun CameraComponent(
                         Column {
                             FloatingActionButton(onClick = {
                                 hapticFeedback.performHapticFeedback(HapticFeedbackType.ContextClick)
-                                if (isMultipleImageButton)
+                                if (isMultipleImageButton) {
                                     galleryMultiple.launch(
                                         PickVisualMediaRequest(
                                             ActivityResultContracts.PickVisualMedia.ImageOnly,
@@ -352,16 +452,16 @@ fun CameraComponent(
                                             maxItems = needTakePictureCount
                                         )
                                     )
-                                else
+                                } else {
                                     gallerySingle.launch(
                                         PickVisualMediaRequest(
                                             ActivityResultContracts.PickVisualMedia.ImageOnly
                                         )
                                     )
+                                }
                             }) {
-
-                                Crossfade(isMultipleImageButton) {
-                                    if (it) {
+                                Crossfade(isMultipleImageButton) { isMultiple ->
+                                    if (isMultiple) {
                                         Icon(
                                             painterResource(R.drawable.ic_images),
                                             null,
@@ -375,12 +475,9 @@ fun CameraComponent(
                                         )
                                     }
                                 }
-
                             }
                         }
                     }
-
-
                 }
             }
             Box(
@@ -391,16 +488,7 @@ fun CameraComponent(
             ) {
                 IconButton(onClick = {
                     hapticFeedback.performHapticFeedback(HapticFeedbackType.ContextClick)
-                    future.get().let {
-                        it.unbindAll()
-                        it.bindToLifecycle(
-                            lifecycleOwner,
-                            if (isBackCamera) CameraSelector.DEFAULT_FRONT_CAMERA else CameraSelector.DEFAULT_BACK_CAMERA,
-                            preview,
-                            imageCapture
-                        )
-                    }
-                    isBackCamera = isBackCamera.not()
+                    isBackCamera = !isBackCamera
                 }) {
                     Icon(painterResource(R.drawable.ic_switch_camera), null, tint = Color.White)
                 }
@@ -416,15 +504,18 @@ fun CameraComponent(
             }
             Surface(
                 onClick = {
-                    if (isCapturing || isPictureResultDelivered) return@Surface
+                    if (isCapturing || isPictureResultDelivered || !isComponentActive.get()) {
+                        return@Surface
+                    }
                     isCapturing = true
                     imageCapture.takePicture(
-                        ContextCompat.getMainExecutor(application),
+                        cameraExecutor,
                         object : ImageCapture.OnImageCapturedCallback() {
                             override fun onCaptureSuccess(image: ImageProxy) {
                                 val jpegBytes = runCatching {
                                     image.use { it.readJpegBytes() }
                                 }.getOrElse {
+                                    if (!isComponentActive.get()) return
                                     isCapturing = false
                                     it.snackbarReport(
                                         snackbarHost,
@@ -434,26 +525,40 @@ fun CameraComponent(
                                     )
                                     return
                                 }
+                                if (!isComponentActive.get()) return
                                 coroutineScope.launch(Dispatchers.IO) {
                                     val result = runCatching {
                                         jpegBytes.decodeCapturedBitmap().scaleDownToMaxDimension()
+                                    }.onFailure {
+                                        if (it is CancellationException) throw it
                                     }
-                                    withContext(Dispatchers.Main) {
-                                        isCapturing = false
-                                        result.onSuccess { addCapturedPhoto(it) }.onFailure {
-                                            if (it is CancellationException) throw it
-                                            it.snackbarReport(
-                                                snackbarHost,
-                                                coroutineScope,
-                                                "照片解析失败，请重新拍摄",
-                                                hapticFeedback
-                                            )
+                                    var isTransferred = false
+                                    try {
+                                        withContext(Dispatchers.Main) {
+                                            if (!isComponentActive.get()) return@withContext
+                                            isCapturing = false
+                                            result.onSuccess { bitmap ->
+                                                isTransferred = true
+                                                addCapturedPhoto(bitmap)
+                                            }.onFailure {
+                                                it.snackbarReport(
+                                                    snackbarHost,
+                                                    coroutineScope,
+                                                    "照片解析失败，请重新拍摄",
+                                                    hapticFeedback
+                                                )
+                                            }
+                                        }
+                                    } finally {
+                                        if (!isTransferred) {
+                                            result.getOrNull()?.recycleSafely()
                                         }
                                     }
                                 }
                             }
 
                             override fun onError(exception: ImageCaptureException) {
+                                if (!isComponentActive.get()) return
                                 isCapturing = false
                                 exception.snackbarReport(
                                     snackbarHost,
@@ -464,29 +569,33 @@ fun CameraComponent(
                                 hapticFeedback.performHapticFeedback(HapticFeedbackType.Reject)
                                 super.onError(exception)
                             }
-                        })
-                }, color = Color.White,
+                        }
+                    )
+                },
+                color = Color.White,
                 shape = CircleShape,
                 modifier = Modifier
                     .padding(18.dp, 100.dp)
                     .size(70.dp)
                     .align(Alignment.BottomCenter)
             ) {
-                if (pictureCount > 1)
+                if (pictureCount > 1) {
                     Column(
                         modifier = Modifier.fillMaxSize(),
                         verticalArrangement = Arrangement.Center,
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
-                        Crossfade(needTakePictureCount) {
+                        Crossfade(needTakePictureCount) { remaining ->
                             Text(
-                                text = it.toString(),
-                                color = Color.Black, fontSize = 32.sp,
+                                text = remaining.toString(),
+                                color = Color.Black,
+                                fontSize = 32.sp,
                                 textAlign = TextAlign.Center,
                                 fontFamily = FontGilroy
                             )
                         }
                     }
+                }
             }
         } else {
             Column(

@@ -1,0 +1,209 @@
+/*
+ * Copyright (c) 2026, @aquamarine5 (@海蓝色的咕咕鸽). All Rights Reserved.
+ * Author: aquamarine5@163.com (Github: https://github.com/aquamarine5) and Brainspark (previously RenegadeCreation)
+ * Repository: https://github.com/aquamarine5/ChaoxingSignFaker
+ */
+
+package org.aquamarine5.brainspark.chaoxingsignfaker.feature.sign
+
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import org.aquamarine5.brainspark.chaoxingsignfaker.entity.ChaoxingSignStatus
+import org.aquamarine5.brainspark.chaoxingsignfaker.signer.ChaoxingSignEvent
+import org.aquamarine5.brainspark.chaoxingsignfaker.signer.SignHapticType
+import java.util.concurrent.atomic.AtomicLong
+
+/**
+ * 一次性 UI 副作用队列条目：通过单调递增 [id] 确保每条提示或触感仅被消费一次，不随重组重放。
+ */
+sealed interface SignUiEffect {
+    val id: Long
+
+    data class Haptic(
+        override val id: Long,
+        val type: SignHapticType
+    ) : SignUiEffect
+
+    data class SnackbarMessage(
+        override val id: Long,
+        val message: String,
+        val haptic: SignHapticType? = null
+    ) : SignUiEffect
+
+    data class ErrorReport(
+        override val id: Long,
+        val throwable: Throwable,
+        val prefix: String
+    ) : SignUiEffect
+}
+
+data class SignExecutionUiState(
+    val statuses: List<ChaoxingSignStatus> = listOf(ChaoxingSignStatus()),
+    val currentTarget: Int? = null,
+    val pendingEffects: List<SignUiEffect> = emptyList()
+)
+
+/**
+ * 签到页面共用的纯 Kotlin 状态持有者：
+ * 承接 [ChaoxingSignEvent] 归约只读状态列表，并将 Snackbar/触感反馈排入一次性副作用队列。
+ */
+class SignExecutionStateHolder(
+    initialSelfStatus: ChaoxingSignStatus = ChaoxingSignStatus()
+) {
+    private val nextEffectId = AtomicLong(1L)
+    private val _uiState = MutableStateFlow(
+        SignExecutionUiState(statuses = listOf(initialSelfStatus))
+    )
+    val uiState: StateFlow<SignExecutionUiState> = _uiState.asStateFlow()
+
+    val statuses: List<ChaoxingSignStatus>
+        get() = _uiState.value.statuses
+
+    fun initializeStatuses(otherUserCount: Int, isCurrentAlreadySigned: Boolean) {
+        _uiState.update { state ->
+            val currentSelf = state.statuses.firstOrNull() ?: ChaoxingSignStatus()
+            val hasSelfProgressed =
+                currentSelf.isLoading || currentSelf.isSuccess != null || currentSelf.error.isNotEmpty()
+            val selfStatus = when {
+                isCurrentAlreadySigned -> currentSelf.copy(isSuccess = true)
+                hasSelfProgressed -> currentSelf
+                else -> currentSelf.copy(isSuccess = null)
+            }
+            val resized = List(1 + otherUserCount.coerceAtLeast(0)) { index ->
+                if (index == 0) selfStatus else ChaoxingSignStatus()
+            }
+            state.copy(statuses = resized)
+        }
+    }
+
+    fun markRetrying(statusIndex: Int) {
+        updateStatusAt(statusIndex) { it.asRetrying() }
+    }
+
+    fun clearObsoleteSession(statusIndex: Int) {
+        updateStatusAt(statusIndex) { it.withObsoleteSessionCleared() }
+    }
+
+    fun clearPendingLoading() {
+        _uiState.update { state ->
+            state.copy(
+                statuses = state.statuses.map { it.asLoadingCleared() },
+                currentTarget = null
+            )
+        }
+    }
+
+    fun isTargetSucceeded(statusIndex: Int): Boolean =
+        _uiState.value.statuses.getOrNull(statusIndex)?.isSuccess == true
+
+    fun hasAnySucceeded(): Boolean =
+        _uiState.value.statuses.any { it.isSuccess == true }
+
+    fun applyEvent(event: ChaoxingSignEvent) {
+        when (event) {
+            is ChaoxingSignEvent.StatusLoading -> {
+                updateStatusAt(event.statusIndex) { it.asLoading() }
+            }
+
+            is ChaoxingSignEvent.StatusLoadingCleared -> {
+                updateStatusAt(event.statusIndex) { it.asLoadingCleared() }
+            }
+
+            is ChaoxingSignEvent.StatusSucceeded -> {
+                val hapticType = if (event.isLate) SignHapticType.REJECT else SignHapticType.CONFIRM
+                val effect = SignUiEffect.Haptic(nextEffectId.getAndIncrement(), hapticType)
+                _uiState.update { state ->
+                    val updatedStatuses = state.statuses.updateIndex(event.statusIndex) { current ->
+                        if (event.isLate) {
+                            current.asSuccessForLate(event.isCaptchaResolvedByModel)
+                        } else {
+                            current.asSuccess(event.isCaptchaResolvedByModel)
+                        }
+                    }
+                    state.copy(
+                        statuses = updatedStatuses,
+                        pendingEffects = state.pendingEffects + effect
+                    )
+                }
+            }
+
+            is ChaoxingSignEvent.StatusFailed -> {
+                updateStatusAt(event.statusIndex) { current ->
+                    current.asFailed(
+                        throwable = event.throwable,
+                        isMarkObsoleteSession = event.isSessionObsoleted
+                    )
+                }
+            }
+
+            is ChaoxingSignEvent.CurrentTargetChanged -> {
+                _uiState.update { it.copy(currentTarget = event.target) }
+            }
+
+            is ChaoxingSignEvent.SnackbarMessage -> {
+                val effect = SignUiEffect.SnackbarMessage(
+                    id = nextEffectId.getAndIncrement(),
+                    message = event.message,
+                    haptic = event.haptic
+                )
+                _uiState.update { it.copy(pendingEffects = it.pendingEffects + effect) }
+            }
+
+            is ChaoxingSignEvent.ErrorReport -> {
+                val effect = SignUiEffect.ErrorReport(
+                    id = nextEffectId.getAndIncrement(),
+                    throwable = event.throwable,
+                    prefix = event.prefix
+                )
+                _uiState.update { it.copy(pendingEffects = it.pendingEffects + effect) }
+            }
+
+            is ChaoxingSignEvent.DeselectTarget,
+            is ChaoxingSignEvent.FaceOutcome,
+            is ChaoxingSignEvent.AllFinished -> Unit
+        }
+    }
+
+    /**
+     * 原子消费指定 [effectId] 对应的一次性副作用；若已消费或不存在则返回 null。
+     */
+    fun consumeEffect(effectId: Long): SignUiEffect? {
+        var consumed: SignUiEffect? = null
+        _uiState.update { state ->
+            val target = state.pendingEffects.firstOrNull { it.id == effectId }
+            if (target == null) {
+                consumed = null
+                state
+            } else {
+                consumed = target
+                state.copy(pendingEffects = state.pendingEffects.filterNot { it.id == effectId })
+            }
+        }
+        return consumed
+    }
+
+    private fun updateStatusAt(
+        statusIndex: Int,
+        transform: (ChaoxingSignStatus) -> ChaoxingSignStatus
+    ) {
+        _uiState.update { state ->
+            if (statusIndex !in state.statuses.indices) {
+                state
+            } else {
+                state.copy(statuses = state.statuses.updateIndex(statusIndex, transform))
+            }
+        }
+    }
+
+    private fun List<ChaoxingSignStatus>.updateIndex(
+        index: Int,
+        transform: (ChaoxingSignStatus) -> ChaoxingSignStatus
+    ): List<ChaoxingSignStatus> {
+        if (index !in indices) return this
+        return toMutableList().apply {
+            this[index] = transform(this[index])
+        }
+    }
+}

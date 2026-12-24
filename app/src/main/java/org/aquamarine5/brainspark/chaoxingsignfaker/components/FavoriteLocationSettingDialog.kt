@@ -6,7 +6,6 @@
 
 package org.aquamarine5.brainspark.chaoxingsignfaker.components
 
-import android.content.Context
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -32,41 +31,32 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.snapshots.SnapshotStateList
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.baidu.mapapi.map.Marker
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
 import org.aquamarine5.brainspark.chaoxingsignfaker.R
 import org.aquamarine5.brainspark.chaoxingsignfaker.datastore.ChaoxingLocation
-import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.MARKER_BUNDLE_ADDRESS
-import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.MARKER_BUNDLE_LABEL
-import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.chaoxingDataStore
-import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.markerTitleOptions
+import org.aquamarine5.brainspark.chaoxingsignfaker.entity.sameCoordinatesAs
 
+/**
+ * 收藏签到位置管理弹窗（纯 UI）：只接收只读列表与业务回调，不再直接操作地图 Marker 或 DataStore。
+ */
 @Composable
 fun FavoriteLocationSettingDialog(
-    favoriteLocations: SnapshotStateList<ChaoxingLocation>,
+    favoriteLocations: List<ChaoxingLocation>,
     onDismiss: () -> Unit,
     onSelectLocation: (ChaoxingLocation) -> Unit = {},
+    onUpdateLocation: (target: ChaoxingLocation, newLabel: String, newAddress: String) -> Unit = { _, _, _ -> },
     onDeleteLocation: (ChaoxingLocation) -> Unit = {},
-    favoriteLocationMarkers: MutableList<Marker> = mutableListOf(),
     selectedLocation: ChaoxingLocation? = null
 ) {
-    val context = LocalContext.current
-    val coroutineScope = rememberCoroutineScope()
     val hapticFeedback = LocalHapticFeedback.current
     var selected by remember(selectedLocation) { mutableStateOf(selectedLocation) }
     var editingLocation by remember { mutableStateOf<ChaoxingLocation?>(null) }
@@ -97,7 +87,7 @@ fun FavoriteLocationSettingDialog(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             RadioButton(
-                                selected = selected == location,
+                                selected = selected?.sameCoordinatesAs(location) == true,
                                 onClick = onSelect
                             )
                             Column(modifier = Modifier.weight(1f)) {
@@ -211,20 +201,14 @@ fun FavoriteLocationSettingDialog(
                 Button(
                     onClick = {
                         hapticFeedback.performHapticFeedback(HapticFeedbackType.Confirm)
-                        updateFavoriteLocation(
-                            context,
-                            coroutineScope,
-                            target,
-                            editLabel.trim(),
-                            editAddress.trim(),
-                            favoriteLocations,
-                            favoriteLocationMarkers
-                        )
-                        if (selected == target) {
-                            selected =
-                                favoriteLocations.find {
-                                    it.latitude == target.latitude && it.longitude == target.longitude
-                                }
+                        val trimmedLabel = editLabel.trim()
+                        val trimmedAddress = editAddress.trim()
+                        onUpdateLocation(target, trimmedLabel, trimmedAddress)
+                        if (selected?.sameCoordinatesAs(target) == true) {
+                            selected = target.toBuilder()
+                                .setLabel(trimmedLabel)
+                                .setAddress(trimmedAddress)
+                                .build()
                         }
                         editingLocation = null
                     },
@@ -241,7 +225,9 @@ fun FavoriteLocationSettingDialog(
                     TextButton(onClick = {
                         hapticFeedback.performHapticFeedback(HapticFeedbackType.ContextClick)
                         onDeleteLocation(target)
-                        if (selected == target) selected = null
+                        if (selected?.sameCoordinatesAs(target) == true) {
+                            selected = null
+                        }
                         editingLocation = null
                     }) {
                         Text("删除", color = Color.Red)
@@ -262,67 +248,5 @@ fun FavoriteLocationSettingDialog(
                 )
             }
         )
-    }
-}
-
-fun updateFavoriteLocation(
-    context: Context,
-    coroutineScope: CoroutineScope,
-    target: ChaoxingLocation,
-    newLabel: String,
-    newAddress: String,
-    favoriteLocations: SnapshotStateList<ChaoxingLocation>,
-    favoriteLocationMarkers: MutableList<Marker>
-) {
-    val updated = target.toBuilder().setLabel(newLabel).setAddress(newAddress).build()
-    coroutineScope.launch(Dispatchers.IO) {
-        context.chaoxingDataStore.updateData { data ->
-            data.locationsList.indexOfFirst {
-                it.latitude == target.latitude && it.longitude == target.longitude
-            }.takeIf { it >= 0 }?.let { index ->
-                data.toBuilder().setLocations(index, updated).build()
-            } ?: data
-        }
-    }
-    favoriteLocations.indexOfFirst {
-        it.latitude == target.latitude && it.longitude == target.longitude
-    }.takeIf { it >= 0 }?.let { index ->
-        favoriteLocations[index] = updated
-    }
-    favoriteLocationMarkers.firstOrNull { marker ->
-        marker.position.latitude == target.latitude &&
-                marker.position.longitude == target.longitude
-    }?.let { marker ->
-        marker.extraInfo.putString(MARKER_BUNDLE_LABEL, newLabel)
-        marker.extraInfo.putString(MARKER_BUNDLE_ADDRESS, newAddress)
-        marker.clearRichViews()
-        marker.titleOptions = markerTitleOptions(newLabel)
-    }
-}
-
-fun removeFavoriteLocation(
-    context: Context,
-    coroutineScope: CoroutineScope,
-    target: ChaoxingLocation,
-    favoriteLocations: MutableList<ChaoxingLocation>,
-    favoriteLocationMarkers: MutableList<Marker>
-) {
-    coroutineScope.launch(Dispatchers.IO) {
-        context.chaoxingDataStore.updateData { data ->
-            data.locationsList.indexOfFirst {
-                it.latitude == target.latitude && it.longitude == target.longitude
-            }.takeIf { it >= 0 }?.let { index ->
-                data.toBuilder().removeLocations(index).build()
-            } ?: data
-        }
-    }
-    favoriteLocations.removeAll {
-        it.latitude == target.latitude && it.longitude == target.longitude
-    }
-    favoriteLocationMarkers.removeAll { marker ->
-        (marker.position.latitude == target.latitude &&
-                marker.position.longitude == target.longitude).also { match ->
-            if (match) marker.remove()
-        }
     }
 }
