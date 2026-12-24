@@ -65,7 +65,7 @@ base {
 }
 
 android {
-    namespace = "org.aquamarine5.brainspark.chaoxingsignfaker"
+    namespace = "io.starsign.app"
     compileSdk = 37
 
     defaultConfig {

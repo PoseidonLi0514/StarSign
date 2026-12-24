@@ -33,7 +33,7 @@
 -keep class androidx.compose.runtime.LeftCompositionCancellationException
 -keep class androidx.compose.runtime.ForgottenCoroutineScopeException
 -keep class androidx.datastore.*.** {*;}
--keep class org.aquamarine5.brainspark.chaoxingsignfaker.datastore.** {*;}
+-keep class io.starsign.app.datastore.** {*;}
 
 -keepclassmembers class * extends com.google.protobuf.GeneratedMessageLite* {
    <fields>;
@@ -96,7 +96,7 @@
     private ** descriptor;
 }
 
--keep public class org.aquamarine5.brainspark.chaoxingsignfaker.R$*{
+-keep public class io.starsign.app.R$*{
 public static final int *;
 }
 
