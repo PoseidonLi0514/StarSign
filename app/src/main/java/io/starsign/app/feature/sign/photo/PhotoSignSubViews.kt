@@ -35,14 +35,17 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -56,6 +59,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import com.google.accompanist.permissions.ExperimentalPermissionsApi
 import com.google.accompanist.permissions.rememberMultiplePermissionsState
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -86,9 +90,12 @@ import io.starsign.app.shell.LocalAppPreferences
 import io.starsign.app.signer.ChaoxingPhotoSigner
 import io.starsign.app.signer.ChaoxingSignHandler
 import io.starsign.app.utilities.ChaoxingAnalyser
+import io.starsign.app.utilities.ChaoxingPredictableException
 import io.starsign.app.utilities.LocalSnackbarHostState
+import io.starsign.app.utilities.checkPredictable
 import io.starsign.app.utilities.decodePhotoBitmap
 import io.starsign.app.utilities.randomizeStylizeImage
+import io.starsign.app.utilities.scaleDownToMaxDimension
 import io.starsign.app.utilities.snackbarReport
 
 /**
@@ -107,7 +114,7 @@ fun PhotoClickSignContent(
 ) {
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
-    val isAlwaysForceSign = LocalAppPreferences.current.isAlwaysForceSign
+    val latestAlwaysForceSign by rememberUpdatedState(LocalAppPreferences.current.isAlwaysForceSign)
     val isSigning = remember { mutableStateOf(false) }
     val signStateHolder = remember { SignExecutionStateHolder() }
     val signExecutionState by signStateHolder.uiState.collectAsState()
@@ -137,6 +144,8 @@ fun PhotoClickSignContent(
                     ) { captchaValidate ->
                         if (captchaValidate == null) signByClick() else signByClick(captchaValidate)
                     }
+                }.onFailure {
+                    if (it is CancellationException) throw it
                 }
             },
             onOtherUserSigning = { _, session, bypassChecking, _ ->
@@ -150,12 +159,12 @@ fun PhotoClickSignContent(
                         resolveOtherUserSignInput(
                             client = otherClient,
                             signInput = signInput,
-                            isAlwaysForceSign = isAlwaysForceSign,
+                            isAlwaysForceSign = latestAlwaysForceSign,
                             isBypassChecking = bypassChecking
                         ),
                         signer.getSignInfo()
                     )
-                    if (!(isAlwaysForceSign || bypassChecking)) {
+                    if (!(latestAlwaysForceSign || bypassChecking)) {
                         otherSigner.checkSignStatusThrowException(context)
                     }
                     executeSignWithCaptcha(
@@ -164,6 +173,8 @@ fun PhotoClickSignContent(
                     ) { captchaValidate ->
                         if (captchaValidate == null) signByClick() else signByClick(captchaValidate)
                     }
+                }.onFailure {
+                    if (it is CancellationException) throw it
                 }
             },
             onSigningFinished = { _, _, isOtherUser ->
@@ -192,6 +203,7 @@ fun PhotoClickSignContent(
                     startTime = destination.startTime,
                     endTime = destination.endTime,
                     isLate = destination.isLate,
+                    isCloneSession = destination.isCloneSession,
                     onNavigateToOtherSign = onNavigateToOtherSign
                 )
             },
@@ -225,7 +237,7 @@ fun MultiUserPhotoSignContent(
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
     val hapticFeedback = LocalHapticFeedback.current
-    val isAlwaysForceSign = LocalAppPreferences.current.isAlwaysForceSign
+    val latestAlwaysForceSign by rememberUpdatedState(LocalAppPreferences.current.isAlwaysForceSign)
 
     val userSelections = remember { mutableStateListOf(isCurrentAlreadySigned.not()) }
     val signStateHolder = remember { SignExecutionStateHolder() }
@@ -234,12 +246,24 @@ fun MultiUserPhotoSignContent(
     var isCamera by remember { mutableStateOf(false) }
     val isSigning = remember { mutableStateOf(false) }
     var isSelfForSign by remember { mutableStateOf(false) }
-    val bitmapList by remember { mutableStateOf<List<Bitmap>>(emptyList()) }
+    // 按目标行下标（0=本人，index+1=代签用户）持久缓存本页拍摄的底图，支持多图预览与跨批单行重试
+    val userPhotoBitmaps = remember { mutableStateMapOf<Int, Bitmap>() }
     val otherUserSessionForSignList = remember { mutableStateListOf<ChaoxingOtherUserSession?>() }
     var bitmapIndexList by remember { mutableStateOf<List<Int>>(emptyList()) }
 
+    DisposableEffect(Unit) {
+        onDispose {
+            userPhotoBitmaps.values.forEach { bitmap ->
+                if (!bitmap.isRecycled) {
+                    runCatching { bitmap.recycle() }
+                }
+            }
+            userPhotoBitmaps.clear()
+        }
+    }
+
     val signHandler = remember {
-        ChaoxingSignHandler.createWithAndroidContext<List<Bitmap>>(
+        ChaoxingSignHandler.createWithAndroidContext<Unit>(
             context = context,
             signEndTime = destination.endTime,
             isTargetSucceeded = signStateHolder::isTargetSucceeded,
@@ -253,12 +277,22 @@ fun MultiUserPhotoSignContent(
                     onAllSigningFinished = { isSigning.value = false }
                 )
             },
-            onSelfSigning = { images ->
+            onSelfSigning = {
                 runCatching {
-                    val objectId = ChaoxingCloudDriveHelper.uploadImage(
-                        ChaoxingHttpClient.instance!!,
-                        randomizeStylizeImage(images[0])
-                    )
+                    val selfClient = ChaoxingHttpClient.instance
+                        ?: throw ChaoxingPredictableException("当前未登录")
+                    val sourceBitmap = userPhotoBitmaps[0]
+                    checkPredictable(sourceBitmap != null && !sourceBitmap.isRecycled) {
+                        "未找到本人的签到照片，请重新拍摄"
+                    }
+                    val stylized = randomizeStylizeImage(sourceBitmap)
+                    val objectId = try {
+                        ChaoxingCloudDriveHelper.uploadImage(selfClient, stylized)
+                    } finally {
+                        if (stylized !== sourceBitmap && !stylized.isRecycled) {
+                            stylized.recycle()
+                        }
+                    }
                     executeSignWithCaptcha(
                         signer = signer,
                         onRequestCaptcha = onRequestCaptcha
@@ -269,9 +303,11 @@ fun MultiUserPhotoSignContent(
                             signByImage(objectId, captchaValidate)
                         }
                     }
+                }.onFailure {
+                    if (it is CancellationException) throw it
                 }
             },
-            onOtherUserSigning = { images, session, bypassChecking, index ->
+            onOtherUserSigning = { _, session, bypassChecking, index ->
                 runCatching {
                     val otherClient = ChaoxingHttpRequesterPool.getRequester(
                         context,
@@ -282,18 +318,26 @@ fun MultiUserPhotoSignContent(
                         resolveOtherUserSignInput(
                             client = otherClient,
                             signInput = signInput,
-                            isAlwaysForceSign = isAlwaysForceSign,
+                            isAlwaysForceSign = latestAlwaysForceSign,
                             isBypassChecking = bypassChecking
                         ),
                         signer.getSignInfo()
                     )
-                    if (!(isAlwaysForceSign || bypassChecking)) {
+                    if (!(latestAlwaysForceSign || bypassChecking)) {
                         otherSigner.checkSignStatusThrowException(context)
                     }
-                    val objectId = ChaoxingCloudDriveHelper.uploadImage(
-                        otherClient,
-                        randomizeStylizeImage(images[bitmapIndexList.indexOf(index + 1)])
-                    )
+                    val sourceBitmap = userPhotoBitmaps[index + 1]
+                    checkPredictable(sourceBitmap != null && !sourceBitmap.isRecycled) {
+                        "未找到 ${session.name} 的签到照片，请重新拍摄"
+                    }
+                    val stylized = randomizeStylizeImage(sourceBitmap)
+                    val objectId = try {
+                        ChaoxingCloudDriveHelper.uploadImage(otherClient, stylized)
+                    } finally {
+                        if (stylized !== sourceBitmap && !stylized.isRecycled) {
+                            stylized.recycle()
+                        }
+                    }
                     executeSignWithCaptcha(
                         signer = otherSigner,
                         onRequestCaptcha = onRequestCaptcha
@@ -304,6 +348,8 @@ fun MultiUserPhotoSignContent(
                             signByImage(objectId, captchaValidate)
                         }
                     }
+                }.onFailure {
+                    if (it is CancellationException) throw it
                 }
             },
             onSigningFinished = { _, _, isOtherUser ->
@@ -342,6 +388,7 @@ fun MultiUserPhotoSignContent(
                         startTime = destination.startTime,
                         endTime = destination.endTime,
                         isLate = destination.isLate,
+                        isCloneSession = destination.isCloneSession,
                         onNavigateToOtherSign = onNavigateToOtherSign
                     )
                 },
@@ -350,10 +397,8 @@ fun MultiUserPhotoSignContent(
                 },
                 userContent = { index ->
                     var isShowDialog by remember { mutableStateOf(false) }
-                    val bitmapIndex by remember(index) {
-                        derivedStateOf { bitmapIndexList.indexOf(index) }
-                    }
-                    if (bitmapIndex != -1 && bitmapList.size > bitmapIndex) {
+                    val previewBitmap = userPhotoBitmaps[index]?.takeIf { !it.isRecycled }
+                    if (previewBitmap != null) {
                         IconButton(onClick = {
                             hapticFeedback.performHapticFeedback(HapticFeedbackType.ContextClick)
                             isShowDialog = true
@@ -375,7 +420,7 @@ fun MultiUserPhotoSignContent(
                                 },
                                 text = { _ ->
                                     Image(
-                                        bitmapList[bitmapIndex].asImageBitmap(),
+                                        previewBitmap.asImageBitmap(),
                                         null,
                                         modifier = Modifier
                                             .fillMaxHeight(0.5f)
@@ -420,14 +465,14 @@ fun MultiUserPhotoSignContent(
                 val combinedUserList by remember {
                     derivedStateOf {
                         if (isSelfForSign) {
-                            listOf(ChaoxingHttpClient.instance!!.name) +
+                            listOf(ChaoxingHttpClient.instance?.name ?: "本人") +
                                 otherUserSessionForSignList.filterNotNull().map { it.name }
                         } else {
                             otherUserSessionForSignList.filterNotNull().map { it.name }
                         }
                     }
                 }
-                var imageIndex by remember { mutableIntStateOf(0) }
+                var imageIndex by remember(combinedUserList) { mutableIntStateOf(0) }
                 Column(
                     modifier = Modifier
                         .zIndex(1f)
@@ -436,9 +481,16 @@ fun MultiUserPhotoSignContent(
                     verticalArrangement = Arrangement.Center
                 ) {
                     CameraComponent(
-                        pictureCount = combinedUserList.size,
-                        onNextPhoto = { imageIndex++ },
+                        pictureCount = combinedUserList.size.coerceAtLeast(1),
+                        onNextPhoto = {
+                            if (combinedUserList.isNotEmpty()) {
+                                imageIndex = (imageIndex + 1).coerceAtMost(combinedUserList.lastIndex)
+                            }
+                        },
                         content = {
+                            val currentUserName = combinedUserList.getOrNull(imageIndex)
+                                ?: combinedUserList.lastOrNull()
+                                ?: ""
                             Row(
                                 modifier = Modifier
                                     .animateContentSize()
@@ -451,15 +503,29 @@ fun MultiUserPhotoSignContent(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.Center
                             ) {
-                                Text("拍摄给 ${combinedUserList[imageIndex]} 签到的图片")
+                                Text("拍摄给 $currentUserName 签到的图片")
                             }
                         }
                     ) { imageList ->
                         isCamera = false
+                        val pairCount = minOf(bitmapIndexList.size, imageList.size)
+                        for (i in 0 until pairCount) {
+                            val statusIndex = bitmapIndexList[i]
+                            val newBitmap = imageList[i]
+                            val previous = userPhotoBitmaps.put(statusIndex, newBitmap)
+                            if (previous != null && previous !== newBitmap && !previous.isRecycled) {
+                                runCatching { previous.recycle() }
+                            }
+                        }
+                        // 回收超出目标数的多余照片（若有）
+                        for (i in pairCount until imageList.size) {
+                            val extra = imageList[i]
+                            if (!extra.isRecycled) runCatching { extra.recycle() }
+                        }
                         signHandler.startSigning(
-                            imageList,
+                            Unit,
                             isSelfForSign,
-                            otherUserSessionForSignList,
+                            otherUserSessionForSignList.toList(),
                             coroutineScope
                         )
                     }
@@ -490,6 +556,7 @@ fun SingleSelfPhotoSignContent(
     val hapticFeedback = LocalHapticFeedback.current
     var isSignSuccess by remember { mutableStateOf(false) }
     var isShowPhotoPicker by remember { mutableStateOf(false) }
+    var isUploadingOrSigning by remember { mutableStateOf(false) }
 
     BackHandler(isActive) {
         onBackToModeSelector()
@@ -525,62 +592,66 @@ fun SingleSelfPhotoSignContent(
 
     if (isShowPhotoPicker) {
         MediaStorePhotoPicker { uri ->
-            if (uri == null) {
-                isShowPhotoPicker = false
+            isShowPhotoPicker = false
+            if (uri == null || isUploadingOrSigning) {
                 return@MediaStorePhotoPicker
             }
+            isUploadingOrSigning = true
             coroutineScope.launch {
-                runCatching {
-                    val currentHttpClient = ChaoxingHttpClient.instance!!
-                    val bitmap = withContext(Dispatchers.IO) {
-                        context.contentResolver.decodePhotoBitmap(uri)
-                    } ?: throw ChaoxingPhotoSigner.ChaoxingPhotoSignException("无法读取照片")
-                    val objectId = randomizeStylizeImage(bitmap).also {
-                        bitmap.recycle()
-                    }.let { stylized ->
-                        ChaoxingCloudDriveHelper.uploadImage(
-                            currentHttpClient,
-                            stylized
-                        ).also { stylized.recycle() }
-                    }
-                    if (signer.signByImage(objectId)) {
-                        onRequestCaptcha(
-                            signer to { captchaResult ->
-                                captchaResult.onSuccess { resolution ->
-                                    signer.signByImage(objectId, resolution.validate)
-                                    coroutineScope.launch {
-                                        ChaoxingRecommendHelper.recordRecommendEvent(
-                                            context,
-                                            destination.classId,
-                                            destination.courseId,
-                                            ChaoxingHttpClient.instance!!
-                                        )
-                                    }
-                                    isSignSuccess = true
-                                    hapticFeedback.performHapticFeedback(HapticFeedbackType.Confirm)
-                                }.onFailure {
-                                    it.snackbarReport(
-                                        snackbarHost,
-                                        coroutineScope,
-                                        "验证码校验错误",
-                                        hapticFeedback
-                                    )
-                                }
+                try {
+                    runCatching {
+                        val currentHttpClient = ChaoxingHttpClient.instance
+                            ?: throw ChaoxingPredictableException("当前未登录")
+                        val bitmap = withContext(Dispatchers.IO) {
+                            context.contentResolver.decodePhotoBitmap(uri)
+                                ?.scaleDownToMaxDimension()
+                        } ?: throw ChaoxingPhotoSigner.ChaoxingPhotoSignException("无法读取照片")
+                        val stylized = try {
+                            randomizeStylizeImage(bitmap)
+                        } finally {
+                            if (!bitmap.isRecycled) bitmap.recycle()
+                        }
+                        val objectId = try {
+                            ChaoxingCloudDriveHelper.uploadImage(currentHttpClient, stylized)
+                        } finally {
+                            if (!stylized.isRecycled) stylized.recycle()
+                        }
+                        executeSignWithCaptcha(
+                            signer = signer,
+                            onRequestCaptcha = onRequestCaptcha
+                        ) { captchaValidate ->
+                            if (captchaValidate == null) {
+                                signByImage(objectId)
+                            } else {
+                                signByImage(objectId, captchaValidate)
                             }
-                        )
-                    } else {
+                        }
+                        coroutineScope.launch {
+                            runCatching {
+                                ChaoxingRecommendHelper.recordRecommendEvent(
+                                    context,
+                                    destination.classId,
+                                    destination.courseId,
+                                    currentHttpClient
+                                )
+                            }.onFailure {
+                                if (it is CancellationException) throw it
+                            }
+                        }
+                        ChaoxingAnalyser.onPhotoSignEvent(context)
                         isSignSuccess = true
+                        hapticFeedback.performHapticFeedback(HapticFeedbackType.Confirm)
+                    }.onFailure {
+                        it.snackbarReport(
+                            snackbarHost,
+                            coroutineScope,
+                            "签到失败",
+                            hapticFeedback
+                        )
                     }
-                    ChaoxingAnalyser.onPhotoSignEvent(context)
-                }.onFailure {
-                    it.snackbarReport(
-                        snackbarHost,
-                        coroutineScope,
-                        "签到失败",
-                        hapticFeedback
-                    )
+                } finally {
+                    isUploadingOrSigning = false
                 }
-                isShowPhotoPicker = false
             }
         }
     }
@@ -605,15 +676,21 @@ fun SingleSelfPhotoSignContent(
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 if (signOutEntity != null) {
-                    SignOutRedirectTips(signOutEntity) { destination ->
+                    SignOutRedirectTips(
+                        signOutEntity,
+                        isCloneSession = destination.isCloneSession
+                    ) { destination ->
                         onNavigateToOtherSign(destination)
                     }
                 }
-                Button(onClick = {
-                    hapticFeedback.performHapticFeedback(HapticFeedbackType.ContextClick)
-                    isShowPhotoPicker = true
-                }) {
-                    Text("选择图片")
+                Button(
+                    onClick = {
+                        hapticFeedback.performHapticFeedback(HapticFeedbackType.ContextClick)
+                        isShowPhotoPicker = true
+                    },
+                    enabled = !isUploadingOrSigning
+                ) {
+                    Text(if (isUploadingOrSigning) "签到中..." else "选择图片")
                 }
             }
         }

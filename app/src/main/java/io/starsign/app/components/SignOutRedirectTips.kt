@@ -45,6 +45,7 @@ import java.util.Locale
 @Composable
 fun SignOutRedirectTips(
     signoffData: ChaoxingSignOutEntity,
+    isCloneSession: Boolean = false,
     onRedirect: (SignDestination) -> Unit
 ) {
     val hapticFeedback = LocalHapticFeedback.current
@@ -70,7 +71,8 @@ fun SignOutRedirectTips(
                                 ChaoxingSignHelper.resolveRedirectTarget(
                                     if (status == ChaoxingActivityHelper.SignRedirectStatus.SIGN_OUT) signInId!! else signOffId!!,
                                     classId,
-                                    courseId
+                                    courseId,
+                                    isCloneSession = isCloneSession
                                 ).toSignDestination()
                             )
                         }.onFailure {

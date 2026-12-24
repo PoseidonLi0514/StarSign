@@ -37,6 +37,7 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -166,7 +167,7 @@ fun GestureSignScreen(
     }
 
     val snackbarHost = LocalSnackbarHostState.current
-    val isAlwaysForceSign = LocalAppPreferences.current.isAlwaysForceSign
+    val latestAlwaysForceSign by rememberUpdatedState(LocalAppPreferences.current.isAlwaysForceSign)
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
     val hapticFeedback = LocalHapticFeedback.current
@@ -285,12 +286,12 @@ fun GestureSignScreen(
                             resolveOtherUserSignInput(
                                 client = otherClient,
                                 signInput = signInput,
-                                isAlwaysForceSign = isAlwaysForceSign,
+                                isAlwaysForceSign = latestAlwaysForceSign,
                                 isBypassChecking = bypassChecking
                             ),
                             signer.getSignInfo()
                         )
-                        if (!(isAlwaysForceSign || bypassChecking)) {
+                        if (!(latestAlwaysForceSign || bypassChecking)) {
                             otherSigner.checkSignStatusThrowException(context)
                         }
                         executeSignWithCaptcha(
@@ -342,6 +343,7 @@ fun GestureSignScreen(
                             startTime = destination.startTime,
                             endTime = destination.endTime,
                             isLate = destination.isLate,
+                            isCloneSession = destination.isCloneSession,
                             onNavigateToOtherSign = navToOtherSign
                         )
                         if (payload.isMapRequired) {

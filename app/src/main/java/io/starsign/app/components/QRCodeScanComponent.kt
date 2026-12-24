@@ -32,7 +32,9 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -42,6 +44,7 @@ import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.RichTooltip
 import androidx.compose.material3.Text
 import androidx.compose.material3.TooltipAnchorPosition
@@ -57,6 +60,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -90,6 +95,7 @@ import io.starsign.app.utilities.LocalSnackbarHostState
 import io.starsign.app.utilities.chaoxingDataStore
 import io.starsign.app.utilities.decodePhotoBitmap
 import io.starsign.app.utilities.displaySnackbar
+import io.starsign.app.utilities.openAppPermissionSettings
 import io.starsign.app.utilities.scaleDownToMaxDimension
 import io.starsign.app.utilities.snackbarReport
 import java.util.concurrent.atomic.AtomicBoolean
@@ -104,13 +110,16 @@ fun QRCodeScanComponent(
     content: @Composable BoxScope.() -> Unit
 ) {
     val coroutineScope = rememberCoroutineScope()
-    val cameraPermission = rememberPermissionState(android.Manifest.permission.CAMERA)
+    val context = LocalContext.current
+    var hasRequestedPermission by rememberSaveable { mutableStateOf(false) }
+    val cameraPermission = rememberPermissionState(android.Manifest.permission.CAMERA) {
+        hasRequestedPermission = true
+    }
     val hapticFeedback = LocalHapticFeedback.current
     val snackbarHostState = LocalSnackbarHostState.current
     val latestOnScanResult by rememberUpdatedState(onScanResult)
 
     if (cameraPermission.status == PermissionStatus.Granted) {
-        val context = LocalContext.current
         val appContext = remember(context) { context.applicationContext }
         val tooltipRepository = remember(context) { TooltipRepository(context.chaoxingDataStore) }
         val lifecycleOwner = LocalLifecycleOwner.current
@@ -415,6 +424,8 @@ fun QRCodeScanComponent(
             content()
         }
     } else {
+        val isPermanentlyDenied =
+            hasRequestedPermission && !cameraPermission.status.shouldShowRationale
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -422,17 +433,34 @@ fun QRCodeScanComponent(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center
         ) {
-            val text = if (cameraPermission.status.shouldShowRationale) {
-                "相机权限已拒绝，点击按钮再次请求"
-            } else {
-                "相机权限已被禁止"
+            val text = when {
+                cameraPermission.status.shouldShowRationale -> "相机权限已拒绝，点击按钮再次请求"
+                isPermanentlyDenied -> "相机权限已被禁止，请前往系统设置开启"
+                else -> "需要相机权限以扫描二维码"
             }
             Text(text = text)
-            Button(onClick = {
-                hapticFeedback.performHapticFeedback(HapticFeedbackType.ContextClick)
-                cameraPermission.launchPermissionRequest()
-            }) {
-                Text("点击获取权限")
+            Spacer(modifier = Modifier.height(8.dp))
+            if (isPermanentlyDenied) {
+                Button(onClick = {
+                    hapticFeedback.performHapticFeedback(HapticFeedbackType.ContextClick)
+                    context.openAppPermissionSettings()
+                }) {
+                    Text("前往系统设置")
+                }
+                Spacer(modifier = Modifier.height(8.dp))
+                OutlinedButton(onClick = {
+                    hapticFeedback.performHapticFeedback(HapticFeedbackType.ContextClick)
+                    cameraPermission.launchPermissionRequest()
+                }) {
+                    Text("再次请求权限")
+                }
+            } else {
+                Button(onClick = {
+                    hapticFeedback.performHapticFeedback(HapticFeedbackType.ContextClick)
+                    cameraPermission.launchPermissionRequest()
+                }) {
+                    Text("点击获取权限")
+                }
             }
         }
     }

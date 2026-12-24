@@ -104,6 +104,7 @@ fun CourseListScreen(
     navToSignActivityDestination: (SignDestination) -> Unit,
     navToLoginDestination: () -> Unit,
     navToGroupDestination: (isCloneSession: Boolean) -> Unit,
+    onExitCloneSession: () -> Unit = navToLoginDestination,
 ) {
     val imageLoader = LocalImageLoader.current
     val hapticFeedback = LocalHapticFeedback.current
@@ -128,6 +129,7 @@ fun CourseListScreen(
 
     val latestIsCloneSession by rememberUpdatedState(destination.isCloneSession)
     val latestNavToLogin by rememberUpdatedState(navToLoginDestination)
+    val latestOnExitCloneSession by rememberUpdatedState(onExitCloneSession)
     val latestHapticFeedback by rememberUpdatedState(hapticFeedback)
 
     val courseRepository = remember(context) {
@@ -161,12 +163,22 @@ fun CourseListScreen(
                     is CourseListFetchResult.Success -> result.courses
                     is CourseListFetchResult.SessionExpired -> {
                         withContext(Dispatchers.Main) {
-                            Toast.makeText(
-                                appContext,
-                                result.message,
-                                if (result.isLongNotice) Toast.LENGTH_LONG else Toast.LENGTH_SHORT
-                            ).show()
-                            latestNavToLogin()
+                            if (isClone) {
+                                ChaoxingHttpClient.exitCloning()
+                                Toast.makeText(
+                                    appContext,
+                                    "克隆账号：${result.message}，已退出克隆登录",
+                                    Toast.LENGTH_LONG
+                                ).show()
+                                latestOnExitCloneSession()
+                            } else {
+                                Toast.makeText(
+                                    appContext,
+                                    result.message,
+                                    if (result.isLongNotice) Toast.LENGTH_LONG else Toast.LENGTH_SHORT
+                                ).show()
+                                latestNavToLogin()
+                            }
                         }
                         null
                     }

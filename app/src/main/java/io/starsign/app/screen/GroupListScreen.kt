@@ -132,7 +132,9 @@ fun GroupListScreen(
         LaunchedEffect(Unit) {
             isFetchedFailure = runCatching {
                 val loadedPreferredIds = withContext(Dispatchers.IO) {
-                    runCatching { groupRepository.readPreferredGroupIds() }.getOrDefault(emptyList())
+                    runCatching { groupRepository.readPreferredGroupIds() }
+                        .onFailure { if (it is CancellationException) throw it }
+                        .getOrDefault(emptyList())
                 }
                 preferredGroupIds.clear()
                 preferredGroupIds.addAll(loadedPreferredIds)
@@ -143,7 +145,7 @@ fun GroupListScreen(
                             .getIMConfig()
                     )
             }.onFailure {
-                if (it is CancellationException) return@onFailure
+                if (it is CancellationException) throw it
                 it.snackbarReport(
                     snackbarHostState,
                     coroutineScope,

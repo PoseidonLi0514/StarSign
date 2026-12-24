@@ -19,6 +19,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Button
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -188,6 +192,8 @@ fun SignLocationPickerOverlay(
         ) + fadeOut(animationSpec = tween(300)),
         modifier = Modifier.zIndex(1f)
     ) {
+        // 防止 300ms 退场动画期间连点确认按钮导致 onLocationSelected 重复触发
+        var hasDeliveredSelection by remember(isVisible) { mutableStateOf(false) }
         BackHandler(isVisible) {
             onCancel()
         }
@@ -195,7 +201,12 @@ fun SignLocationPickerOverlay(
             locationInfo = locationInfo,
             classId = classId,
             confirmButtonText = { Text(confirmButtonText) },
-            onLocationResult = onLocationSelected
+            onLocationResult = { selected ->
+                if (!hasDeliveredSelection) {
+                    hasDeliveredSelection = true
+                    onLocationSelected(selected)
+                }
+            }
         )
     }
 }

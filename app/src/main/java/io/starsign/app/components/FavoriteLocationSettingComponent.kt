@@ -28,6 +28,7 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -59,6 +60,7 @@ import io.starsign.app.feature.location.isValidMapCoordinate
 import io.starsign.app.utilities.LocalSnackbarHostState
 import io.starsign.app.utilities.chaoxingDataStore
 import io.starsign.app.utilities.displaySnackbar
+import io.starsign.app.utilities.openAppPermissionSettings
 
 @Serializable
 object FavoriteLocationSettingDestination
@@ -73,18 +75,29 @@ fun FavoriteLocationSettingComponent(modifier: Modifier = Modifier) {
     val locationRepository = remember(context) { LocationRepository(context.chaoxingDataStore) }
     val tooltipRepository = remember(context) { TooltipRepository(context.chaoxingDataStore) }
 
+    var hasRequestedLocationPermission by rememberSaveable { mutableStateOf(false) }
     val locationPermissionsState = rememberMultiplePermissionsState(
         listOf(
             Manifest.permission.ACCESS_FINE_LOCATION,
             Manifest.permission.ACCESS_COARSE_LOCATION
         )
-    )
+    ) {
+        hasRequestedLocationPermission = true
+    }
     if (!locationPermissionsState.allPermissionsGranted) {
+        val isPermanentlyDenied =
+            hasRequestedLocationPermission && !locationPermissionsState.shouldShowRationale
         LocationPermissionPlaceholder(
-            message = "需要位置权限才能设置收藏的签到位置。",
+            message = if (isPermanentlyDenied) {
+                "位置权限已被禁止，请前往系统设置开启位置权限。"
+            } else {
+                "需要位置权限才能设置收藏的签到位置。"
+            },
             buttonText = "授予位置权限",
             onRequestPermission = { locationPermissionsState.launchMultiplePermissionRequest() },
-            modifier = modifier
+            modifier = modifier,
+            isPermanentlyDenied = isPermanentlyDenied,
+            onOpenSettings = { context.openAppPermissionSettings() }
         )
         return
     }
@@ -216,6 +229,10 @@ fun FavoriteLocationSettingComponent(modifier: Modifier = Modifier) {
                 val index = favoriteLocations.indexOfFirst { it.sameCoordinatesAs(target) }
                 if (index >= 0) {
                     favoriteLocations[index] = updated
+                }
+                if (target.sameCoordinatesAs(clickedPosition.latitude, clickedPosition.longitude)) {
+                    clickedName = newAddress
+                    clickedLabel = newLabel
                 }
                 mapSession.updateFavoriteMarker(target, updated)
                 coroutineScope.launch(Dispatchers.IO) {

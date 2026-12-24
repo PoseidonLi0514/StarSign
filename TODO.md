@@ -76,22 +76,22 @@
 
 ## Batch 4：签到页交互、拍照、相机方向/权限与规范收敛（P2 `#14`）
 
-- [ ] **#14.1 [P2] 选点后无条件开签与弹窗草稿/双击问题**
+- [x] **#14.1 [P2] 选点后无条件开签与弹窗草稿/双击问题**
   - `LocationSignScreen` 与 `QRCodeSignScreen` 补齐 `pendingAutoSignAction`，区分手动改点与缺位置续签
-  - `GetLocationComponent` 确认按钮 300ms 退场动画内防双击；手动坐标弹窗使用草稿态取消可还原；编辑选中收藏点后同步刷新顶部文案
-- [ ] **#14.2 [P2] 拍照签到历史缺陷（`PhotoSignSubViews.kt`）**
+  - `GetLocationComponent` 与 `SignLocationPickerOverlay` 确认按钮防双击；手动坐标弹窗使用草稿态取消可还原；编辑选中收藏点后同步刷新顶部文案
+- [x] **#14.2 [P2] 拍照签到历史缺陷（`PhotoSignSubViews.kt`）**
   - `SingleSelfPhotoSignContent` 迁移至 `executeSignWithCaptcha`，上传失败路径回收 `stylized` Bitmap
-  - `MultiUserPhotoSignContent` 修复 `bitmapList` 同步、回收临时 `stylized` Bitmap、修复跨批重试 `indexOf == -1` 与人数变化索引越界
-- [ ] **#14.3 [P2] 5 个签到页陈旧 `isAlwaysForceSign` 捕获**
-  - 使用 `rememberUpdatedState`（或 `ChaoxingSignHandler` 实时读取）确保偏好页修改后切回即时生效
-- [ ] **#14.4 [P2] 相机拍照方向与权限体验**
-  - `CameraComponent` 处理 `ImageProxy.imageInfo.rotationDegrees` / EXIF Orientation 纠正竖屏横置问题
+  - `MultiUserPhotoSignContent` 使用按目标行映射的 `userPhotoBitmaps` 恢复预览与跨批重试、回收临时 `stylized` Bitmap、保护 `combinedUserList[imageIndex]` 越界
+- [x] **#14.3 [P2] 5 个签到页陈旧 `isAlwaysForceSign` 捕获**
+  - 全量改用 `rememberUpdatedState` 确保偏好页修改后切回即时生效
+- [x] **#14.4 [P2] 相机拍照方向与权限体验**
+  - `CameraComponent` 与 `Bitmap.kt` 处理 EXIF Orientation / `ImageProxy.imageInfo.rotationDegrees` 纠正竖屏横置问题（含单测）
   - `QRCodeScanComponent` 修复首次未授权误显“相机权限已被禁止”
   - 相机、扫码、定位三处权限永久拒绝后补充跳转系统应用设置页入口
-- [ ] **#14.5 [P2] 基线 `suspend` `runCatching` 漏传 `CancellationException` 与杂项**
+- [x] **#14.5 [P2] 基线 `suspend` `runCatching` 漏传 `CancellationException` 与杂项**
   - 补齐 `ChaoxingSignHelper`、`ChaoxingCourseHelper`、`QRCodeSignScreen`（含主线程快照与单飞取消）、`GroupListScreen`、`PhotoSignSubViews` 的 `CancellationException` 传播
   - 修复 `ChaoxingSignHelper.resolveRedirectTarget` 字段 `"endtime"` 大小写与 `SignOutRedirectTips` 透传 `isCloneSession`
-  - 修复克隆模式下 `CourseListScreen` 会话过期清理 `ChaoxingHttpClient.cloneInstance` 并正确回退而非跳主账号登录页
+  - 修复克隆模式下 `CourseListScreen` 会话过期清理 `ChaoxingHttpClient.cloneInstance` 并退出克隆模式回退主账号课程页
 
 ---
 

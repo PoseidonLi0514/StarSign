@@ -19,6 +19,7 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -138,7 +139,7 @@ fun LocationSignScreen(
         )
     }
 
-    val isAlwaysForceSign = LocalAppPreferences.current.isAlwaysForceSign
+    val latestAlwaysForceSign by rememberUpdatedState(LocalAppPreferences.current.isAlwaysForceSign)
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
     val locationRepository = remember(context) { LocationRepository(context.chaoxingDataStore) }
@@ -304,12 +305,12 @@ fun LocationSignScreen(
                             resolveOtherUserSignInput(
                                 client = otherClient,
                                 signInput = signInput,
-                                isAlwaysForceSign = isAlwaysForceSign,
+                                isAlwaysForceSign = latestAlwaysForceSign,
                                 isBypassChecking = bypassChecking
                             ),
                             signer.getSignInfo()
                         )
-                        if (!(isAlwaysForceSign || bypassChecking)) {
+                        if (!(latestAlwaysForceSign || bypassChecking)) {
                             otherSigner.checkSignStatusThrowException(context)
                         }
                         val faceImageObjectId = if (isFaceRequired) {
@@ -347,11 +348,25 @@ fun LocationSignScreen(
             )
         }
 
+        var pendingAutoSignAction by remember {
+            mutableStateOf<((ChaoxingLocationSignEntity) -> Unit)?>(null)
+        }
+
         val startSigningWithSelectedLocation = {
             val savedLocation = selectedLocation
             if (savedLocation == null) {
+                pendingAutoSignAction = { result ->
+                    signedLocation = result
+                    signHandler.startSigning(
+                        result,
+                        isSelfForSign,
+                        otherUserSessionForSignList,
+                        coroutineScope
+                    )
+                }
                 isGetLocation = true
             } else {
+                signedLocation = savedLocation
                 signHandler.startSigning(
                     savedLocation,
                     isSelfForSign,
@@ -380,6 +395,7 @@ fun LocationSignScreen(
                         startTime = destination.startTime,
                         endTime = destination.endTime,
                         isLate = destination.isLate,
+                        isCloneSession = destination.isCloneSession,
                         onNavigateToOtherSign = navToOtherSign
                     )
                     if (isFaceRequired) {
@@ -390,7 +406,10 @@ fun LocationSignScreen(
                             title = "选定的签到位置：",
                             addressText = current.address,
                             buttonText = "重新获取位置",
-                            onSelectLocationClick = { isGetLocation = true }
+                            onSelectLocationClick = {
+                                pendingAutoSignAction = null
+                                isGetLocation = true
+                            }
                         )
                     }
                 },
@@ -438,21 +457,21 @@ fun LocationSignScreen(
             isVisible = isGetLocation,
             classId = destination.classId,
             locationInfo = payload.signInfo,
-            confirmButtonText = "签到",
+            confirmButtonText = if (pendingAutoSignAction != null) "签到" else "设置",
             onCancel = {
-                isSigning.value = false
+                val hadPendingSign = pendingAutoSignAction != null
+                pendingAutoSignAction = null
+                if (hadPendingSign) {
+                    isSigning.value = false
+                }
                 isGetLocation = false
             },
             onLocationSelected = { result ->
                 isGetLocation = false
                 selectedLocation = result
-                signedLocation = result
-                signHandler.startSigning(
-                    result,
-                    isSelfForSign,
-                    otherUserSessionForSignList,
-                    coroutineScope
-                )
+                val pendingAction = pendingAutoSignAction
+                pendingAutoSignAction = null
+                pendingAction?.invoke(result)
             }
         )
     }
