@@ -155,6 +155,30 @@ fun OtherUserSelectorComponent(
                 null
             )
         }
+        var isAnyRetrying by remember { mutableStateOf(false) }
+        val isSignBusy = isSigning.value || isAnyRetrying
+
+        fun launchRetrySign(
+            index: Int,
+            session: ChaoxingOtherUserSession,
+            bypassChecking: Boolean
+        ): Boolean {
+            if (isSigning.value || isAnyRetrying) return false
+            isAnyRetrying = true
+            onMarkRetrying(index + 1)
+            coroutineScope.launch {
+                try {
+                    runCatching {
+                        onRetrySignAction(index, session, bypassChecking)
+                    }.onFailure {
+                        if (it is CancellationException) throw it
+                    }
+                } finally {
+                    isAnyRetrying = false
+                }
+            }
+            return true
+        }
 
         @OnlyAppDevelopedMode
         var inspectingFaceImagePhoneNumber by remember { mutableStateOf<String?>(null) }
@@ -186,17 +210,11 @@ fun OtherUserSelectorComponent(
                             repairedSessionForRetry = repairedIndex to repairedSession
                         } else {
                             repairSessionIndex = null
-                            onMarkRetrying(repairedIndex + 1)
-                            coroutineScope.launch {
-                                onRetrySignAction(repairedIndex, repairedSession, false)
-                            }
+                            launchRetrySign(repairedIndex, repairedSession, false)
                         }
                     },
                     onRetryRequest = { retryIndex, retrySession ->
-                        onMarkRetrying(retryIndex + 1)
-                        coroutineScope.launch {
-                            onRetrySignAction(retryIndex, retrySession, false)
-                        }
+                        launchRetrySign(retryIndex, retrySession, false)
                     }
                 )
             }
@@ -232,22 +250,13 @@ fun OtherUserSelectorComponent(
                     Text("关闭")
                 }
             }, dismissButton = {
-                var isIgnoreExceptionSigning by remember { mutableStateOf(false) }
                 Button(onClick = {
                     hapticFeedback.performHapticFeedback(HapticFeedbackType.ContextClick)
-                    coroutineScope.launch {
-                        isIgnoreExceptionSigning = true
-                        val data = ignoreExceptionUserIndex!!
+                    val data = ignoreExceptionUserIndex ?: return@Button
+                    if (launchRetrySign(data.first, data.second, true)) {
                         ignoreExceptionUserIndex = null
-                        onMarkRetrying(data.first + 1)
-                        onRetrySignAction(
-                            data.first,
-                            data.second,
-                            true
-                        )
-                        isIgnoreExceptionSigning = false
                     }
-                }, enabled = isIgnoreExceptionSigning.not()) {
+                }, enabled = isSignBusy.not()) {
                     Text("强制重试签到")
                 }
             })
@@ -409,6 +418,7 @@ fun OtherUserSelectorComponent(
         }
 
         fun performSign() {
+            if (isSignBusy) return
             if (!userSelections.any { it }) {
                 hapticFeedback.performHapticFeedback(HapticFeedbackType.Reject)
                 snackbarHost.displaySnackbar("请选择要签到的用户", coroutineScope)
@@ -645,7 +655,6 @@ fun OtherUserSelectorComponent(
                                 val index = i - 1
                                 val session = signUserList[index]
                                 val status = signStatuses.getOrNull(i) ?: ChaoxingSignStatus()
-                                var isRetrying by remember { mutableStateOf(false) }
                                 val isSessionObsolete =
                                     session.isObsoleteSession || status.isObsoleteSession
                                 SignResultCard(
@@ -654,26 +663,18 @@ fun OtherUserSelectorComponent(
                                     else ({
                                         if (status.isBypassCheckingRequired) {
                                             ignoreExceptionUserIndex = index to session
-                                        } else if (isRetrying.not()) {
-                                            isRetrying = true
-                                            onMarkRetrying(i)
-                                            coroutineScope.launch {
-                                                try {
-                                                    runCatching { onRetrySignAction(index, session, false) }
-                                                        .onFailure { if (it is CancellationException) throw it }
-                                                } finally {
-                                                    isRetrying = false
-                                                }
-                                            }
+                                        } else {
+                                            launchRetrySign(index, session, false)
                                         }
-                                    })
+                                    }),
+                                    isRetryEnabled = isSignBusy.not()
                                 )
                             }
                         }
                     )
                 }
 
-                val isSignActionEnabled = isSigning.value.not() && isDatastoreLoadReady
+                val isSignActionEnabled = isSignBusy.not() && isDatastoreLoadReady
                 Button(
                     onClick = { performSign() },
                     modifier = Modifier.fillMaxWidth(),
@@ -683,7 +684,7 @@ fun OtherUserSelectorComponent(
                 }
                 Spacer(modifier = Modifier.height(12.dp))
             }
-            val isFabSignEnabled = isSigning.value.not() && isDatastoreLoadReady
+            val isFabSignEnabled = isSignBusy.not() && isDatastoreLoadReady
             AnimatedVisibility(
                 visible = showFab,
                 enter = fadeIn() + scaleIn(),

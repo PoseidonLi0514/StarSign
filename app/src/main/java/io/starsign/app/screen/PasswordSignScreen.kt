@@ -217,7 +217,7 @@ fun PasswordSignScreen(
                 context = context,
                 signEndTime = destination.endTime,
                 isTargetSucceeded = signStateHolder::isTargetSucceeded,
-                hasAnySucceeded = signStateHolder::hasAnySucceeded,
+                hasAnySucceeded = locationTighteningTracker::isCurrentLocationConfirmedValid,
                 onEvent = { event ->
                     dispatchSignExecutionEvent(
                         event = event,
@@ -233,7 +233,8 @@ fun PasswordSignScreen(
                         phoneNumber = selfPhoneNumber,
                         currentLocation = locationData,
                         tracker = locationTighteningTracker,
-                        onInvalidateLocation = { locationData = null }
+                        onInvalidateLocation = { locationData = null },
+                        isLocationRequired = payload.isMapRequired
                     ) { locationSnapshot ->
                         executeSignWithCaptcha(
                             signer = signer,
@@ -252,7 +253,8 @@ fun PasswordSignScreen(
                         phoneNumber = session.phoneNumber,
                         currentLocation = locationData,
                         tracker = locationTighteningTracker,
-                        onInvalidateLocation = { locationData = null }
+                        onInvalidateLocation = { locationData = null },
+                        isLocationRequired = payload.isMapRequired
                     ) { locationSnapshot ->
                         val otherClient = ChaoxingHttpRequesterPool.getRequester(
                             context,

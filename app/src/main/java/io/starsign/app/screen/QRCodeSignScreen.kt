@@ -276,7 +276,7 @@ fun QRCodeSignScreen(
                 context = context,
                 signEndTime = destination.endTime,
                 isTargetSucceeded = signStateHolder::isTargetSucceeded,
-                hasAnySucceeded = signStateHolder::hasAnySucceeded,
+                hasAnySucceeded = locationTighteningTracker::isCurrentLocationConfirmedValid,
                 onEvent = { event ->
                     dispatchSignExecutionEvent(
                         event = event,
@@ -333,8 +333,9 @@ fun QRCodeSignScreen(
                         currentLocation = locationData,
                         tracker = locationTighteningTracker,
                         onInvalidateLocation = { locationData = null },
+                        isLocationRequired = isMapRequired,
                         onFailureExtra = { throwable ->
-                            if (throwable is ChaoxingQRCodeSigner.QRCodeExpiredException) {
+                            if (throwable is ChaoxingQRCodeSigner.QRCodeExpiredException && queueState.isActive) {
                                 expiredEnc = value.enc
                                 withContext(Dispatchers.Main) {
                                     reportQRCodeExpiredTips()
@@ -386,8 +387,9 @@ fun QRCodeSignScreen(
                         currentLocation = locationData,
                         tracker = locationTighteningTracker,
                         onInvalidateLocation = { locationData = null },
+                        isLocationRequired = isMapRequired,
                         onFailureExtra = { throwable ->
-                            if (throwable is ChaoxingQRCodeSigner.QRCodeExpiredException) {
+                            if (throwable is ChaoxingQRCodeSigner.QRCodeExpiredException && queueState.isActive) {
                                 expiredEnc = value.enc
                                 withContext(Dispatchers.Main) {
                                     reportQRCodeExpiredTips()
@@ -456,6 +458,23 @@ fun QRCodeSignScreen(
             expiredEnc = null
             lastExpiredPromptTimeMs = 0L
             val executionPlan = signHandler.prepareExecutionPlan(isSelfForSign, signUserList)
+            if (staticParseResult != null) {
+                // 静态码无扫码界面，改走单次批量签到，遇过期立即中止避免 500ms 无限重试
+                queueState = queueState.copy(isActive = false, currentTarget = null)
+                isQRCodeScanning = false
+                isQRCodeScanPause.value = true
+                isQRCodeParsing.value = false
+                isQRCodeIllegal = false
+                continuousJob?.cancel()
+                continuousJob = signHandler.startSigning(
+                    value = staticParseResult,
+                    isSelf = isSelfForSign,
+                    otherUserSessionList = signUserList,
+                    coroutineScope = coroutineScope,
+                    executionPlan = executionPlan
+                )
+                return
+            }
             val targets = executionPlan.targets
             queueState = QRCodeContinuousQueueUiState(
                 isActive = true,
@@ -472,7 +491,7 @@ fun QRCodeSignScreen(
             isQRCodeScanPause.value = false
             isQRCodeParsing.value = false
             isQRCodeIllegal = false
-            isQRCodeScanning = staticParseResult == null
+            isQRCodeScanning = true
             coroutineScope.launch(Dispatchers.IO) {
                 runCatching {
                     val avatars = targets.map { target ->
@@ -498,23 +517,19 @@ fun QRCodeSignScreen(
                 otherUserSessionList = signUserList,
                 coroutineScope = coroutineScope,
                 getFreshEnc = {
-                    if (staticParseResult != null) {
-                        staticParseResult
-                    } else {
-                        var parseResult: ChaoxingQRCodeParseResult
-                        do {
-                            parseResult = latestEnc?.takeIf {
-                                it.enc == null || it.enc != expiredEnc
-                            } ?: suspendCancellableCoroutine { continuation ->
-                                encWaiter?.cancel()
-                                encWaiter = continuation
-                                continuation.invokeOnCancellation {
-                                    if (encWaiter == continuation) encWaiter = null
-                                }
+                    var parseResult: ChaoxingQRCodeParseResult
+                    do {
+                        parseResult = latestEnc?.takeIf {
+                            it.enc == null || it.enc != expiredEnc
+                        } ?: suspendCancellableCoroutine { continuation ->
+                            encWaiter?.cancel()
+                            encWaiter = continuation
+                            continuation.invokeOnCancellation {
+                                if (encWaiter == continuation) encWaiter = null
                             }
-                        } while (parseResult.enc != null && parseResult.enc == expiredEnc)
-                        parseResult
-                    }
+                        }
+                    } while (parseResult.enc != null && parseResult.enc == expiredEnc)
+                    parseResult
                 },
                 executionPlan = executionPlan
             )

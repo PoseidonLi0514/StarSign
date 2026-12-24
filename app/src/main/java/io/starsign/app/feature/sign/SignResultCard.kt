@@ -33,7 +33,8 @@ import io.starsign.app.ui.theme.Orange
 @Composable
 fun SignResultCard(
     status: ChaoxingSignStatus,
-    onRetry: (() -> Unit)? = null
+    onRetry: (() -> Unit)? = null,
+    isRetryEnabled: Boolean = true
 ) {
     val hapticFeedback = LocalHapticFeedback.current
     when (status.isSuccess) {
@@ -47,10 +48,13 @@ fun SignResultCard(
                 horizontalArrangement = Arrangement.End
             ) {
                 if (onRetry != null) {
-                    IconButton(onClick = {
-                        hapticFeedback.performHapticFeedback(HapticFeedbackType.ContextClick)
-                        onRetry()
-                    }) {
+                    IconButton(
+                        onClick = {
+                            hapticFeedback.performHapticFeedback(HapticFeedbackType.ContextClick)
+                            onRetry()
+                        },
+                        enabled = isRetryEnabled
+                    ) {
                         Icon(painterResource(R.drawable.ic_refresh_rounded), null)
                     }
                 }

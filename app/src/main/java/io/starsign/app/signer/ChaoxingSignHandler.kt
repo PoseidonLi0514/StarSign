@@ -247,10 +247,19 @@ class ChaoxingSignHandler<in T>(
     }
 
     private suspend fun signSelfWithDeviceCodeReset(value: T): Result<ChaoxingSignResult> {
-        val result = onSelfSigning(value)
+        val result = runCatching { onSelfSigning(value) }.getOrElse { throwable ->
+            if (throwable is CancellationException) throw throwable
+            return Result.failure(throwable)
+        }
         if (result.exceptionOrNull() !is ChaoxingDeviceCodeDuplicatedSignException) return result
-        onResetSelfDeviceCode()
-        return onSelfSigning(value)
+        runCatching { onResetSelfDeviceCode() }.exceptionOrNull()?.let { throwable ->
+            if (throwable is CancellationException) throw throwable
+            return Result.failure(throwable)
+        }
+        return runCatching { onSelfSigning(value) }.getOrElse { throwable ->
+            if (throwable is CancellationException) throw throwable
+            Result.failure(throwable)
+        }
     }
 
     private suspend fun signOtherUserWithDeviceCodeReset(
@@ -259,10 +268,31 @@ class ChaoxingSignHandler<in T>(
         bypassChecking: Boolean,
         index: Int
     ): Result<ChaoxingSignResult> {
-        val result = onOtherUserSigning(value, session, bypassChecking, index)
+        val result = runCatching {
+            onOtherUserSigning(value, session, bypassChecking, index)
+        }.getOrElse { throwable ->
+            if (throwable is CancellationException) throw throwable
+            return Result.failure(throwable)
+        }
         if (result.exceptionOrNull() !is ChaoxingDeviceCodeDuplicatedSignException) return result
-        onResetOtherDeviceCode(session)
-        return onOtherUserSigning(value, session, bypassChecking, index)
+        runCatching { onResetOtherDeviceCode(session) }.exceptionOrNull()?.let { throwable ->
+            if (throwable is CancellationException) throw throwable
+            return Result.failure(throwable)
+        }
+        return runCatching {
+            onOtherUserSigning(value, session, bypassChecking, index)
+        }.getOrElse { throwable ->
+            if (throwable is CancellationException) throw throwable
+            Result.failure(throwable)
+        }
+    }
+
+    private suspend fun markSessionObsoletedSafely(session: ChaoxingOtherUserSession) {
+        runCatching { onMarkSessionObsoleted(session) }
+            .onFailure { throwable ->
+                if (throwable is CancellationException) throw throwable
+                // 会话过期落库异常不应阻断失败状态展示与批量终态复位
+            }
     }
 
     suspend fun retryOtherUserSigning(
@@ -295,7 +325,7 @@ class ChaoxingSignHandler<in T>(
             } else {
                 val isObsolete = throwable.isSessionObsoletedCausing
                 if (isObsolete) {
-                    onMarkSessionObsoleted(session)
+                    markSessionObsoletedSafely(session)
                 }
                 onEvent(
                     ChaoxingSignEvent.StatusFailed(
@@ -314,134 +344,178 @@ class ChaoxingSignHandler<in T>(
         otherUserSessionList: List<ChaoxingOtherUserSession?>,
         coroutineScope: CoroutineScope,
         getFreshEnc: suspend () -> T,
-        executionPlan: SigningExecutionPlan? = null
+        executionPlan: SigningExecutionPlan? = null,
+        retryOnQRCodeExpired: Boolean = true
     ): Job {
         val plan = executionPlan ?: prepareExecutionPlan(isSelf, otherUserSessionList)
         return coroutineScope.launch {
-            var isCaptchaSigning = false
-            var isCaptchaResolvedByModel = false
-            var isAnySkipped = false
-            var isFirstExecuted = true
-            val selfPhoneNumber = selfPhoneNumberProvider()
-            for ((stepIndex, target) in plan.targets.withIndex()) {
-                val statusIndex = if (target == -1) 0 else target + 1
-                if (isTargetSucceeded(statusIndex)) continue
-                val session = if (target == -1) null else (otherUserSessionList.getOrNull(target) ?: continue)
-                val targetName = session?.name ?: selfNameProvider()
-                val targetPhoneNumber = session?.phoneNumber ?: selfPhoneNumber
+            var hasEmittedAllFinished = false
+            var isCancelled = false
+            var activeStatusIndex: Int? = null
+            try {
+                runCatching {
+                    var isCaptchaSigning = false
+                    var isCaptchaResolvedByModel = false
+                    var isAnySkipped = false
+                    var isFirstExecuted = true
+                    val selfPhoneNumber = selfPhoneNumberProvider()
+                    for ((stepIndex, target) in plan.targets.withIndex()) {
+                        val statusIndex = if (target == -1) 0 else target + 1
+                        if (isTargetSucceeded(statusIndex)) continue
+                        val session = if (target == -1) null else (otherUserSessionList.getOrNull(target) ?: continue)
+                        val targetName = session?.name ?: selfNameProvider()
+                        val targetPhoneNumber = session?.phoneNumber ?: selfPhoneNumber
 
-                onEvent(ChaoxingSignEvent.CurrentTargetChanged(target))
-                onEvent(ChaoxingSignEvent.StatusLoading(statusIndex))
-                delayBeforeStep(
-                    stepIndex = stepIndex,
-                    plan = plan,
-                    isFirstExecuted = isFirstExecuted,
-                    isCaptchaSigning = isCaptchaSigning,
-                    isCaptchaResolvedByModel = isCaptchaResolvedByModel
-                )
-                isFirstExecuted = false
-                while (true) {
-                    val value = getFreshEnc()
-                    storedValue = value
-                    val result = if (session == null) {
-                        signSelfWithDeviceCodeReset(value)
-                    } else {
-                        signOtherUserWithDeviceCodeReset(value, session, false, target)
+                        onEvent(ChaoxingSignEvent.CurrentTargetChanged(target))
+                        activeStatusIndex = statusIndex
+                        onEvent(ChaoxingSignEvent.StatusLoading(statusIndex))
+                        delayBeforeStep(
+                            stepIndex = stepIndex,
+                            plan = plan,
+                            isFirstExecuted = isFirstExecuted,
+                            isCaptchaSigning = isCaptchaSigning,
+                            isCaptchaResolvedByModel = isCaptchaResolvedByModel
+                        )
+                        isFirstExecuted = false
+                        while (true) {
+                            val value = getFreshEnc()
+                            storedValue = value
+                            val result = if (session == null) {
+                                signSelfWithDeviceCodeReset(value)
+                            } else {
+                                signOtherUserWithDeviceCodeReset(value, session, false, target)
+                            }
+                            val failure = result.exceptionOrNull()
+                            if (failure is CancellationException) throw failure
+                            if (result.isSuccess) {
+                                val signResult = result.getOrNull()!!
+                                isCaptchaSigning = signResult.isCaptchaSigning
+                                isCaptchaResolvedByModel =
+                                    signResult.isCaptchaSigning && signResult.isCaptchaResolvedByModel
+                                activeStatusIndex = null
+                                onEvent(
+                                    ChaoxingSignEvent.StatusSucceeded(
+                                        statusIndex = statusIndex,
+                                        isLate = isLateNow(),
+                                        isCaptchaResolvedByModel = isCaptchaResolvedByModel
+                                    )
+                                )
+                                onEvent(ChaoxingSignEvent.DeselectTarget(statusIndex))
+                                onEvent(
+                                    ChaoxingSignEvent.FaceOutcome(
+                                        phoneNumber = targetPhoneNumber,
+                                        isSuccess = true,
+                                        isFaceException = false,
+                                        otherUserSessionList = otherUserSessionList
+                                    )
+                                )
+                                onSigningFinished(value, targetName, session != null)
+                                break
+                            } else {
+                                val throwable = failure!!
+                                if (throwable is QRCodeExpiredException && retryOnQRCodeExpired) {
+                                    delayProvider(500.milliseconds)
+                                    continue
+                                }
+                                val isObsolete = session != null && throwable.isSessionObsoletedCausing
+                                if (session != null && isObsolete) {
+                                    markSessionObsoletedSafely(session)
+                                }
+                                onEvent(
+                                    ChaoxingSignEvent.FaceOutcome(
+                                        phoneNumber = targetPhoneNumber,
+                                        isSuccess = false,
+                                        isFaceException = throwable is ChaoxingFaceSignException,
+                                        otherUserSessionList = otherUserSessionList
+                                    )
+                                )
+                                activeStatusIndex = null
+                                onEvent(
+                                    ChaoxingSignEvent.StatusFailed(
+                                        statusIndex = statusIndex,
+                                        throwable = throwable,
+                                        isSessionObsoleted = isObsolete
+                                    )
+                                )
+                                var isDeselected = false
+                                throwable.ifShouldDeselect {
+                                    isDeselected = true
+                                }
+                                if (isDeselected) {
+                                    onEvent(ChaoxingSignEvent.DeselectTarget(statusIndex))
+                                }
+                                if (throwable is QRCodeExpiredException) {
+                                    markRemainingTargetsFailed(plan, stepIndex, throwable)
+                                    onEvent(
+                                        ChaoxingSignEvent.SnackbarMessage(
+                                            message = "签到二维码已过期，请重新扫码",
+                                            haptic = SignHapticType.REJECT
+                                        )
+                                    )
+                                    onEvent(ChaoxingSignEvent.CurrentTargetChanged(null))
+                                    hasEmittedAllFinished = true
+                                    onEvent(ChaoxingSignEvent.AllFinished(false))
+                                    return@runCatching
+                                }
+                                if (throwable.isSkippableInContinuousSigning) {
+                                    onEvent(
+                                        ChaoxingSignEvent.ErrorReport(
+                                            throwable = throwable,
+                                            prefix = "为${targetName}签到失败，已跳过"
+                                        )
+                                    )
+                                    isAnySkipped = true
+                                    break
+                                }
+                                if (throwable is ChaoxingSigner.WrongPositionException &&
+                                    throwable.isAlreadyDisabledRandomizedLocation &&
+                                    !hasAnySucceeded()
+                                ) {
+                                    markRemainingTargetsFailed(plan, stepIndex, throwable)
+                                    onEvent(
+                                        ChaoxingSignEvent.SnackbarMessage(
+                                            message = "签到位置超出范围，请重新选择位置",
+                                            haptic = SignHapticType.REJECT
+                                        )
+                                    )
+                                } else if (throwable !is ChaoxingCaptchaCancelledException) {
+                                    onEvent(
+                                        ChaoxingSignEvent.ErrorReport(
+                                            throwable = throwable,
+                                            prefix = "为${targetName}签到失败"
+                                        )
+                                    )
+                                }
+                                onEvent(ChaoxingSignEvent.CurrentTargetChanged(null))
+                                hasEmittedAllFinished = true
+                                onEvent(ChaoxingSignEvent.AllFinished(false))
+                                return@runCatching
+                            }
+                        }
                     }
-                    val failure = result.exceptionOrNull()
-                    if (failure is CancellationException) throw failure
-                    if (result.isSuccess) {
-                        val signResult = result.getOrNull()!!
-                        isCaptchaSigning = signResult.isCaptchaSigning
-                        isCaptchaResolvedByModel =
-                            signResult.isCaptchaSigning && signResult.isCaptchaResolvedByModel
-                        onEvent(
-                            ChaoxingSignEvent.StatusSucceeded(
-                                statusIndex = statusIndex,
-                                isLate = isLateNow(),
-                                isCaptchaResolvedByModel = isCaptchaResolvedByModel
-                            )
-                        )
-                        onEvent(ChaoxingSignEvent.DeselectTarget(statusIndex))
-                        onEvent(
-                            ChaoxingSignEvent.FaceOutcome(
-                                phoneNumber = targetPhoneNumber,
-                                isSuccess = true,
-                                isFaceException = false,
-                                otherUserSessionList = otherUserSessionList
-                            )
-                        )
-                        onSigningFinished(value, targetName, session != null)
-                        break
-                    } else {
-                        val throwable = failure!!
-                        if (throwable is QRCodeExpiredException) {
-                            delayProvider(500.milliseconds)
-                            continue
-                        }
-                        val isObsolete = session != null && throwable.isSessionObsoletedCausing
-                        if (session != null && isObsolete) {
-                            onMarkSessionObsoleted(session)
-                        }
-                        onEvent(
-                            ChaoxingSignEvent.FaceOutcome(
-                                phoneNumber = targetPhoneNumber,
-                                isSuccess = false,
-                                isFaceException = throwable is ChaoxingFaceSignException,
-                                otherUserSessionList = otherUserSessionList
-                            )
-                        )
-                        onEvent(
-                            ChaoxingSignEvent.StatusFailed(
-                                statusIndex = statusIndex,
-                                throwable = throwable,
-                                isSessionObsoleted = isObsolete
-                            )
-                        )
-                        var isDeselected = false
-                        throwable.ifShouldDeselect {
-                            isDeselected = true
-                        }
-                        if (isDeselected) {
-                            onEvent(ChaoxingSignEvent.DeselectTarget(statusIndex))
-                        }
-                        if (throwable.isSkippableInContinuousSigning) {
-                            onEvent(
-                                ChaoxingSignEvent.ErrorReport(
-                                    throwable = throwable,
-                                    prefix = "为${targetName}签到失败，已跳过"
-                                )
-                            )
-                            isAnySkipped = true
-                            break
-                        }
-                        if (throwable is ChaoxingSigner.WrongPositionException &&
-                            throwable.isAlreadyDisabledRandomizedLocation &&
-                            !hasAnySucceeded()
-                        ) {
-                            markRemainingTargetsFailed(plan, stepIndex, throwable)
-                            onEvent(
-                                ChaoxingSignEvent.SnackbarMessage(
-                                    message = "签到位置超出范围，请重新选择位置",
-                                    haptic = SignHapticType.REJECT
-                                )
-                            )
-                        } else if (throwable !is ChaoxingCaptchaCancelledException) {
-                            onEvent(
-                                ChaoxingSignEvent.ErrorReport(
-                                    throwable = throwable,
-                                    prefix = "为${targetName}签到失败"
-                                )
-                            )
-                        }
-                        onEvent(ChaoxingSignEvent.CurrentTargetChanged(null))
-                        onEvent(ChaoxingSignEvent.AllFinished(false))
-                        return@launch
+                    onEvent(ChaoxingSignEvent.CurrentTargetChanged(null))
+                    hasEmittedAllFinished = true
+                    onEvent(ChaoxingSignEvent.AllFinished(!isAnySkipped))
+                }.onFailure { throwable ->
+                    if (throwable is CancellationException) {
+                        isCancelled = true
+                        throw throwable
                     }
+                    activeStatusIndex?.let { index ->
+                        activeStatusIndex = null
+                        onEvent(ChaoxingSignEvent.StatusFailed(index, throwable))
+                    }
+                    onEvent(ChaoxingSignEvent.ErrorReport(throwable, "签到流程异常中断"))
+                }
+            } finally {
+                if (!isCancelled && !hasEmittedAllFinished) {
+                    activeStatusIndex?.let { index ->
+                        onEvent(ChaoxingSignEvent.StatusLoadingCleared(index))
+                    }
+                    onEvent(ChaoxingSignEvent.CurrentTargetChanged(null))
+                    onEvent(ChaoxingSignEvent.AllFinished(false))
                 }
             }
-            onEvent(ChaoxingSignEvent.CurrentTargetChanged(null))
-            onEvent(ChaoxingSignEvent.AllFinished(!isAnySkipped))
         }
     }
 
@@ -454,117 +528,147 @@ class ChaoxingSignHandler<in T>(
     ): Job {
         val plan = executionPlan ?: prepareExecutionPlan(isSelf, otherUserSessionList)
         storedValue = value
-        val selfPhoneNumber = selfPhoneNumberProvider()
         return coroutineScope.launch {
-            var isCaptchaSigning = false
-            var isCaptchaResolvedByModel = false
-            var isFirstExecuted = true
-            var isAnyHardFailure = false
-            for ((stepIndex, target) in plan.targets.withIndex()) {
-                val statusIndex = if (target == -1) 0 else target + 1
-                if (isTargetSucceeded(statusIndex)) continue
-                val session = if (target == -1) null else (otherUserSessionList.getOrNull(target) ?: continue)
-                val targetName = session?.name ?: selfNameProvider()
-                val targetPhoneNumber = session?.phoneNumber ?: selfPhoneNumber
+            var hasEmittedAllFinished = false
+            var isCancelled = false
+            var activeStatusIndex: Int? = null
+            try {
+                runCatching {
+                    val selfPhoneNumber = selfPhoneNumberProvider()
+                    var isCaptchaSigning = false
+                    var isCaptchaResolvedByModel = false
+                    var isFirstExecuted = true
+                    var isAnyHardFailure = false
+                    for ((stepIndex, target) in plan.targets.withIndex()) {
+                        val statusIndex = if (target == -1) 0 else target + 1
+                        if (isTargetSucceeded(statusIndex)) continue
+                        val session = if (target == -1) null else (otherUserSessionList.getOrNull(target) ?: continue)
+                        val targetName = session?.name ?: selfNameProvider()
+                        val targetPhoneNumber = session?.phoneNumber ?: selfPhoneNumber
 
-                onEvent(ChaoxingSignEvent.StatusLoading(statusIndex))
-                delayBeforeStep(
-                    stepIndex = stepIndex,
-                    plan = plan,
-                    isFirstExecuted = isFirstExecuted,
-                    isCaptchaSigning = isCaptchaSigning,
-                    isCaptchaResolvedByModel = isCaptchaResolvedByModel
-                )
-                isFirstExecuted = false
-                val result = if (session == null) {
-                    signSelfWithDeviceCodeReset(value)
-                } else {
-                    signOtherUserWithDeviceCodeReset(value, session, false, target)
-                }
-                result.onSuccess { signResult ->
-                    isCaptchaSigning = signResult.isCaptchaSigning
-                    isCaptchaResolvedByModel =
-                        signResult.isCaptchaSigning && signResult.isCaptchaResolvedByModel
-                    onEvent(
-                        ChaoxingSignEvent.StatusSucceeded(
-                            statusIndex = statusIndex,
-                            isLate = isLateNow(),
+                        activeStatusIndex = statusIndex
+                        onEvent(ChaoxingSignEvent.StatusLoading(statusIndex))
+                        delayBeforeStep(
+                            stepIndex = stepIndex,
+                            plan = plan,
+                            isFirstExecuted = isFirstExecuted,
+                            isCaptchaSigning = isCaptchaSigning,
                             isCaptchaResolvedByModel = isCaptchaResolvedByModel
                         )
-                    )
-                    onEvent(ChaoxingSignEvent.DeselectTarget(statusIndex))
-                    onEvent(
-                        ChaoxingSignEvent.FaceOutcome(
-                            phoneNumber = targetPhoneNumber,
-                            isSuccess = true,
-                            isFaceException = false,
-                            otherUserSessionList = otherUserSessionList
-                        )
-                    )
-                    onSigningFinished(value, targetName, session != null)
+                        isFirstExecuted = false
+                        val result = if (session == null) {
+                            signSelfWithDeviceCodeReset(value)
+                        } else {
+                            signOtherUserWithDeviceCodeReset(value, session, false, target)
+                        }
+                        result.onSuccess { signResult ->
+                            isCaptchaSigning = signResult.isCaptchaSigning
+                            isCaptchaResolvedByModel =
+                                signResult.isCaptchaSigning && signResult.isCaptchaResolvedByModel
+                            activeStatusIndex = null
+                            onEvent(
+                                ChaoxingSignEvent.StatusSucceeded(
+                                    statusIndex = statusIndex,
+                                    isLate = isLateNow(),
+                                    isCaptchaResolvedByModel = isCaptchaResolvedByModel
+                                )
+                            )
+                            onEvent(ChaoxingSignEvent.DeselectTarget(statusIndex))
+                            onEvent(
+                                ChaoxingSignEvent.FaceOutcome(
+                                    phoneNumber = targetPhoneNumber,
+                                    isSuccess = true,
+                                    isFaceException = false,
+                                    otherUserSessionList = otherUserSessionList
+                                )
+                            )
+                            onSigningFinished(value, targetName, session != null)
+                        }.onFailure { throwable ->
+                            if (throwable is CancellationException) throw throwable
+                            val isObsolete = session != null && throwable.isSessionObsoletedCausing
+                            if (session != null && isObsolete) {
+                                markSessionObsoletedSafely(session)
+                            }
+                            onEvent(
+                                ChaoxingSignEvent.FaceOutcome(
+                                    phoneNumber = targetPhoneNumber,
+                                    isSuccess = false,
+                                    isFaceException = throwable is ChaoxingFaceSignException,
+                                    otherUserSessionList = otherUserSessionList
+                                )
+                            )
+                            activeStatusIndex = null
+                            onEvent(
+                                ChaoxingSignEvent.StatusFailed(
+                                    statusIndex = statusIndex,
+                                    throwable = throwable,
+                                    isSessionObsoleted = isObsolete
+                                )
+                            )
+                            var isDeselected = false
+                            throwable.ifShouldDeselect {
+                                isDeselected = true
+                            }
+                            if (isDeselected) {
+                                onEvent(ChaoxingSignEvent.DeselectTarget(statusIndex))
+                            }
+                            if (!isDeselected) isAnyHardFailure = true
+                            if (throwable is QRCodeExpiredException) {
+                                markRemainingTargetsFailed(plan, stepIndex, throwable)
+                                onEvent(
+                                    ChaoxingSignEvent.SnackbarMessage(
+                                        message = "签到二维码已过期，请重新扫码",
+                                        haptic = SignHapticType.REJECT
+                                    )
+                                )
+                                hasEmittedAllFinished = true
+                                onEvent(ChaoxingSignEvent.AllFinished(false))
+                                return@runCatching
+                            } else if (throwable is ChaoxingSigner.WrongPositionException &&
+                                throwable.isAlreadyDisabledRandomizedLocation &&
+                                !hasAnySucceeded()
+                            ) {
+                                markRemainingTargetsFailed(plan, stepIndex, throwable)
+                                onEvent(
+                                    ChaoxingSignEvent.SnackbarMessage(
+                                        message = "签到位置超出范围，请重新选择位置",
+                                        haptic = SignHapticType.REJECT
+                                    )
+                                )
+                                hasEmittedAllFinished = true
+                                onEvent(ChaoxingSignEvent.AllFinished(false))
+                                return@runCatching
+                            } else if (throwable !is ChaoxingCaptchaCancelledException) {
+                                onEvent(
+                                    ChaoxingSignEvent.ErrorReport(
+                                        throwable = throwable,
+                                        prefix = "为${targetName}签到失败"
+                                    )
+                                )
+                            }
+                        }
+                    }
+                    hasEmittedAllFinished = true
+                    onEvent(ChaoxingSignEvent.AllFinished(!isAnyHardFailure))
                 }.onFailure { throwable ->
-                    if (throwable is CancellationException) throw throwable
-                    val isObsolete = session != null && throwable.isSessionObsoletedCausing
-                    if (session != null && isObsolete) {
-                        onMarkSessionObsoleted(session)
+                    if (throwable is CancellationException) {
+                        isCancelled = true
+                        throw throwable
                     }
-                    onEvent(
-                        ChaoxingSignEvent.FaceOutcome(
-                            phoneNumber = targetPhoneNumber,
-                            isSuccess = false,
-                            isFaceException = throwable is ChaoxingFaceSignException,
-                            otherUserSessionList = otherUserSessionList
-                        )
-                    )
-                    onEvent(
-                        ChaoxingSignEvent.StatusFailed(
-                            statusIndex = statusIndex,
-                            throwable = throwable,
-                            isSessionObsoleted = isObsolete
-                        )
-                    )
-                    var isDeselected = false
-                    throwable.ifShouldDeselect {
-                        isDeselected = true
+                    activeStatusIndex?.let { index ->
+                        activeStatusIndex = null
+                        onEvent(ChaoxingSignEvent.StatusFailed(index, throwable))
                     }
-                    if (isDeselected) {
-                        onEvent(ChaoxingSignEvent.DeselectTarget(statusIndex))
+                    onEvent(ChaoxingSignEvent.ErrorReport(throwable, "签到流程异常中断"))
+                }
+            } finally {
+                if (!isCancelled && !hasEmittedAllFinished) {
+                    activeStatusIndex?.let { index ->
+                        onEvent(ChaoxingSignEvent.StatusLoadingCleared(index))
                     }
-                    if (!isDeselected) isAnyHardFailure = true
-                    if (throwable is QRCodeExpiredException) {
-                        markRemainingTargetsFailed(plan, stepIndex, throwable)
-                        onEvent(
-                            ChaoxingSignEvent.SnackbarMessage(
-                                message = "签到二维码已过期，请重新扫码",
-                                haptic = SignHapticType.REJECT
-                            )
-                        )
-                        onEvent(ChaoxingSignEvent.AllFinished(false))
-                        return@launch
-                    } else if (throwable is ChaoxingSigner.WrongPositionException &&
-                        throwable.isAlreadyDisabledRandomizedLocation &&
-                        !hasAnySucceeded()
-                    ) {
-                        markRemainingTargetsFailed(plan, stepIndex, throwable)
-                        onEvent(
-                            ChaoxingSignEvent.SnackbarMessage(
-                                message = "签到位置超出范围，请重新选择位置",
-                                haptic = SignHapticType.REJECT
-                            )
-                        )
-                        onEvent(ChaoxingSignEvent.AllFinished(false))
-                        return@launch
-                    } else if (throwable !is ChaoxingCaptchaCancelledException) {
-                        onEvent(
-                            ChaoxingSignEvent.ErrorReport(
-                                throwable = throwable,
-                                prefix = "为${targetName}签到失败"
-                            )
-                        )
-                    }
+                    onEvent(ChaoxingSignEvent.AllFinished(false))
                 }
             }
-            onEvent(ChaoxingSignEvent.AllFinished(!isAnyHardFailure))
         }
     }
 }

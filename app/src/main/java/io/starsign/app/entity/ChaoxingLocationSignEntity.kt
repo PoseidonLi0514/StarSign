@@ -51,6 +51,13 @@ class ChaoxingLocationTighteningTracker {
         return isAnySuccessForLocation
     }
 
+    /**
+     * 判断当前已追踪的选点是否已有至少一次签到成功确认有效。
+     */
+    @Synchronized
+    fun isCurrentLocationConfirmedValid(): Boolean =
+        trackedLocation != null && isAnySuccessForLocation
+
     @Synchronized
     fun createSnapshot(
         accountKey: String,

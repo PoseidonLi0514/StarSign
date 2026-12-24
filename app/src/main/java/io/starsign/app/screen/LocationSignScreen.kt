@@ -216,7 +216,7 @@ fun LocationSignScreen(
                 context = context,
                 signEndTime = destination.endTime,
                 isTargetSucceeded = signStateHolder::isTargetSucceeded,
-                hasAnySucceeded = signStateHolder::hasAnySucceeded,
+                hasAnySucceeded = locationTighteningTracker::isCurrentLocationConfirmedValid,
                 onEvent = { event ->
                     dispatchSignExecutionEvent(
                         event = event,
@@ -255,13 +255,14 @@ fun LocationSignScreen(
                         }
                     )
                 },
-                onSelfSigning = { value ->
+                onSelfSigning = { _ ->
                     val selfClient = ChaoxingHttpClient.instance!!
                     executeWithLocationTightening(
                         phoneNumber = selfClient.phoneNumber,
-                        currentLocation = value,
+                        currentLocation = selectedLocation,
                         tracker = locationTighteningTracker,
-                        onInvalidateLocation = { selectedLocation = null }
+                        onInvalidateLocation = { selectedLocation = null },
+                        isLocationRequired = true
                     ) { locationSnapshot ->
                         val faceImageObjectId = if (isFaceRequired) {
                             resolveOrUploadFaceImageObjectId(
@@ -285,12 +286,13 @@ fun LocationSignScreen(
                         }
                     }
                 },
-                onOtherUserSigning = { value, session, bypassChecking, _ ->
+                onOtherUserSigning = { _, session, bypassChecking, _ ->
                     executeWithLocationTightening(
                         phoneNumber = session.phoneNumber,
-                        currentLocation = value,
+                        currentLocation = selectedLocation,
                         tracker = locationTighteningTracker,
-                        onInvalidateLocation = { selectedLocation = null }
+                        onInvalidateLocation = { selectedLocation = null },
+                        isLocationRequired = true
                     ) { locationSnapshot ->
                         val otherClient = if (isFaceRequired) {
                             ChaoxingHttpRequesterPool.getClient(context, session.phoneNumber)
@@ -336,9 +338,10 @@ fun LocationSignScreen(
                     coroutineScope.launch {
                         ChaoxingAnalyser.onLocationSignEvent(context, isOtherUser)
                     }
-                    selectedLocation = value
+                    val signed = selectedLocation ?: value
+                    selectedLocation = signed
                     coroutineScope.launch(Dispatchers.IO) {
-                        locationRepository.recordSignedLocation(destination.classId, value)
+                        locationRepository.recordSignedLocation(destination.classId, signed)
                     }
                 }
             )
