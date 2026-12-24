@@ -316,27 +316,24 @@ object ChaoxingIMHelper {
         chatId: Long? = null,
         isCloneSession: Boolean = false
     ): ChaoxingGroupSignActivityEntity {
-        val destination =
+        val signTarget =
             scope.async(Dispatchers.IO, start = CoroutineStart.LAZY) {
                 if (activity.isUnsupportedLegacySign)
-                    return@async ChaoxingSignHelper.getLegacyIMSignDestination(
+                    return@async ChaoxingSignHelper.resolveLegacyIMSignTarget(
                         activity.activeId,
                         chatId,
                         isCloneSession
                     )
-                ChaoxingSignHelper.getIMSignDestination(
+                ChaoxingSignHelper.resolveIMSignTarget(
                     activity.activeTypeName,
                     activity.activeId,
                     activity.classId,
                     activity.courseId,
                     isCloneSession
-                ) ?: throw ChaoxingIMConfigParseException(
-                    "atypeName",
-                    "未知签到类型: ${activity.activeTypeName}"
                 )
             }
         return ChaoxingGroupSignActivityEntity(
-            destination,
+            signTarget,
             activity.title,
             activity.activeId,
             activity.classId,

@@ -11,7 +11,7 @@ import kotlinx.coroutines.Deferred
 
 @Immutable
 data class ChaoxingGroupSignActivityEntity(
-    val signDestination: Deferred<SignDestination>,
+    val signTarget: Deferred<ChaoxingSignTarget>,
     val title: String,
     val activeId: Long,
     val classId: Int,

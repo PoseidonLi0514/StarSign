@@ -6,24 +6,15 @@
 
 package org.aquamarine5.brainspark.chaoxingsignfaker.api
 
-import android.content.Context
-import android.widget.Toast
-import androidx.compose.runtime.Composable
-import androidx.compose.ui.graphics.painter.Painter
-import androidx.compose.ui.res.painterResource
 import com.alibaba.fastjson2.JSONObject
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.Request
-import org.aquamarine5.brainspark.chaoxingsignfaker.R
 import org.aquamarine5.brainspark.chaoxingsignfaker.entity.ChaoxingQRCodeParseResult
 import org.aquamarine5.brainspark.chaoxingsignfaker.entity.ChaoxingSignActivityEntity
-import org.aquamarine5.brainspark.chaoxingsignfaker.entity.SignDestination
-import org.aquamarine5.brainspark.chaoxingsignfaker.screen.GestureSignDestination
-import org.aquamarine5.brainspark.chaoxingsignfaker.screen.GetLocationDestination
-import org.aquamarine5.brainspark.chaoxingsignfaker.screen.PasswordSignDestination
-import org.aquamarine5.brainspark.chaoxingsignfaker.screen.PhotoSignDestination
-import org.aquamarine5.brainspark.chaoxingsignfaker.screen.QRCodeSignDestination
+import org.aquamarine5.brainspark.chaoxingsignfaker.entity.ChaoxingSignInput
+import org.aquamarine5.brainspark.chaoxingsignfaker.entity.ChaoxingSignTarget
+import org.aquamarine5.brainspark.chaoxingsignfaker.entity.ChaoxingSignType
 import org.aquamarine5.brainspark.chaoxingsignfaker.signer.ChaoxingGestureSigner
 import org.aquamarine5.brainspark.chaoxingsignfaker.signer.ChaoxingLocationSigner
 import org.aquamarine5.brainspark.chaoxingsignfaker.signer.ChaoxingPasswordSigner
@@ -35,47 +26,70 @@ import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.ChaoxingPredictabl
 import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.OnlyAppDevelopedMode
 import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.checkResponseThrowException
 import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.requirePredictable
-import java.util.concurrent.ConcurrentHashMap
 import kotlin.time.Duration.Companion.milliseconds
 
+/**
+ * 签到活动类型识别、远程签到目标解析与底层 Signer 工厂。
+ * 图标资源映射与页面导航 Destination 构造已分别迁出至 UI 与 navigation 层。
+ */
 object ChaoxingSignHelper {
     val TIMEOUT_SHOW_SPONSOR_AFTER_ALL_SIGNED = 250.milliseconds
-    private val signIconMap = mapOf(
-        "0" to R.drawable.ic_square_mouse_pointer,
-        "3" to R.drawable.ic_pattern_locking,
-        "4" to R.drawable.ic_map_pin,
-        "2" to R.drawable.ic_scan_qr_code,
-        "5" to R.drawable.ic_binary
-    )
-
-    private val painterCache = ConcurrentHashMap<Int, Painter>(6)
 
     class ChaoxingUnsupportedSignTypeException(throwable: Throwable? = null) :
         ChaoxingParseDataException("不支持此签到类型", throwable)
 
-    @Composable
-    fun getSignIcon(activity: ChaoxingSignActivityEntity): Painter {
-        val iconRes = signIconMap[activity.otherId] ?: R.drawable.ic_clipboard_pen_line
-        return painterCache.getOrPut(iconRes) {
-            painterResource(id = iconRes)
-        }
+    fun resolveSignTypeByOtherId(otherId: String?): ChaoxingSignType? = when (otherId) {
+        "0" -> ChaoxingSignType.PHOTO
+        "2" -> ChaoxingSignType.QRCODE
+        "3" -> ChaoxingSignType.GESTURE
+        "4" -> ChaoxingSignType.LOCATION
+        "5" -> ChaoxingSignType.PASSWORD
+        else -> null
     }
 
-    fun getPredictedSignIconRes(title: String): Int = when (title) {
-        "位置签到" -> R.drawable.ic_map_pin
-        "二维码签到" -> R.drawable.ic_scan_qr_code
-        "拍照签到" -> R.drawable.ic_square_mouse_pointer
-        "手势签到" -> R.drawable.ic_pattern_locking
-        "签到码签到" -> R.drawable.ic_binary
-        else -> R.drawable.ic_clipboard_pen_line
+    fun resolveSignTypeByOtherId(otherId: Int?): ChaoxingSignType? = when (otherId) {
+        0 -> ChaoxingSignType.PHOTO
+        2 -> ChaoxingSignType.QRCODE
+        3 -> ChaoxingSignType.GESTURE
+        4 -> ChaoxingSignType.LOCATION
+        5 -> ChaoxingSignType.PASSWORD
+        else -> null
     }
 
-    @Composable
-    fun getPredictedSignIcon(title: String): Painter {
-        val iconRes = getPredictedSignIconRes(title)
-        return painterCache.getOrPut(iconRes) {
-            painterResource(id = iconRes)
-        }
+    fun resolveSignTypeByActivityName(atypeName: String): ChaoxingSignType? = when (atypeName) {
+        "密码签到" -> ChaoxingSignType.PASSWORD
+        "位置签到" -> ChaoxingSignType.LOCATION
+        "二维码签到" -> ChaoxingSignType.QRCODE
+        "拍照签到" -> ChaoxingSignType.PHOTO
+        "手势签到" -> ChaoxingSignType.GESTURE
+        else -> null
+    }
+
+    fun buildSignInput(
+        activity: ChaoxingSignActivityEntity,
+        isLate: Boolean = false,
+        isCloneSession: Boolean = false
+    ): ChaoxingSignInput = ChaoxingSignInput(
+        activeId = activity.id,
+        classId = activity.course.classId,
+        courseId = activity.course.courseId,
+        extContent = activity.ext,
+        startTime = activity.startTime,
+        endTime = activity.endTime,
+        isLate = isLate,
+        isCloneSession = isCloneSession
+    )
+
+    fun buildSignTarget(
+        activity: ChaoxingSignActivityEntity,
+        isLate: Boolean = false,
+        isCloneSession: Boolean = false
+    ): ChaoxingSignTarget? {
+        val type = resolveSignTypeByOtherId(activity.otherId) ?: return null
+        return ChaoxingSignTarget(
+            type = type,
+            input = buildSignInput(activity, isLate, isCloneSession)
+        )
     }
 
     @OnlyAppDevelopedMode
@@ -84,152 +98,45 @@ object ChaoxingSignHelper {
         activity: ChaoxingSignActivityEntity,
         isLate: Boolean = false,
         isCloneSession: Boolean = false
-    ): ChaoxingSigner =
-        when (activity.otherId) {
-            "5" -> ChaoxingPasswordSigner(
-                client,
-                PasswordSignDestination.parseFromSignActivityEntity(
-                    activity,
-                    isLate,
-                    isCloneSession
-                )
-            )
-
-            "4" -> ChaoxingLocationSigner(
-                client,
-                GetLocationDestination.parseFromSignActivityEntity(activity, isLate, isCloneSession)
-            )
-
-            "2" -> ChaoxingQRCodeSigner(
-                client,
-                QRCodeSignDestination.parseFromSignActivityEntity(activity, isLate, isCloneSession)
-            )
-
-            "0" -> ChaoxingPhotoSigner(
-                client,
-                PhotoSignDestination.parseFromSignActivityEntity(activity, isLate, isCloneSession)
-            )
-
-            "3" -> ChaoxingGestureSigner(
-                client,
-                GestureSignDestination.parseFromSignActivityEntity(activity, isLate, isCloneSession)
-            )
-
-            else -> throw ChaoxingUnsupportedSignTypeException()
+    ): ChaoxingSigner {
+        val target = buildSignTarget(activity, isLate, isCloneSession)
+            ?: throw ChaoxingUnsupportedSignTypeException()
+        return when (target.type) {
+            ChaoxingSignType.PASSWORD -> ChaoxingPasswordSigner(client, target.input)
+            ChaoxingSignType.LOCATION -> ChaoxingLocationSigner(client, target.input)
+            ChaoxingSignType.QRCODE -> ChaoxingQRCodeSigner(client, target.input)
+            ChaoxingSignType.PHOTO -> ChaoxingPhotoSigner(client, target.input)
+            ChaoxingSignType.GESTURE -> ChaoxingGestureSigner(client, target.input)
         }
+    }
 
-
-    fun getSignDestination(
-        context: Context,
-        activityEntity: ChaoxingSignActivityEntity,
-        isLate: Boolean = false,
-        isCloneSession: Boolean,
-    ): SignDestination? =
-        when (activityEntity.otherId) {
-            "5" -> PasswordSignDestination.parseFromSignActivityEntity(
-                activityEntity,
-                isLate,
-                isCloneSession
-            )
-
-            "4" -> GetLocationDestination.parseFromSignActivityEntity(
-                activityEntity,
-                isLate,
-                isCloneSession
-            )
-
-            "2" -> QRCodeSignDestination.parseFromSignActivityEntity(
-                activityEntity,
-                isLate,
-                isCloneSession
-            )
-
-            "0" -> PhotoSignDestination.parseFromSignActivityEntity(
-                activityEntity,
-                isLate,
-                isCloneSession
-            )
-
-            "3" -> GestureSignDestination.parseFromSignActivityEntity(
-                activityEntity,
-                isLate,
-                isCloneSession
-            )
-
-            else -> {
-                Toast.makeText(context, "暂不支持该活动类型", Toast.LENGTH_SHORT).show()
-                null
-            }
-        }
-
-    suspend fun getIMSignDestination(
+    suspend fun resolveIMSignTarget(
         atypeName: String,
         activeId: Long,
         classId: Int,
         courseId: Long,
         isCloneSession: Boolean = false
-    ): SignDestination? {
-        return when (atypeName) {
-            "密码签到" -> PasswordSignDestination(
-                activeId,
-                classId,
-                courseId,
-                "",
-                null,
-                null,
-                false,
-                isCloneSession = isCloneSession
+    ): ChaoxingSignTarget {
+        val directType = resolveSignTypeByActivityName(atypeName)
+        if (directType != null) {
+            return ChaoxingSignTarget(
+                type = directType,
+                input = ChaoxingSignInput(
+                    activeId = activeId,
+                    classId = classId,
+                    courseId = courseId,
+                    isCloneSession = isCloneSession
+                )
             )
-
-            "位置签到" -> GetLocationDestination(
-                activeId,
-                classId,
-                courseId,
-                "",
-                null,
-                null,
-                false, isCloneSession = isCloneSession
-            )
-
-            "二维码签到" -> QRCodeSignDestination(
-                activeId,
-                classId,
-                courseId,
-                "",
-                null,
-                null,
-                false, isCloneSession = isCloneSession
-            )
-
-            "拍照签到" -> PhotoSignDestination(
-                activeId,
-                classId,
-                courseId,
-                "",
-                null,
-                null,
-                false, isCloneSession = isCloneSession
-            )
-
-            "手势签到" -> GestureSignDestination(
-                activeId,
-                classId,
-                courseId,
-                "",
-                null,
-                null,
-                false, isCloneSession = isCloneSession
-            )
-
-            else -> getRedirectDestination(activeId, classId, courseId, isCloneSession)
         }
+        return resolveRedirectTarget(activeId, classId, courseId, isCloneSession)
     }
 
-    suspend fun getLegacyIMSignDestination(
+    suspend fun resolveLegacyIMSignTarget(
         activeId: Long,
         chatId: Long?,
         isCloneSession: Boolean = false
-    ): SignDestination =
+    ): ChaoxingSignTarget =
         withContext(Dispatchers.IO) {
             val client = ChaoxingHttpClient.getClientInstanceOrClone(isCloneSession)!!
             val activityInfo = runCatching {
@@ -254,35 +161,31 @@ object ChaoxingSignHelper {
                 it.checkResponseThrowException()
                 it.body.string()
             }
-            when {
-                pageBody.contains("拍照") -> PhotoSignDestination(
-                    activeId, classId, courseId, "", null, null, false,
-                    isCloneSession = isCloneSession, isOldSignVersion = true, chatId = chatId
-                )
-
-                pageBody.contains("位置") -> GetLocationDestination(
-                    activeId, classId, courseId, "", null, null, false,
-                    isCloneSession = isCloneSession, isOldSignVersion = true, chatId = chatId
-                )
-
-                pageBody.contains("二维码") -> QRCodeSignDestination(
-                    activeId, classId, courseId, "", null, null, false,
-                    isCloneSession = isCloneSession, isOldSignVersion = true, chatId = chatId
-                )
-
-                else -> GestureSignDestination(
-                    activeId, classId, courseId, "", null, null, false,
-                    isCloneSession = isCloneSession, isOldSignVersion = true, chatId = chatId
-                )
+            val type = when {
+                pageBody.contains("拍照") -> ChaoxingSignType.PHOTO
+                pageBody.contains("位置") -> ChaoxingSignType.LOCATION
+                pageBody.contains("二维码") -> ChaoxingSignType.QRCODE
+                else -> ChaoxingSignType.GESTURE
             }
+            ChaoxingSignTarget(
+                type = type,
+                input = ChaoxingSignInput(
+                    activeId = activeId,
+                    classId = classId,
+                    courseId = courseId,
+                    isCloneSession = isCloneSession,
+                    isOldSignVersion = true,
+                    chatId = chatId
+                )
+            )
         }
 
-    suspend fun getRedirectDestination(
+    suspend fun resolveRedirectTarget(
         activeId: Long,
         classId: Int,
         courseId: Long,
         isCloneSession: Boolean = false
-    ): SignDestination =
+    ): ChaoxingSignTarget =
         withContext(Dispatchers.IO) {
             ChaoxingHttpClient.getClientInstanceOrClone(isCloneSession)!!.newCall(
                 Request.Builder().get().url(
@@ -294,66 +197,20 @@ object ChaoxingSignHelper {
                 it.checkResponseThrowException()
                 val result = JSONObject.parseObject(it.body.string()).getJSONObject("data")
                 val endTime = result.getLong("endTime")
-                when (result.getInteger("otherId")) {
-                    0 -> PhotoSignDestination(
-                        activeId,
-                        classId,
-                        courseId,
-                        "",
-                        result.getLong("starttime"),
-                        endTime,
-                        endTime != null && System.currentTimeMillis() > endTime,
+                val type = resolveSignTypeByOtherId(result.getInteger("otherId"))
+                    ?: throw ChaoxingUnsupportedSignTypeException()
+                ChaoxingSignTarget(
+                    type = type,
+                    input = ChaoxingSignInput(
+                        activeId = activeId,
+                        classId = classId,
+                        courseId = courseId,
+                        startTime = result.getLong("starttime"),
+                        endTime = endTime,
+                        isLate = endTime != null && System.currentTimeMillis() > endTime,
                         isCloneSession = isCloneSession
                     )
-
-                    2 -> QRCodeSignDestination(
-                        activeId,
-                        classId,
-                        courseId,
-                        "",
-                        result.getLong("starttime"),
-                        endTime,
-                        endTime != null && System.currentTimeMillis() > endTime,
-                        isCloneSession = isCloneSession
-                    )
-
-                    4 -> GetLocationDestination(
-                        activeId,
-                        classId,
-                        courseId,
-                        "",
-                        result.getLong("starttime"),
-                        endTime,
-                        endTime != null && System.currentTimeMillis() > endTime,
-                        isCloneSession = isCloneSession
-                    )
-
-                    5 -> PasswordSignDestination(
-                        activeId,
-                        classId,
-                        courseId,
-                        "",
-                        result.getLong("starttime"),
-                        endTime,
-                        endTime != null && System.currentTimeMillis() > endTime,
-                        isCloneSession = isCloneSession
-                    )
-
-                    3 -> GestureSignDestination(
-                        activeId,
-                        classId,
-                        courseId,
-                        "",
-                        result.getLong("starttime"),
-                        endTime,
-                        endTime != null && System.currentTimeMillis() > endTime,
-                        isCloneSession = isCloneSession
-                    )
-
-                    else -> {
-                        throw ChaoxingUnsupportedSignTypeException()
-                    }
-                }
+                )
             }
         }
 
@@ -373,11 +230,11 @@ object ChaoxingSignHelper {
         }
     }
 
-    suspend fun getScannedQRCodeDestination(
+    suspend fun resolveScannedQRCodeTarget(
         client: ChaoxingHttpRequester,
         parseResult: ChaoxingQRCodeParseResult,
         isCloneSession: Boolean
-    ): SignDestination = withContext(Dispatchers.IO) {
+    ): ChaoxingSignTarget = withContext(Dispatchers.IO) {
         val activeId = parseResult.aid
         requirePredictable(activeId != null) { "二维码中未包含签到活动 ID" }
         val result = fetchScannedSignActivityInfo(client, activeId)
@@ -389,75 +246,33 @@ object ChaoxingSignHelper {
         val endTime = result.getLong("endtime")
         val isLate = endTime != null && System.currentTimeMillis() > endTime
         if (parseResult.isStaticQRCode) {
-            return@withContext QRCodeSignDestination(
-                activeId,
-                classId,
-                courseId,
-                "",
-                startTime,
-                endTime,
-                isLate,
-                isCloneSession,
-                staticQRCode = parseResult.code
+            return@withContext ChaoxingSignTarget(
+                type = ChaoxingSignType.QRCODE,
+                input = ChaoxingSignInput(
+                    activeId = activeId,
+                    classId = classId,
+                    courseId = courseId,
+                    startTime = startTime,
+                    endTime = endTime,
+                    isLate = isLate,
+                    isCloneSession = isCloneSession,
+                    staticQRCode = parseResult.code
+                )
             )
         }
-        when (result.getInteger("otherId")) {
-            0 -> PhotoSignDestination(
-                activeId,
-                classId,
-                courseId,
-                "",
-                startTime,
-                endTime,
-                isLate,
-                isCloneSession
+        val type = resolveSignTypeByOtherId(result.getInteger("otherId"))
+            ?: throw ChaoxingUnsupportedSignTypeException()
+        ChaoxingSignTarget(
+            type = type,
+            input = ChaoxingSignInput(
+                activeId = activeId,
+                classId = classId,
+                courseId = courseId,
+                startTime = startTime,
+                endTime = endTime,
+                isLate = isLate,
+                isCloneSession = isCloneSession
             )
-
-            2 -> QRCodeSignDestination(
-                activeId,
-                classId,
-                courseId,
-                "",
-                startTime,
-                endTime,
-                isLate,
-                isCloneSession
-            )
-
-            4 -> GetLocationDestination(
-                activeId,
-                classId,
-                courseId,
-                "",
-                startTime,
-                endTime,
-                isLate,
-                isCloneSession
-            )
-
-            5 -> PasswordSignDestination(
-                activeId,
-                classId,
-                courseId,
-                "",
-                startTime,
-                endTime,
-                isLate,
-                isCloneSession
-            )
-
-            3 -> GestureSignDestination(
-                activeId,
-                classId,
-                courseId,
-                "",
-                startTime,
-                endTime,
-                isLate,
-                isCloneSession
-            )
-
-            else -> throw ChaoxingUnsupportedSignTypeException()
-        }
+        )
     }
 }

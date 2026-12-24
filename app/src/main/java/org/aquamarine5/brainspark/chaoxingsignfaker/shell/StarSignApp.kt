@@ -77,6 +77,7 @@ import org.aquamarine5.brainspark.chaoxingsignfaker.screen.WelcomeDestination
 import org.aquamarine5.brainspark.chaoxingsignfaker.ui.theme.StarSignTheme
 import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.LocalImageLoader
 import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.LocalSnackbarHostState
+import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.displaySnackbar
 import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.logUnexpectedError
 import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.toastReport
 
@@ -107,6 +108,12 @@ fun StarSignApp(
     var pendingExternalQueryTipsEventId by remember { mutableStateOf<Long?>(null) }
 
     val startDestination = startupOutcome?.startDestination
+
+    LaunchedEffect(Unit) {
+        ChaoxingHttpClient.warningMessages.collect { message ->
+            Toast.makeText(applicationContext, message, Toast.LENGTH_LONG).show()
+        }
+    }
 
     LaunchedEffect(Unit) {
         val outcome = initializeAppStartup(
@@ -200,10 +207,12 @@ fun StarSignApp(
                         CenterCircularProgressIndicator(isDelay = false)
                     } else {
                         val coroutineScope = rememberCoroutineScope()
-                        val isCloning = ChaoxingHttpClient.cloneInstance != null
+                        val cloneClient by ChaoxingHttpClient.cloneInstanceFlow.collectAsState()
+                        val isCloning = cloneClient != null
                         val exitCloneMode = {
                             hapticFeedback.performHapticFeedback(HapticFeedbackType.ContextClick)
-                            ChaoxingHttpClient.exitCloning(coroutineScope, snackbarHostState)
+                            ChaoxingHttpClient.exitCloning()
+                            snackbarHostState.displaySnackbar("已退出克隆登录", coroutineScope)
                             navController.navigate(CourseListDestination(false)) {
                                 popUpTo(navController.graph.id) {
                                     inclusive = true

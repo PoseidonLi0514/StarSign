@@ -6,6 +6,7 @@
 
 package org.aquamarine5.brainspark.chaoxingsignfaker.components
 
+import android.widget.Toast
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -34,9 +35,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
-import org.aquamarine5.brainspark.chaoxingsignfaker.api.ChaoxingSignHelper
 import org.aquamarine5.brainspark.chaoxingsignfaker.entity.ChaoxingSignActivityEntity
 import org.aquamarine5.brainspark.chaoxingsignfaker.entity.SignDestination
+import org.aquamarine5.brainspark.chaoxingsignfaker.feature.sign.signActivityIconPainter
+import org.aquamarine5.brainspark.chaoxingsignfaker.navigation.toSignDestinationOrNull
 import org.aquamarine5.brainspark.chaoxingsignfaker.shell.LocalAppPreferences
 import org.aquamarine5.brainspark.chaoxingsignfaker.ui.theme.Orange
 import org.aquamarine5.brainspark.chaoxingsignfaker.ui.theme.getLowAttentionGrayColor
@@ -64,13 +66,14 @@ fun CourseSignActivityColumnCard(
                 .fillMaxWidth()
                 .clickable {
                     hapticFeedback.performHapticFeedback(HapticFeedbackType.ContextClick)
-                    ChaoxingSignHelper.getSignDestination(
-                        context,
-                        activity,
-                        !isAvailable,
-                        isCloneSession
-                    )?.let {
-                        onSignAction(it)
+                    val destination = activity.toSignDestinationOrNull(
+                        isLate = !isAvailable,
+                        isCloneSession = isCloneSession
+                    )
+                    if (destination != null) {
+                        onSignAction(destination)
+                    } else {
+                        Toast.makeText(context, "暂不支持该活动类型", Toast.LENGTH_SHORT).show()
                     }
                 }) {
             val currentTime = remember { System.currentTimeMillis() }
@@ -93,7 +96,7 @@ fun CourseSignActivityColumnCard(
                 }
             }) {
                 Icon(
-                    painter = ChaoxingSignHelper.getSignIcon(activity),
+                    painter = signActivityIconPainter(activity),
                     contentDescription = null,
                     tint = if (isAvailable) MaterialTheme.colorScheme.primary else getLowAttentionGrayColor()
                 )

@@ -96,6 +96,7 @@ import org.aquamarine5.brainspark.chaoxingsignfaker.feature.otheruser.selector.O
 import org.aquamarine5.brainspark.chaoxingsignfaker.feature.otheruser.selector.OtherUserTagFilterBar
 import org.aquamarine5.brainspark.chaoxingsignfaker.feature.otheruser.selector.SelectionRow
 import org.aquamarine5.brainspark.chaoxingsignfaker.feature.otheruser.selector.tagFilters
+import org.aquamarine5.brainspark.chaoxingsignfaker.feature.sign.SignResultCard
 import org.aquamarine5.brainspark.chaoxingsignfaker.shell.LocalAppPreferences
 import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.FaceRecognitionData
 import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.FaceRecognitionImageStatus
@@ -116,7 +117,10 @@ sealed interface UserSelectionChange {
 @Composable
 fun OtherUserSelectorComponent(
     navToOtherUser: () -> Unit,
-    signStatus: MutableList<ChaoxingSignStatus>,
+    signStatuses: List<ChaoxingSignStatus>,
+    onInitializeSignStatuses: (otherUserCount: Int, isCurrentAlreadySigned: Boolean) -> Unit,
+    onMarkRetrying: (statusIndex: Int) -> Unit,
+    onClearObsoleteSession: (statusIndex: Int) -> Unit,
     isCloneSession: Boolean,
     isCurrentAlreadySigned: Boolean,
     isSigning: MutableState<Boolean>,
@@ -140,7 +144,6 @@ fun OtherUserSelectorComponent(
         var selectedEmptyTags by remember { mutableStateOf(emptySet<Int>()) }
         var selfPhoneNumber by remember { mutableStateOf<String?>(null) }
         var isIgnoreAllConsistentDeviceCodeComponents by remember { mutableStateOf(false) }
-        var success by signStatus[0].isSuccess
         var ignoreExceptionUserIndex by remember {
             mutableStateOf<Pair<Int, ChaoxingOtherUserSession>?>(
                 null
@@ -178,19 +181,19 @@ fun OtherUserSelectorComponent(
                     },
                     onRepairSuccess = { repairedIndex, repairedSession ->
                         signUserList[repairedIndex] = repairedSession
-                        signStatus[repairedIndex + 1].isObsoleteSession.value = false
+                        onClearObsoleteSession(repairedIndex + 1)
                         if (hasSignRealtimeParameter) {
                             repairedSessionForRetry = repairedIndex to repairedSession
                         } else {
                             repairSessionIndex = null
-                            signStatus[repairedIndex + 1].retrying()
+                            onMarkRetrying(repairedIndex + 1)
                             coroutineScope.launch {
                                 onRetrySignAction(repairedIndex, repairedSession, false)
                             }
                         }
                     },
                     onRetryRequest = { retryIndex, retrySession ->
-                        signStatus[retryIndex + 1].retrying()
+                        onMarkRetrying(retryIndex + 1)
                         coroutineScope.launch {
                             onRetrySignAction(retryIndex, retrySession, false)
                         }
@@ -236,7 +239,7 @@ fun OtherUserSelectorComponent(
                         isIgnoreExceptionSigning = true
                         val data = ignoreExceptionUserIndex!!
                         ignoreExceptionUserIndex = null
-                        signStatus[data.first + 1].retrying()
+                        onMarkRetrying(data.first + 1)
                         onRetrySignAction(
                             data.first,
                             data.second,
@@ -348,50 +351,46 @@ fun OtherUserSelectorComponent(
 
         var isDatastoreLoadReady by remember { mutableStateOf(false) }
         LaunchedEffect(Unit) {
-            withContext(Dispatchers.IO) {
-                val datastore = context.chaoxingDataStore.data.first()
-                tagEntities = datastore.tagsLibraryList
-                selfPhoneNumber = datastore.loginSession.phoneNumber
-                isIgnoreAllConsistentDeviceCodeComponents =
-                    datastore.preferences.isIgnoreAllConsistentDeviceCodeComponents
-                val data = datastore.otherUsersList.filter {
-                    it.phoneNumber != datastore.loginSession.phoneNumber
-                }
-                if (faceRecognitionData?.imageIconList?.value?.isEmpty() == true) {
-                    faceRecognitionData.imageIconList.value = buildList {
+            val datastore = withContext(Dispatchers.IO) {
+                context.chaoxingDataStore.data.first()
+            }
+            tagEntities = datastore.tagsLibraryList
+            selfPhoneNumber = datastore.loginSession.phoneNumber
+            isIgnoreAllConsistentDeviceCodeComponents =
+                datastore.preferences.isIgnoreAllConsistentDeviceCodeComponents
+            val data = datastore.otherUsersList.filter {
+                it.phoneNumber != datastore.loginSession.phoneNumber
+            }
+            if (faceRecognitionData?.imageIconList?.value?.isEmpty() == true) {
+                faceRecognitionData.imageIconList.value = buildList {
+                    add(
+                        if (datastore.faceRecognitionConfiguresMap[datastore.loginSession.phoneNumber]?.imagesList?.isNotEmpty() == true)
+                            mutableStateOf(FaceRecognitionImageStatus.HaveImage)
+                        else mutableStateOf(FaceRecognitionImageStatus.NoImage)
+                    )
+                    data.forEach {
                         add(
-                            if (datastore.faceRecognitionConfiguresMap[datastore.loginSession.phoneNumber]?.imagesList?.isNotEmpty() == true)
+                            if (datastore.faceRecognitionConfiguresMap[it.phoneNumber]?.imagesList?.isNotEmpty() == true)
                                 mutableStateOf(FaceRecognitionImageStatus.HaveImage)
                             else mutableStateOf(FaceRecognitionImageStatus.NoImage)
                         )
-                        data.forEach {
-                            add(
-                                if (datastore.faceRecognitionConfiguresMap[it.phoneNumber]?.imagesList?.isNotEmpty() == true)
-                                    mutableStateOf(FaceRecognitionImageStatus.HaveImage)
-                                else mutableStateOf(FaceRecognitionImageStatus.NoImage)
-                            )
-                        }
                     }
                 }
-                signStatus.addAll(Array(data.size) {
-                    ChaoxingSignStatus(hapticFeedback)
-                })
-                signUserList.addAll(data.let { sessions ->
-                    if (isCloneSession) {
-                        val clonePhoneNumber =
-                            ChaoxingHttpClient.cloneInstance?.phoneNumber
-                        if (clonePhoneNumber != null) {
-                            sessions.sortedBy { it.phoneNumber != clonePhoneNumber }
-                        } else {
-                            sessions
-                        }
-                    } else {
-                        sessions
-                    }
-                })
             }
+            val sortedSessions = if (isCloneSession) {
+                val clonePhoneNumber = ChaoxingHttpClient.cloneInstance?.phoneNumber
+                if (clonePhoneNumber != null) {
+                    data.sortedBy { it.phoneNumber != clonePhoneNumber }
+                } else {
+                    data
+                }
+            } else {
+                data
+            }
+            signUserList.clear()
+            signUserList.addAll(sortedSessions)
+            onInitializeSignStatuses(sortedSessions.size, isCurrentAlreadySigned)
             isDatastoreLoadReady = true
-            success = isCurrentAlreadySigned
             onSelectionsChange(
                 UserSelectionChange.Reset(
                     List(signUserList.size + 1) { it == 0 && !isCurrentAlreadySigned }
@@ -415,19 +414,19 @@ fun OtherUserSelectorComponent(
                 snackbarHost.displaySnackbar("请选择要签到的用户", coroutineScope)
                 return
             }
-            if (signStatus.all { it.isSuccess.value == true }) {
+            if (signStatuses.all { it.isSuccess == true }) {
                 hapticFeedback.performHapticFeedback(HapticFeedbackType.Reject)
                 snackbarHost.displaySnackbar("所有用户均已签到", coroutineScope)
                 return
             }
             val indexList = mutableListOf<Int>()
             hapticFeedback.performHapticFeedback(HapticFeedbackType.ContextClick)
-            val isSelf = userSelections[0] && signStatus[0].isSuccess.value != true
+            val isSelf = userSelections[0] && signStatuses.getOrNull(0)?.isSuccess != true
             if (isSelf)
                 indexList.add(0)
             val otherUserSessionList =
                 signUserList.mapIndexed { index, chaoxingOtherUserSession ->
-                    if (userSelections[index + 1] && signStatus[1 + index].isSuccess.value != true) {
+                    if (userSelections[index + 1] && signStatuses.getOrNull(1 + index)?.isSuccess != true) {
                         indexList.add(index + 1)
                         chaoxingOtherUserSession
                     } else {
@@ -568,15 +567,15 @@ fun OtherUserSelectorComponent(
                     val self = ChaoxingHttpClient.instance!!
                     val rows = userSelections.take(signUserList.size + 1).mapIndexed { i, selected ->
                         val session = signUserList.getOrNull(i - 1)
-                        val status = signStatus[i]
+                        val status = signStatuses.getOrNull(i) ?: ChaoxingSignStatus()
                         val phone = session?.phoneNumber ?: self.phoneNumber
                         SelectionRow(
                             id = session?.phoneNumber,
                             title = session?.name ?: "给自己签到",
                             subtitle = session?.phoneNumber ?: "${self.name} ($selfPhoneNumber)",
                             isSelected = selected,
-                            isSuccessful = status.isSuccess.value == true,
-                            isObsolete = session != null && (session.isObsoleteSession || status.isObsoleteSession.value),
+                            isSuccessful = status.isSuccess == true,
+                            isObsolete = session != null && (session.isObsoleteSession || status.isObsoleteSession),
                             isClone = session != null && isCloneSession && ChaoxingHttpClient.cloneInstance?.phoneNumber == phone,
                             faceIcon = faceRecognitionData?.imageIconList?.value?.getOrNull(i)?.value,
                             hasFailedImage = faceRecognitionData?.failedPhoneNumbers?.contains(phone) == true,
@@ -587,7 +586,7 @@ fun OtherUserSelectorComponent(
                                 session.isNotRandomizedDeviceCode,
                                 session.isEnhancedDeviceInformation
                             ),
-                            isCaptchaResolvedByModel = status.isCaptchaResolvedByModel.value
+                            isCaptchaResolvedByModel = status.isCaptchaResolvedByModel
                         )
                     }
                     OtherUserSelectionList(
@@ -639,21 +638,25 @@ fun OtherUserSelectorComponent(
                         resultContent = { i ->
                             userContent?.invoke(i)
                             if (i == 0) {
-                                signStatus[0].ResultCard()
+                                SignResultCard(
+                                    status = signStatuses.getOrNull(0) ?: ChaoxingSignStatus()
+                                )
                             } else {
                                 val index = i - 1
                                 val session = signUserList[index]
+                                val status = signStatuses.getOrNull(i) ?: ChaoxingSignStatus()
                                 var isRetrying by remember { mutableStateOf(false) }
                                 val isSessionObsolete =
-                                    session.isObsoleteSession || signStatus[i].isObsoleteSession.value
-                                signStatus[i].ResultCard(
+                                    session.isObsoleteSession || status.isObsoleteSession
+                                SignResultCard(
+                                    status = status,
                                     onRetry = if (isSessionObsolete) null
                                     else ({
-                                        if (signStatus[i].isBypassCheckingRequired) {
+                                        if (status.isBypassCheckingRequired) {
                                             ignoreExceptionUserIndex = index to session
                                         } else if (isRetrying.not()) {
                                             isRetrying = true
-                                            signStatus[i].retrying()
+                                            onMarkRetrying(i)
                                             coroutineScope.launch {
                                                 try {
                                                     runCatching { onRetrySignAction(index, session, false) }

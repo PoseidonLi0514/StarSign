@@ -37,6 +37,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -86,8 +87,12 @@ import org.aquamarine5.brainspark.chaoxingsignfaker.entity.ChaoxingSignActivityE
 import org.aquamarine5.brainspark.chaoxingsignfaker.entity.ChaoxingSignActivityStatus
 import org.aquamarine5.brainspark.chaoxingsignfaker.entity.ChaoxingSignOutEntity
 import org.aquamarine5.brainspark.chaoxingsignfaker.entity.ChaoxingSignResult
-import org.aquamarine5.brainspark.chaoxingsignfaker.entity.ChaoxingSignStatus
 import org.aquamarine5.brainspark.chaoxingsignfaker.entity.SignDestination
+import org.aquamarine5.brainspark.chaoxingsignfaker.feature.sign.MediaStorePhotoPicker
+import org.aquamarine5.brainspark.chaoxingsignfaker.feature.sign.SignExecutionEffectHost
+import org.aquamarine5.brainspark.chaoxingsignfaker.feature.sign.SignExecutionStateHolder
+import org.aquamarine5.brainspark.chaoxingsignfaker.feature.sign.dispatchSignExecutionEvent
+import org.aquamarine5.brainspark.chaoxingsignfaker.navigation.toSignInput
 import org.aquamarine5.brainspark.chaoxingsignfaker.shell.LocalAppPreferences
 import org.aquamarine5.brainspark.chaoxingsignfaker.signer.ChaoxingPhotoSigner
 import org.aquamarine5.brainspark.chaoxingsignfaker.signer.ChaoxingSignHandler
@@ -96,8 +101,6 @@ import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.ChaoxingAnalyser
 import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.decodePhotoBitmap
 import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.randomizeStylizeImage
 import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.snackbarReport
-
-typealias ChaoxingPhotoActivityEntity = PhotoSignDestination
 
 @Immutable
 @Serializable
@@ -147,10 +150,11 @@ fun PhotoSignScreen(
     val isAlwaysForceSign = LocalAppPreferences.current.isAlwaysForceSign
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
-    val signer = remember(client) {
+    val signInput = remember(destination) { destination.toSignInput() }
+    val signer = remember(client, signInput) {
         ChaoxingPhotoSigner(
             client,
-            destination
+            signInput
         )
     }
     var isImage by remember { mutableStateOf<Boolean?>(null) }
@@ -178,7 +182,7 @@ fun PhotoSignScreen(
                 ChaoxingHttpClient.cloneInstance!!.let { client ->
                     ChaoxingPhotoSigner(
                         client,
-                        destination
+                        signInput
                     ).let {
                         signActivityStatus = it.preSign(context)
                         it.ifPhotoRequiredLogin()
@@ -209,7 +213,7 @@ fun PhotoSignScreen(
                             ChaoxingHttpClient.cloneInstance!!.let { client ->
                                 ChaoxingPhotoSigner(
                                     client,
-                                    destination
+                                    signInput
                                 ).let {
                                     signActivityStatus = it.preSign(context)
                                     it.ifPhotoRequiredLogin()
@@ -240,13 +244,28 @@ fun PhotoSignScreen(
                             ) {
 
                                 val isSigning = remember { mutableStateOf(false) }
-                                val signStatus =
-                                    remember { mutableListOf(ChaoxingSignStatus(hapticFeedback)) }
+                                val signStateHolder = remember { SignExecutionStateHolder() }
+                                val signExecutionState by signStateHolder.uiState.collectAsState()
+                                SignExecutionEffectHost(signStateHolder)
                                 val userSelections =
                                     remember { mutableStateListOf(isForSelf.not()) }
                                 val signHandler = remember {
-                                    ChaoxingSignHandler<Unit>(
+                                    ChaoxingSignHandler.createWithAndroidContext<Unit>(
                                         context = context,
+                                        signEndTime = destination.endTime,
+                                        isTargetSucceeded = signStateHolder::isTargetSucceeded,
+                                        hasAnySucceeded = signStateHolder::hasAnySucceeded,
+                                        onEvent = { event ->
+                                            dispatchSignExecutionEvent(
+                                                event = event,
+                                                stateHolder = signStateHolder,
+                                                context = context,
+                                                onSelectionChange = userSelections::applySelectionChange,
+                                                onAllSigningFinished = {
+                                                    isSigning.value = false
+                                                }
+                                            )
+                                        },
                                         onSelfSigning = { _ ->
                                             runCatching {
                                                 if (signer.signByClick()) {
@@ -283,12 +302,12 @@ fun PhotoSignScreen(
                                                     .let { client ->
                                                         ChaoxingPhotoSigner(
                                                             client,
-                                                            if (isAlwaysForceSign || bypassChecking || (destination.isOldSignVersion && destination.courseId > 0L)) destination.copy(
+                                                            if (isAlwaysForceSign || bypassChecking || (signInput.isOldSignVersion && signInput.courseId > 0L)) signInput.copy(
                                                                 classId = ChaoxingCourseHelper.getClassIdFromCourseId(
                                                                     client,
-                                                                    destination.courseId
-                                                                ).getOrNull() ?: destination.classId
-                                                            ) else destination,
+                                                                    signInput.courseId
+                                                                ).getOrNull() ?: signInput.classId
+                                                            ) else signInput,
                                                             signer.getSignInfo()
                                                         ).run {
                                                             if (!(isAlwaysForceSign || bypassChecking)) checkSignStatusThrowException(
@@ -321,7 +340,6 @@ fun PhotoSignScreen(
                                                     }
                                             }
                                         },
-                                        destination = destination,
                                         onSigningFinished = { _, _, isOtherUser ->
                                             coroutineScope.launch {
                                                 ChaoxingAnalyser.onClickSignEvent(
@@ -329,18 +347,17 @@ fun PhotoSignScreen(
                                                     isOtherUser
                                                 )
                                             }
-                                        },
-                                        onAllSigningFinished = {
-                                            isSigning.value = false
-                                        }, userSelections = userSelections,
-                                        signStatus = signStatus
+                                        }
                                     )
                                 }
                                 OtherUserSelectorComponent(
                                     navToOtherUser = {
                                         navToOtherUserDestination()
                                     },
-                                    signStatus,
+                                    signStatuses = signExecutionState.statuses,
+                                    onInitializeSignStatuses = signStateHolder::initializeStatuses,
+                                    onMarkRetrying = signStateHolder::markRetrying,
+                                    onClearObsoleteSession = signStateHolder::clearObsoleteSession,
                                     isCurrentAlreadySigned = isForSelf,
                                     userSelections = userSelections.toList(),
                                     onSelectionsChange = userSelections::applySelectionChange,
@@ -366,10 +383,7 @@ fun PhotoSignScreen(
                                         signHandler.retryOtherUserSigning(
                                             session,
                                             index,
-                                            bypassChecking,
-                                            hapticFeedback,
-                                            coroutineScope,
-                                            snackbarHost
+                                            bypassChecking
                                         )
                                     }
                                 ) { isSelf, otherUserSessionList, _ ->
@@ -378,9 +392,7 @@ fun PhotoSignScreen(
                                         Unit,
                                         isSelf,
                                         otherUserSessionList,
-                                        hapticFeedback,
-                                        coroutineScope,
-                                        snackbarHost
+                                        coroutineScope
                                     )
                                 }
                             }
@@ -424,14 +436,9 @@ fun PhotoSignScreen(
                                     true -> {
                                         val userSelections =
                                             remember { mutableStateListOf(isForSelf.not()) }
-                                        val signStatus =
-                                            remember {
-                                                mutableListOf(
-                                                    ChaoxingSignStatus(
-                                                        hapticFeedback
-                                                    )
-                                                )
-                                            }
+                                        val signStateHolder = remember { SignExecutionStateHolder() }
+                                        val signExecutionState by signStateHolder.uiState.collectAsState()
+                                        SignExecutionEffectHost(signStateHolder)
                                         var isCamera by remember { mutableStateOf(false) }
                                         val isSigning = remember { mutableStateOf(false) }
                                         var isSelfForSign by remember { mutableStateOf(false) }
@@ -451,8 +458,22 @@ fun PhotoSignScreen(
                                         }
 
                                         val signHandler = remember {
-                                            ChaoxingSignHandler<List<Bitmap>>(
+                                            ChaoxingSignHandler.createWithAndroidContext<List<Bitmap>>(
                                                 context = context,
+                                                signEndTime = destination.endTime,
+                                                isTargetSucceeded = signStateHolder::isTargetSucceeded,
+                                                hasAnySucceeded = signStateHolder::hasAnySucceeded,
+                                                onEvent = { event ->
+                                                    dispatchSignExecutionEvent(
+                                                        event = event,
+                                                        stateHolder = signStateHolder,
+                                                        context = context,
+                                                        onSelectionChange = userSelections::applySelectionChange,
+                                                        onAllSigningFinished = {
+                                                            isSigning.value = false
+                                                        }
+                                                    )
+                                                },
                                                 onSelfSigning = { value ->
                                                     runCatching {
                                                         ChaoxingCloudDriveHelper.uploadImage(
@@ -493,13 +514,13 @@ fun PhotoSignScreen(
                                                         ).let { client ->
                                                             ChaoxingPhotoSigner(
                                                                 client,
-                                                                if (isAlwaysForceSign || bypassChecking || (destination.isOldSignVersion && destination.courseId > 0L)) destination.copy(
+                                                                if (isAlwaysForceSign || bypassChecking || (signInput.isOldSignVersion && signInput.courseId > 0L)) signInput.copy(
                                                                     classId = ChaoxingCourseHelper.getClassIdFromCourseId(
                                                                         client,
-                                                                        destination.courseId
+                                                                        signInput.courseId
                                                                     ).getOrNull()
-                                                                        ?: destination.classId
-                                                                ) else destination,
+                                                                        ?: signInput.classId
+                                                                ) else signInput,
                                                                 signer.getSignInfo()
                                                             ).run {
                                                                 if (!(isAlwaysForceSign || bypassChecking)) checkSignStatusThrowException(
@@ -550,13 +571,7 @@ fun PhotoSignScreen(
                                                         )
                                                     }
 
-                                                },
-                                                onAllSigningFinished = {
-                                                    isSigning.value = false
-                                                },
-                                                destination = destination,
-                                                userSelections = userSelections,
-                                                signStatus = signStatus
+                                                }
                                             )
                                         }
                                         BackHandler(isSignForOther == true && !isCamera) {
@@ -574,7 +589,10 @@ fun PhotoSignScreen(
                                                     navToOtherUser = {
                                                         navToOtherUserDestination()
                                                     },
-                                                    signStatus,
+                                                    signStatuses = signExecutionState.statuses,
+                                                    onInitializeSignStatuses = signStateHolder::initializeStatuses,
+                                                    onMarkRetrying = signStateHolder::markRetrying,
+                                                    onClearObsoleteSession = signStateHolder::clearObsoleteSession,
                                                     isCloneSession = destination.isCloneSession,
                                                     isCurrentAlreadySigned = isForSelf,
                                                     userSelections = userSelections.toList(),
@@ -600,10 +618,7 @@ fun PhotoSignScreen(
                                                         signHandler.retryOtherUserSigning(
                                                             session,
                                                             index,
-                                                            bypassChecking,
-                                                            hapticFeedback,
-                                                            coroutineScope,
-                                                            snackbarHost
+                                                            bypassChecking
                                                         )
                                                     },
                                                     userContent = { index ->
@@ -759,9 +774,7 @@ fun PhotoSignScreen(
                                                                 imageList,
                                                                 isSelfForSign,
                                                                 otherUserSessionForSignList,
-                                                                hapticFeedback,
-                                                                coroutineScope,
-                                                                snackbarHost
+                                                                coroutineScope
                                                             )
                                                         }
                                                     }
@@ -801,9 +814,10 @@ fun PhotoSignScreen(
                                                 }
                                             }
                                         } else {
-                                            if (isShowPhotoPicker) ChaoxingCloudDriveHelper.GetPhotoFromMediaStore { uri ->
+                                            if (isShowPhotoPicker) MediaStorePhotoPicker { uri ->
                                                 if (uri == null) {
-                                                    return@GetPhotoFromMediaStore
+                                                    isShowPhotoPicker = false
+                                                    return@MediaStorePhotoPicker
                                                 }
                                                 coroutineScope.launch {
                                                     runCatching {

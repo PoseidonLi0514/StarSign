@@ -13,25 +13,25 @@ import okhttp3.HttpUrl
 import okhttp3.Request
 import org.aquamarine5.brainspark.chaoxingsignfaker.api.ChaoxingActivityHelper.NO_SIGN_OFF_EVENT
 import org.aquamarine5.brainspark.chaoxingsignfaker.api.ChaoxingHttpRequester
+import org.aquamarine5.brainspark.chaoxingsignfaker.entity.ChaoxingSignInput
 import org.aquamarine5.brainspark.chaoxingsignfaker.entity.ChaoxingSignOutEntity
-import org.aquamarine5.brainspark.chaoxingsignfaker.screen.ChaoxingPhotoActivityEntity
 import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.ChaoxingParseDataException
 import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.checkResponseThrowException
 
 
 class ChaoxingPhotoSigner(
     client: ChaoxingHttpRequester,
-    private val photoActivityEntity: ChaoxingPhotoActivityEntity,
+    private val signInput: ChaoxingSignInput,
     baseSignInfo: JSONObject? = null
 ) : ChaoxingSigner(
     client,
-    photoActivityEntity.activeId,
-    photoActivityEntity.classId,
-    photoActivityEntity.courseId,
-    photoActivityEntity.extContent,
+    signInput.activeId,
+    signInput.classId,
+    signInput.courseId,
+    signInput.extContent,
     baseSignInfo,
-    photoActivityEntity.isOldSignVersion,
-    photoActivityEntity.chatId
+    signInput.isOldSignVersion,
+    signInput.chatId
 ) {
     class ChaoxingPhotoSignException(message: String, throwable: Throwable? = null) :
         ChaoxingParseDataException(message, throwable)
@@ -51,8 +51,8 @@ class ChaoxingPhotoSigner(
                 jsonResult.getLong("signOutPublishTimeStamp").let { time ->
                     if (time == NO_SIGN_OFF_EVENT) null else time
                 },
-                photoActivityEntity.classId,
-                photoActivityEntity.courseId
+                signInput.classId,
+                signInput.courseId
             )
         }
 
@@ -60,7 +60,7 @@ class ChaoxingPhotoSigner(
         objectId: String?,
         captchaValidate: String?
     ): HttpUrl.Builder {
-        addQueryParameter("activeId", photoActivityEntity.activeId.toString())
+        addQueryParameter("activeId", signInput.activeId.toString())
         addCourseIdParameter()
         addQueryParameter("uid", client.puid.toString())
         addQueryParameter("clientip", "")

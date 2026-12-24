@@ -45,6 +45,7 @@ import androidx.compose.material3.TooltipDefaults
 import androidx.compose.material3.rememberTooltipState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
@@ -111,12 +112,15 @@ import org.aquamarine5.brainspark.chaoxingsignfaker.entity.ChaoxingSignActivityE
 import org.aquamarine5.brainspark.chaoxingsignfaker.entity.ChaoxingSignActivityStatus
 import org.aquamarine5.brainspark.chaoxingsignfaker.entity.ChaoxingSignOutEntity
 import org.aquamarine5.brainspark.chaoxingsignfaker.entity.ChaoxingSignResult
-import org.aquamarine5.brainspark.chaoxingsignfaker.entity.ChaoxingSignStatus
 import org.aquamarine5.brainspark.chaoxingsignfaker.entity.SignDestination
+import org.aquamarine5.brainspark.chaoxingsignfaker.feature.sign.SignExecutionEffectHost
+import org.aquamarine5.brainspark.chaoxingsignfaker.feature.sign.SignExecutionStateHolder
+import org.aquamarine5.brainspark.chaoxingsignfaker.feature.sign.dispatchSignExecutionEvent
 import org.aquamarine5.brainspark.chaoxingsignfaker.signer.ChaoxingQRCodeSigner
 import org.aquamarine5.brainspark.chaoxingsignfaker.signer.ChaoxingSignHandler
 import org.aquamarine5.brainspark.chaoxingsignfaker.signer.ChaoxingSigner
 import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.ChaoxingPredictableException
+import org.aquamarine5.brainspark.chaoxingsignfaker.navigation.toSignInput
 import org.aquamarine5.brainspark.chaoxingsignfaker.shell.LocalAppPreferences
 import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.FaceRecognitionImageStatus
 import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.LocalImageLoader
@@ -178,10 +182,11 @@ fun QRCodeSignScreen(
     var signActivityStatus by remember { mutableStateOf<ChaoxingSignActivityStatus?>(null) }
     var isCurrentAlreadySigned by remember { mutableStateOf(false) }
     val coroutineScope = rememberCoroutineScope()
-    val signer = remember(client) {
+    val signInput = remember(destination) { destination.toSignInput() }
+    val signer = remember(client, signInput) {
         ChaoxingQRCodeSigner(
             client,
-            destination
+            signInput
         )
     }
     val context = LocalContext.current
@@ -223,7 +228,7 @@ fun QRCodeSignScreen(
         isFetchedFailure = runCatching {
             val data = if (destination.isCloneSession) {
                 ChaoxingHttpClient.cloneInstance!!.let { cloneHttpClient ->
-                    ChaoxingQRCodeSigner(cloneHttpClient, destination).let {
+                    ChaoxingQRCodeSigner(cloneHttpClient, signInput).let {
                         isFaceRequired = it.isFaceRequired()
                         signActivityStatus = it.preSign(context)
                         it.getQRCodeSignInfo()
@@ -253,7 +258,7 @@ fun QRCodeSignScreen(
                     isFetchedFailure = runCatching {
                         val data = if (destination.isCloneSession) {
                             ChaoxingHttpClient.cloneInstance!!.let { cloneHttpClient ->
-                                ChaoxingQRCodeSigner(cloneHttpClient, destination).let {
+                                ChaoxingQRCodeSigner(cloneHttpClient, signInput).let {
                                     isFaceRequired = it.isFaceRequired()
                                     signActivityStatus = it.preSign(context)
                                     it.getQRCodeSignInfo()
@@ -343,8 +348,9 @@ fun QRCodeSignScreen(
                     }
                     var job by remember { mutableStateOf<Job?>(null) }
                     val userSelections = remember { mutableStateListOf(true) }
-                    val signStatus =
-                        remember { mutableStateListOf(ChaoxingSignStatus(hapticFeedback)) }
+                    val signStateHolder = remember { SignExecutionStateHolder() }
+                    val signExecutionState by signStateHolder.uiState.collectAsState()
+                    SignExecutionEffectHost(signStateHolder)
 
                     var isFaceImageCaptured by remember { mutableStateOf(false) }
                     var showFaceSaveDialog by remember { mutableStateOf(false) }
@@ -369,8 +375,36 @@ fun QRCodeSignScreen(
                     }
 
                     val signHandler = remember(isFaceRequired) {
-                        ChaoxingSignHandler(
+                        ChaoxingSignHandler.createWithAndroidContext<ChaoxingQRCodeParseResult>(
                             context = context,
+                            signEndTime = destination.endTime,
+                            isTargetSucceeded = signStateHolder::isTargetSucceeded,
+                            hasAnySucceeded = signStateHolder::hasAnySucceeded,
+                            onEvent = { event ->
+                                dispatchSignExecutionEvent(
+                                    event = event,
+                                    stateHolder = signStateHolder,
+                                    context = context,
+                                    onSelectionChange = userSelections::applySelectionChange,
+                                    faceRecognitionData = faceRecognitionData.takeIf { isFaceRequired },
+                                    onCurrentTargetChanged = { qrCurrentTarget = it },
+                                    onAllSigningFinished = { isSuccessful ->
+                                        isSigning.value = false
+                                        if (isQrContinuousActive) {
+                                            isQrContinuousActive = false
+                                            qrCurrentTarget = null
+                                            isQRCodeScanning = false
+                                            isQRCodeScanPause.value = true
+                                            isQRCodeParsing.value = false
+                                            encWaiter?.cancel()
+                                            encWaiter = null
+                                        }
+                                        if (isSuccessful && faceRecognitionData.newImagePhones.isNotEmpty()) {
+                                            showFaceSaveDialog = true
+                                        }
+                                    }
+                                )
+                            },
                             signTimeSpan = ChaoxingSignHandler.SHORT_SIGN_TIME_SPAN,
                             getSignRealtimeParameter = {
                                 val staticQRCode = destination.staticQRCode
@@ -529,12 +563,12 @@ fun QRCodeSignScreen(
                                                 } else null
                                             ChaoxingQRCodeSigner(
                                                 client,
-                                                if (isAlwaysForceSign || bypassChecking || (destination.isOldSignVersion && destination.courseId > 0L)) destination.copy(
+                                                if (isAlwaysForceSign || bypassChecking || (signInput.isOldSignVersion && signInput.courseId > 0L)) signInput.copy(
                                                     classId = ChaoxingCourseHelper.getClassIdFromCourseId(
                                                         client,
-                                                        destination.courseId
-                                                    ).getOrNull() ?: destination.classId
-                                                ) else destination,
+                                                        signInput.courseId
+                                                    ).getOrNull() ?: signInput.classId
+                                                ) else signInput,
                                                 signer.getSignInfo()
                                             ).run {
                                                 if (!(isAlwaysForceSign || bypassChecking)) checkSignStatusThrowException(
@@ -607,26 +641,7 @@ fun QRCodeSignScreen(
                                     }
                                 }
 
-                            },
-                            onAllSigningFinished = { isSuccessful ->
-                                isSigning.value = false
-                                if (isQrContinuousActive) {
-                                    isQrContinuousActive = false
-                                    qrCurrentTarget = null
-                                    isQRCodeScanning = false
-                                    isQRCodeScanPause.value = true
-                                    isQRCodeParsing.value = false
-                                    encWaiter?.cancel()
-                                    encWaiter = null
-                                }
-                                if (isSuccessful && faceRecognitionData.newImagePhones.isNotEmpty()) {
-                                    showFaceSaveDialog = true
-                                }
-                            },
-                            destination = destination,
-                            userSelections = userSelections,
-                            signStatus = signStatus,
-                            faceRecognitionData = faceRecognitionData.takeIf { isFaceRequired },
+                            }
                         )
                     }
 
@@ -681,11 +696,9 @@ fun QRCodeSignScreen(
                         }
                         continuousJob?.cancel()
                         continuousJob = signHandler.startContinuousSigning(
-                            isSelfForSign,
-                            signUserList,
-                            hapticFeedback,
-                            coroutineScope,
-                            snackbarHost,
+                            isSelf = isSelfForSign,
+                            otherUserSessionList = signUserList,
+                            coroutineScope = coroutineScope,
                             getFreshEnc = {
                                 if (staticParseResult != null) staticParseResult
                                 else {
@@ -705,9 +718,6 @@ fun QRCodeSignScreen(
                                     parseResult
                                 }
                             },
-                            onCurrentTargetChanged = {
-                                qrCurrentTarget = it
-                            },
                             executionPlan = executionPlan
                         )
                     }
@@ -719,9 +729,7 @@ fun QRCodeSignScreen(
                         encWaiter = null
                         getQRCodeContinuation?.cancel()
                         getQRCodeContinuation = null
-                        signStatus.forEach {
-                            if (it.isSuccess.value == null) it.isLoading.value = false
-                        }
+                        signStateHolder.clearPendingLoading()
                         isQrContinuousActive = false
                         qrCurrentTarget = null
                         isSigning.value = false
@@ -743,7 +751,10 @@ fun QRCodeSignScreen(
                                 navToOtherUser = {
                                     navToOtherUser()
                                 },
-                                signStatus = signStatus,
+                                signStatuses = signExecutionState.statuses,
+                                onInitializeSignStatuses = signStateHolder::initializeStatuses,
+                                onMarkRetrying = signStateHolder::markRetrying,
+                                onClearObsoleteSession = signStateHolder::clearObsoleteSession,
                                 isCurrentAlreadySigned = isCurrentAlreadySigned,
                                 userSelections = userSelections.toList(),
                                 onSelectionsChange = userSelections::applySelectionChange,
@@ -779,10 +790,7 @@ fun QRCodeSignScreen(
                                     signHandler.retryOtherUserSigning(
                                         session,
                                         index,
-                                        bypassChecking,
-                                        hapticFeedback,
-                                        coroutineScope,
-                                        snackbarHost
+                                        bypassChecking
                                     )
                                 }, isCloneSession = destination.isCloneSession,
                                 hasSignRealtimeParameter = signHandler.hasSignRealtimeParameter,
@@ -1030,10 +1038,7 @@ fun QRCodeSignScreen(
                                     else {
                                         getQRCodeContinuation?.cancel()
                                         getQRCodeContinuation = null
-                                        signStatus.forEach {
-                                            if (it.isSuccess.value == null) it.isLoading.value =
-                                                false
-                                        }
+                                        signStateHolder.clearPendingLoading()
                                         isSigning.value = false
                                         isQRCodeScanning = false
                                         isQRCodeParsing.value = false
@@ -1046,10 +1051,7 @@ fun QRCodeSignScreen(
                                     else {
                                         getQRCodeContinuation?.cancel()
                                         getQRCodeContinuation = null
-                                        signStatus.forEach {
-                                            if (it.isSuccess.value == null) it.isLoading.value =
-                                                false
-                                        }
+                                        signStateHolder.clearPendingLoading()
                                         isSigning.value = false
                                         isQRCodeParsing.value = false
                                         isQRCodeScanPause.value = false
@@ -1150,10 +1152,10 @@ fun QRCodeSignScreen(
                                                 return@launch
                                             }
                                             val pendingSelf =
-                                                isSelfForSign && userSelections[0] && signStatus[0].isSuccess.value != true
+                                                isSelfForSign && userSelections[0] && !signStateHolder.isTargetSucceeded(0)
                                             val pendingOthers =
                                                 signUserList.mapIndexed { index, session ->
-                                                    if (session != null && userSelections[index + 1] && signStatus[index + 1].isSuccess.value != true) session
+                                                    if (session != null && userSelections[index + 1] && !signStateHolder.isTargetSucceeded(index + 1)) session
                                                     else null
                                                 }
                                             if (!pendingSelf && pendingOthers.all { session -> session == null }) {
@@ -1168,9 +1170,7 @@ fun QRCodeSignScreen(
                                                 parseResult,
                                                 pendingSelf,
                                                 pendingOthers,
-                                                hapticFeedback,
-                                                coroutineScope,
-                                                snackbarHost
+                                                coroutineScope
                                             )
                                         }
                                     }.onFailure {
@@ -1276,7 +1276,7 @@ fun QRCodeSignScreen(
                                             val outerStatusIndex =
                                                 if (currentTarget == -1) 0 else currentTarget + 1
                                             val isOuterSuccess =
-                                                signStatus.getOrNull(outerStatusIndex)?.isSuccess?.value == true
+                                                signExecutionState.statuses.getOrNull(outerStatusIndex)?.isSuccess == true
                                             val isDarkTheme = isSystemInDarkTheme()
                                             val queueChipBackground =
                                                 if (isDarkTheme) Color(0xCC1C1C1C) else Color(0xCCFFFFFF)

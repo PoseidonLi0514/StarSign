@@ -655,7 +655,7 @@ fun OtherUserScreen(
                 .fillMaxWidth(),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            val qrcodeSize = remember { ChaoxingOtherUserHelper.getQRCodeDpSize(context) }
+            val qrcodeSize = remember { ChaoxingOtherUserHelper.getQRCodeSizeDp(context).dp }
             OtherUserCodePreview(qrCode, qrcodeSize)
             OtherUserPhotoSection(
                 facePhotos = facePhotos.toList(),

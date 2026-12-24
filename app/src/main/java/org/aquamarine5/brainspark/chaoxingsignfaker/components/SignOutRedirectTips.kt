@@ -28,12 +28,14 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import org.aquamarine5.brainspark.chaoxingsignfaker.R
 import org.aquamarine5.brainspark.chaoxingsignfaker.api.ChaoxingActivityHelper
 import org.aquamarine5.brainspark.chaoxingsignfaker.api.ChaoxingSignHelper
 import org.aquamarine5.brainspark.chaoxingsignfaker.entity.ChaoxingSignOutEntity
 import org.aquamarine5.brainspark.chaoxingsignfaker.entity.SignDestination
+import org.aquamarine5.brainspark.chaoxingsignfaker.navigation.toSignDestination
 import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.LocalSnackbarHostState
 import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.snackbarReport
 import java.text.SimpleDateFormat
@@ -65,13 +67,14 @@ fun SignOutRedirectTips(
                     coroutineScope.launch {
                         runCatching {
                             onRedirect(
-                                ChaoxingSignHelper.getRedirectDestination(
+                                ChaoxingSignHelper.resolveRedirectTarget(
                                     if (status == ChaoxingActivityHelper.SignRedirectStatus.SIGN_OUT) signInId!! else signOffId!!,
                                     classId,
                                     courseId
-                                )
+                                ).toSignDestination()
                             )
                         }.onFailure {
+                            if (it is CancellationException) throw it
                             it.printStackTrace()
                             it.snackbarReport(
                                 snackbarHostState,

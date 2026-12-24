@@ -36,6 +36,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
@@ -94,8 +95,11 @@ import org.aquamarine5.brainspark.chaoxingsignfaker.entity.ChaoxingSignActivityE
 import org.aquamarine5.brainspark.chaoxingsignfaker.entity.ChaoxingSignActivityStatus
 import org.aquamarine5.brainspark.chaoxingsignfaker.entity.ChaoxingSignOutEntity
 import org.aquamarine5.brainspark.chaoxingsignfaker.entity.ChaoxingSignResult
-import org.aquamarine5.brainspark.chaoxingsignfaker.entity.ChaoxingSignStatus
 import org.aquamarine5.brainspark.chaoxingsignfaker.entity.SignDestination
+import org.aquamarine5.brainspark.chaoxingsignfaker.feature.sign.SignExecutionEffectHost
+import org.aquamarine5.brainspark.chaoxingsignfaker.feature.sign.SignExecutionStateHolder
+import org.aquamarine5.brainspark.chaoxingsignfaker.feature.sign.dispatchSignExecutionEvent
+import org.aquamarine5.brainspark.chaoxingsignfaker.navigation.toSignInput
 import org.aquamarine5.brainspark.chaoxingsignfaker.shell.LocalAppPreferences
 import org.aquamarine5.brainspark.chaoxingsignfaker.signer.ChaoxingPasswordSigner
 import org.aquamarine5.brainspark.chaoxingsignfaker.signer.ChaoxingSignHandler
@@ -160,10 +164,11 @@ fun PasswordSignScreen(
     val client = httpClientGuard(onNavigateBack = navToCourseDetailDestination) ?: return
     var signActivityStatus by remember { mutableStateOf<ChaoxingSignActivityStatus?>(null) }
     var isSignForOther by remember { mutableStateOf(false) }
-    val signer = remember(client) {
+    val signInput = remember(destination) { destination.toSignInput() }
+    val signer = remember(client, signInput) {
         ChaoxingPasswordSigner(
             client,
-            destination
+            signInput
         )
     }
     var numberCount by remember { mutableIntStateOf(-1) }
@@ -195,7 +200,7 @@ fun PasswordSignScreen(
                 ChaoxingHttpClient.cloneInstance!!.let { client ->
                     ChaoxingPasswordSigner(
                         client,
-                        destination
+                        signInput
                     ).let {
                         signActivityStatus = it.preSign(context)
                         isMapRequired = it.isPositionRequired()
@@ -230,7 +235,7 @@ fun PasswordSignScreen(
                             ChaoxingHttpClient.cloneInstance!!.let { client ->
                                 ChaoxingPasswordSigner(
                                     client,
-                                    destination
+                                    signInput
                                 ).let {
                                     signActivityStatus = it.preSign(context)
                                     isMapRequired = it.isPositionRequired()
@@ -296,14 +301,27 @@ fun PasswordSignScreen(
                     val focusManager = LocalFocusManager.current
                     val focusRequester = remember { FocusRequester() }
                     val keyboardController = LocalSoftwareKeyboardController.current
-                    val signStatus = remember { mutableListOf(ChaoxingSignStatus(hapticFeedback)) }
+                    val signStateHolder = remember { SignExecutionStateHolder() }
+                    val signExecutionState by signStateHolder.uiState.collectAsState()
+                    SignExecutionEffectHost(signStateHolder)
                     val userSelections = remember { mutableStateListOf(isSignForOther.not()) }
                     val signHandler = remember {
-                        ChaoxingSignHandler<String>(
-                            userSelections = userSelections,
-                            signStatus = signStatus,
+                        ChaoxingSignHandler.createWithAndroidContext<String>(
                             context = context,
-                            destination = destination,
+                            signEndTime = destination.endTime,
+                            isTargetSucceeded = signStateHolder::isTargetSucceeded,
+                            hasAnySucceeded = signStateHolder::hasAnySucceeded,
+                            onEvent = { event ->
+                                dispatchSignExecutionEvent(
+                                    event = event,
+                                    stateHolder = signStateHolder,
+                                    context = context,
+                                    onSelectionChange = userSelections::applySelectionChange,
+                                    onAllSigningFinished = {
+                                        isSigning.value = false
+                                    }
+                                )
+                            },
                             onSelfSigning = { value ->
                                 val selfPhoneNumber =
                                     ChaoxingHttpClient.instance!!.phoneNumber
@@ -376,12 +394,12 @@ fun PasswordSignScreen(
                                         .let { client ->
                                             ChaoxingPasswordSigner(
                                                 client,
-                                                if (isAlwaysForceSign || bypassChecking || (destination.isOldSignVersion && destination.courseId > 0L)) destination.copy(
+                                                if (isAlwaysForceSign || bypassChecking || (signInput.isOldSignVersion && signInput.courseId > 0L)) signInput.copy(
                                                     classId = ChaoxingCourseHelper.getClassIdFromCourseId(
                                                         client,
-                                                        destination.courseId
-                                                    ).getOrNull() ?: destination.classId
-                                                ) else destination,
+                                                        signInput.courseId
+                                                    ).getOrNull() ?: signInput.classId
+                                                ) else signInput,
                                                 signer.getSignInfo()
                                             ).run {
                                                 if (!(isAlwaysForceSign || bypassChecking)) checkSignStatusThrowException(
@@ -452,10 +470,8 @@ fun PasswordSignScreen(
                                 ) {
                                     locationData = it
                                 }
-                            },
-                            onAllSigningFinished = {
-                                isSigning.value = false
-                            })
+                            }
+                        )
                     }
                     Box(
                         modifier = Modifier
@@ -465,7 +481,10 @@ fun PasswordSignScreen(
                         Column(modifier = Modifier.padding(8.dp, 4.dp, 8.dp, 0.dp)) {
                             OtherUserSelectorComponent(
                                 navToOtherUser = { navToOtherUserDestination() },
-                                signStatus = signStatus,
+                                signStatuses = signExecutionState.statuses,
+                                onInitializeSignStatuses = signStateHolder::initializeStatuses,
+                                onMarkRetrying = signStateHolder::markRetrying,
+                                onClearObsoleteSession = signStateHolder::clearObsoleteSession,
                                 isCurrentAlreadySigned = isSignForOther,
                                 userSelections = userSelections.toList(),
                                 onSelectionsChange = userSelections::applySelectionChange,
@@ -489,10 +508,7 @@ fun PasswordSignScreen(
                                     signHandler.retryOtherUserSigning(
                                         session,
                                         index,
-                                        bypassChecking,
-                                        hapticFeedback,
-                                        coroutineScope,
-                                        snackbarHost
+                                        bypassChecking
                                     )
                                 }, isCloneSession = destination.isCloneSession,
                                 suffixContent = {
@@ -751,9 +767,7 @@ fun PasswordSignScreen(
                                             text,
                                             isSelf,
                                             otherUserSessionList,
-                                            hapticFeedback,
-                                            coroutineScope,
-                                            snackbarHost
+                                            coroutineScope
                                         )
                                     }
                                     isMapGetting = true
@@ -764,9 +778,7 @@ fun PasswordSignScreen(
                                     text,
                                     isSelf,
                                     otherUserSessionList,
-                                    hapticFeedback,
-                                    coroutineScope,
-                                    snackbarHost
+                                    coroutineScope
                                 )
                             }
                         }

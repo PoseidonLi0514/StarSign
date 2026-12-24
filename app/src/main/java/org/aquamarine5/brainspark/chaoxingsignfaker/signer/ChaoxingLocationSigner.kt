@@ -17,23 +17,23 @@ import org.aquamarine5.brainspark.chaoxingsignfaker.api.ChaoxingHttpRequester
 import org.aquamarine5.brainspark.chaoxingsignfaker.entity.ChaoxingLocationDetailEntity
 import org.aquamarine5.brainspark.chaoxingsignfaker.entity.ChaoxingLocationSignEntity
 import org.aquamarine5.brainspark.chaoxingsignfaker.entity.ChaoxingLocationSnapshot
+import org.aquamarine5.brainspark.chaoxingsignfaker.entity.ChaoxingSignInput
 import org.aquamarine5.brainspark.chaoxingsignfaker.entity.ChaoxingSignOutEntity
-import org.aquamarine5.brainspark.chaoxingsignfaker.screen.GetLocationDestination
 import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.checkResponseThrowException
 
 class ChaoxingLocationSigner(
     client: ChaoxingHttpRequester,
-    private val destination: GetLocationDestination,
+    private val signInput: ChaoxingSignInput,
     baseSignInfo: JSONObject? = null
 ) : ChaoxingSigner(
     client,
-    destination.activeId,
-    destination.classId,
-    destination.courseId,
-    destination.extContent,
+    signInput.activeId,
+    signInput.classId,
+    signInput.courseId,
+    signInput.extContent,
     baseSignInfo,
-    destination.isOldSignVersion,
-    destination.chatId
+    signInput.isOldSignVersion,
+    signInput.chatId
 ) {
     suspend fun getLocationSignInfo(): Pair<ChaoxingLocationDetailEntity, ChaoxingSignOutEntity> {
         getSignInfo().let { jsonResult ->
@@ -47,8 +47,8 @@ class ChaoxingLocationSigner(
                 jsonResult.getLong("signOutPublishTimeStamp").let { time ->
                     if (time == NO_SIGN_OFF_EVENT) null else time
                 },
-                destination.classId,
-                destination.courseId
+                signInput.classId,
+                signInput.courseId
             )
         }
     }
@@ -78,7 +78,7 @@ class ChaoxingLocationSigner(
                         .post(
                             FormBody.Builder()
                                 .add("address", signLocation.address)
-                                .add("activeId", destination.activeId.toString())
+                                .add("activeId", signInput.activeId.toString())
                                 .add("uid", client.puid.toString())
                                 .add("clientip", "")
                                 .add("useragent", "")
@@ -98,7 +98,7 @@ class ChaoxingLocationSigner(
                     URL_SIGN_NO_PARAMETER.newBuilder()
                         .addQueryParameter("name", client.name)
                         .addQueryParameter("address", signLocation.address)
-                        .addQueryParameter("activeId", destination.activeId.toString())
+                        .addQueryParameter("activeId", signInput.activeId.toString())
                         .addCourseIdParameter()
                         .addQueryParameter("uid", client.puid.toString())
                         .addQueryParameter("clientip", "")

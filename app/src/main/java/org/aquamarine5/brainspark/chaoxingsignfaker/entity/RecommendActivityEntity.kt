@@ -11,7 +11,7 @@ import kotlinx.coroutines.Deferred
 
 @Immutable
 data class RecommendActivityEntity(
-    val destination: Deferred<SignDestination>,
+    val signTarget: Deferred<ChaoxingSignTarget>,
     val startTime: Long,
     val className: String,
     val classId: Int,

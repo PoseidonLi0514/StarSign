@@ -53,15 +53,15 @@ import kotlinx.coroutines.launch
 import org.aquamarine5.brainspark.chaoxingsignfaker.R
 import org.aquamarine5.brainspark.chaoxingsignfaker.api.ChaoxingDeviceInfoHelper
 import org.aquamarine5.brainspark.chaoxingsignfaker.api.ChaoxingHttpClient
+import org.aquamarine5.brainspark.chaoxingsignfaker.data.settings.SettingsRepository
 import org.aquamarine5.brainspark.chaoxingsignfaker.entity.ChaoxingClientInfo
+import org.aquamarine5.brainspark.chaoxingsignfaker.shell.AppClientConfig
+import org.aquamarine5.brainspark.chaoxingsignfaker.shell.LocalAppPreferences
 import org.aquamarine5.brainspark.chaoxingsignfaker.ui.theme.LocalStarSignCardPalette
 import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.LocalSnackbarHostState
 import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.chaoxingDataStore
 import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.displaySnackbar
-import org.aquamarine5.brainspark.chaoxingsignfaker.shell.LocalAppPreferences
 import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.snackbarReport
-
-lateinit var chaoxingClientInfo: ChaoxingClientInfo
 
 @Composable
 private fun ClientOptionRow(
@@ -152,21 +152,25 @@ fun CustomizeClientCard(onClose: (() -> Unit)? = null) {
     Spacer(modifier = Modifier.height(8.dp))
     if (isShowDialog) {
         val isDevelopedMode = LocalAppPreferences.current.isDevelopedMode
+        val settingsRepository = remember(context) {
+            SettingsRepository(context.applicationContext.chaoxingDataStore)
+        }
+        val currentClientInfo = remember { AppClientConfig.current }
         val client = ChaoxingHttpClient.getClientInstanceOrClone()
         var selectedFid by remember(client) { mutableStateOf(client?.configuredFid) }
         var isSchoolExpanded by remember(client) { mutableStateOf(false) }
         var isSaving by remember { mutableStateOf(false) }
         var selectedOption by remember {
-            mutableStateOf(chaoxingClientInfo.takeIf { !it.isCustom })
+            mutableStateOf(currentClientInfo.takeIf { !it.isCustom })
         }
         var customUserAgent by remember {
             mutableStateOf(
-                if (selectedOption == null) chaoxingClientInfo.userAgentTemplate else ""
+                if (selectedOption == null) currentClientInfo.userAgentTemplate else ""
             )
         }
         var customPackageName by remember {
             mutableStateOf(
-                if (selectedOption == null) chaoxingClientInfo.packageName
+                if (selectedOption == null) currentClientInfo.packageName
                 else ChaoxingClientInfo.XUEZAIXIDIAN.packageName
             )
         }
@@ -335,18 +339,11 @@ fun CustomizeClientCard(onClose: (() -> Unit)? = null) {
                             if (client != null && fidToSave != null && fidToSave != client.configuredFid) {
                                 client.updateConfiguredFid(context, fidToSave)
                             }
-                            context.chaoxingDataStore.updateData { dataStore ->
-                                dataStore.toBuilder().apply {
-                                    preferences = preferences.toBuilder()
-                                        .setCustomizedUserAgent(userAgentPreference)
-                                        .setCustomizedPackageName(packageNamePreference)
-                                        .build()
-                                }.build()
-                            }
-                            chaoxingClientInfo = ChaoxingClientInfo.resolve(
-                                userAgentPreference,
-                                packageNamePreference
+                            val resolvedClientInfo = settingsRepository.setCustomizedClient(
+                                userAgentPreference = userAgentPreference,
+                                packageNamePreference = packageNamePreference
                             )
+                            AppClientConfig.bind(resolvedClientInfo)
                         }
                         isSaving = false
                         result.getOrElse { exception ->

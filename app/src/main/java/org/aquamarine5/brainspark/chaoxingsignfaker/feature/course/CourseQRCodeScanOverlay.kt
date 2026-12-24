@@ -30,6 +30,7 @@ import org.aquamarine5.brainspark.chaoxingsignfaker.api.ChaoxingHttpClient
 import org.aquamarine5.brainspark.chaoxingsignfaker.api.ChaoxingSignHelper
 import org.aquamarine5.brainspark.chaoxingsignfaker.components.QRCodeScanComponent
 import org.aquamarine5.brainspark.chaoxingsignfaker.entity.SignDestination
+import org.aquamarine5.brainspark.chaoxingsignfaker.navigation.toSignDestination
 import org.aquamarine5.brainspark.chaoxingsignfaker.shell.LocalAppPreferences
 import org.aquamarine5.brainspark.chaoxingsignfaker.signer.ChaoxingQRCodeSigner
 import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.ChaoxingPredictableException
@@ -105,11 +106,11 @@ internal fun CourseQRCodeScanOverlay(
                         val parseResult = ChaoxingQRCodeSigner.parseQRCode(barcode)
                         val httpClient = ChaoxingHttpClient.getClientInstanceOrClone(isCloneSession)
                             ?: throw ChaoxingPredictableException("请先登录后再扫描签到二维码")
-                        ChaoxingSignHelper.getScannedQRCodeDestination(
+                        ChaoxingSignHelper.resolveScannedQRCodeTarget(
                             httpClient,
                             parseResult,
                             isCloneSession
-                        )
+                        ).toSignDestination()
                     }.onSuccess { scannedDestination ->
                         if (!latestIsVisible || scanSessionId != activeSessionId) return@onSuccess
                         scanSessionId += 1L

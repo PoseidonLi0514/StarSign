@@ -7,10 +7,10 @@
 package org.aquamarine5.brainspark.chaoxingsignfaker.api
 
 import android.content.Context
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.setValue
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import okhttp3.Call
 import okhttp3.ConnectionPool
@@ -20,7 +20,6 @@ import okhttp3.HttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.aquamarine5.brainspark.chaoxingsignfaker.api.ChaoxingOtherUserHelper.getSessionPuid
-import org.aquamarine5.brainspark.chaoxingsignfaker.components.chaoxingClientInfo
 import org.aquamarine5.brainspark.chaoxingsignfaker.datastore.ChaoxingLoginSession
 import org.aquamarine5.brainspark.chaoxingsignfaker.datastore.ChaoxingOtherUserSession
 import org.aquamarine5.brainspark.chaoxingsignfaker.datastore.ChaoxingSignFakerDataStore
@@ -44,21 +43,27 @@ open class ChaoxingHttpRequester internal constructor(
     internal val virtualDeviceProfile: ChaoxingDeviceInfoHelper.VirtualDeviceProfile? = null,
 ) {
     val userAgent: String
-        get() = chaoxingClientInfo.resolveUserAgent(
+        get() = ChaoxingClientConfig.current.resolveUserAgent(
             sessionUniqueId,
             sessionDeviceModel,
             virtualDeviceProfile
         )
 
     val webViewUserAgent: String
-        get() = chaoxingClientInfo.resolveWebViewUserAgent(
+        get() = ChaoxingClientConfig.current.resolveWebViewUserAgent(
             sessionUniqueId,
             sessionDeviceModel,
             virtualDeviceProfile
         )
 
-    var configuredFid by mutableIntStateOf(initialConfiguredFid)
-        protected set
+    private val _configuredFidFlow = MutableStateFlow(initialConfiguredFid)
+    val configuredFidFlow: StateFlow<Int> = _configuredFidFlow.asStateFlow()
+
+    var configuredFid: Int
+        get() = _configuredFidFlow.value
+        protected set(value) {
+            _configuredFidFlow.value = value
+        }
 
     var storageCloudToken: String? = null
 
@@ -225,7 +230,7 @@ open class ChaoxingHttpRequester internal constructor(
             isAddSignRoute: Boolean = true,
             isForceOverrideUserAgent: Boolean = false,
             webViewUserAgentProvider: (() -> String)? = null,
-            packageNameProvider: () -> String = { chaoxingClientInfo.packageName },
+            packageNameProvider: () -> String = { ChaoxingClientConfig.current.packageName },
             userAgentProvider: () -> String
         ): OkHttpClient {
             val connectionPool = ConnectionPool(
@@ -424,12 +429,12 @@ open class ChaoxingHttpRequester internal constructor(
                 uniqueId = sessionUniqueId,
                 deviceModel = sessionDeviceModel,
                 virtualDeviceProfile = virtualDeviceProfile,
-                nativeUa = chaoxingClientInfo.resolveUserAgent(
+                nativeUa = ChaoxingClientConfig.current.resolveUserAgent(
                     sessionUniqueId,
                     sessionDeviceModel,
                     virtualDeviceProfile
                 ),
-                webViewUa = chaoxingClientInfo.resolveWebViewUserAgent(
+                webViewUa = ChaoxingClientConfig.current.resolveWebViewUserAgent(
                     sessionUniqueId,
                     sessionDeviceModel,
                     virtualDeviceProfile
@@ -442,14 +447,14 @@ open class ChaoxingHttpRequester internal constructor(
                 isAddSignRoute = true,
                 isForceOverrideUserAgent = false,
                 webViewUserAgentProvider = {
-                    chaoxingClientInfo.resolveWebViewUserAgent(
+                    ChaoxingClientConfig.current.resolveWebViewUserAgent(
                         sessionUniqueId,
                         sessionDeviceModel,
                         virtualDeviceProfile
                     )
                 }
             ) {
-                chaoxingClientInfo.resolveUserAgent(
+                ChaoxingClientConfig.current.resolveUserAgent(
                     sessionUniqueId,
                     sessionDeviceModel,
                     virtualDeviceProfile
@@ -508,12 +513,12 @@ open class ChaoxingHttpRequester internal constructor(
                 uniqueId = sessionUniqueId,
                 deviceModel = sessionDeviceModel,
                 virtualDeviceProfile = virtualDeviceProfile,
-                nativeUa = chaoxingClientInfo.resolveUserAgent(
+                nativeUa = ChaoxingClientConfig.current.resolveUserAgent(
                     sessionUniqueId,
                     sessionDeviceModel,
                     virtualDeviceProfile
                 ),
-                webViewUa = chaoxingClientInfo.resolveWebViewUserAgent(
+                webViewUa = ChaoxingClientConfig.current.resolveWebViewUserAgent(
                     sessionUniqueId,
                     sessionDeviceModel,
                     virtualDeviceProfile
@@ -526,14 +531,14 @@ open class ChaoxingHttpRequester internal constructor(
                 isAddSignRoute = true,
                 isForceOverrideUserAgent = false,
                 webViewUserAgentProvider = {
-                    chaoxingClientInfo.resolveWebViewUserAgent(
+                    ChaoxingClientConfig.current.resolveWebViewUserAgent(
                         sessionUniqueId,
                         sessionDeviceModel,
                         virtualDeviceProfile
                     )
                 }
             ) {
-                chaoxingClientInfo.resolveUserAgent(
+                ChaoxingClientConfig.current.resolveUserAgent(
                     sessionUniqueId,
                     sessionDeviceModel,
                     virtualDeviceProfile

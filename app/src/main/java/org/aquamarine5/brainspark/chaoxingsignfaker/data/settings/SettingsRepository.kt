@@ -13,6 +13,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import org.aquamarine5.brainspark.chaoxingsignfaker.datastore.ChaoxingSignFakerDataStore
 import org.aquamarine5.brainspark.chaoxingsignfaker.datastore.Preferences
+import org.aquamarine5.brainspark.chaoxingsignfaker.entity.ChaoxingClientInfo
 
 /**
  * 统一封装应用主题、偏好开关与设置页本地持久化操作，避免页面直接操作 Proto Builder。
@@ -47,6 +48,17 @@ class SettingsRepository(
 
     suspend fun setAlwaysForceSign(isEnabled: Boolean) {
         updatePreferences { setAlwaysForceSign(isEnabled) }
+    }
+
+    suspend fun setCustomizedClient(
+        userAgentPreference: String,
+        packageNamePreference: String
+    ): ChaoxingClientInfo {
+        updatePreferences {
+            setCustomizedUserAgent(userAgentPreference)
+            setCustomizedPackageName(packageNamePreference)
+        }
+        return ChaoxingClientInfo.resolve(userAgentPreference, packageNamePreference)
     }
 
     suspend fun clearLoginSession() {

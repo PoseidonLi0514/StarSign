@@ -32,6 +32,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
@@ -86,8 +87,11 @@ import org.aquamarine5.brainspark.chaoxingsignfaker.entity.ChaoxingSignActivityE
 import org.aquamarine5.brainspark.chaoxingsignfaker.entity.ChaoxingSignActivityStatus
 import org.aquamarine5.brainspark.chaoxingsignfaker.entity.ChaoxingSignOutEntity
 import org.aquamarine5.brainspark.chaoxingsignfaker.entity.ChaoxingSignResult
-import org.aquamarine5.brainspark.chaoxingsignfaker.entity.ChaoxingSignStatus
 import org.aquamarine5.brainspark.chaoxingsignfaker.entity.SignDestination
+import org.aquamarine5.brainspark.chaoxingsignfaker.feature.sign.SignExecutionEffectHost
+import org.aquamarine5.brainspark.chaoxingsignfaker.feature.sign.SignExecutionStateHolder
+import org.aquamarine5.brainspark.chaoxingsignfaker.feature.sign.dispatchSignExecutionEvent
+import org.aquamarine5.brainspark.chaoxingsignfaker.navigation.toSignInput
 import org.aquamarine5.brainspark.chaoxingsignfaker.shell.LocalAppPreferences
 import org.aquamarine5.brainspark.chaoxingsignfaker.signer.ChaoxingGestureSigner
 import org.aquamarine5.brainspark.chaoxingsignfaker.signer.ChaoxingSignHandler
@@ -151,10 +155,11 @@ fun GestureSignScreen(
     var signActivityStatus by remember { mutableStateOf<ChaoxingSignActivityStatus?>(null) }
     var isWeChatSignForbidden by remember { mutableStateOf(false) }
     var isSignForOther by remember { mutableStateOf(false) }
-    val signer = remember(client) {
+    val signInput = remember(destination) { destination.toSignInput() }
+    val signer = remember(client, signInput) {
         ChaoxingGestureSigner(
             client,
-            destination
+            signInput
         )
     }
     var captchaValidateParams by remember {
@@ -184,7 +189,7 @@ fun GestureSignScreen(
                 ChaoxingHttpClient.cloneInstance!!.let { client ->
                     ChaoxingGestureSigner(
                         client,
-                        destination
+                        signInput
                     ).let {
                         isWeChatSignForbidden =
                             it.getSignInfo().getInteger("openCheckWeChatFlag") == 1
@@ -221,7 +226,7 @@ fun GestureSignScreen(
                             ChaoxingHttpClient.cloneInstance!!.let { client ->
                                 ChaoxingGestureSigner(
                                     client,
-                                    destination
+                                    signInput
                                 ).let {
                                     isWeChatSignForbidden =
                                         it.getSignInfo().getInteger("openCheckWeChatFlag") == 1
@@ -287,7 +292,9 @@ fun GestureSignScreen(
                     }
                     var isMapGetting by remember { mutableStateOf(false) }
                     var pendingAutoSignAction by remember { mutableStateOf<(() -> Unit)?>(null) }
-                    val signStatus = remember { mutableListOf(ChaoxingSignStatus(hapticFeedback)) }
+                    val signStateHolder = remember { SignExecutionStateHolder() }
+                    val signExecutionState by signStateHolder.uiState.collectAsState()
+                    SignExecutionEffectHost(signStateHolder)
                     val userSelections = remember { mutableStateListOf(isSignForOther.not()) }
                     val isSigning = remember { mutableStateOf(false) }
                     AnimatedVisibility(
@@ -501,9 +508,22 @@ fun GestureSignScreen(
                     }
                     val locationTighteningTracker = remember { ChaoxingLocationTighteningTracker() }
                     val signHandler = remember {
-                        ChaoxingSignHandler<String>(
-                            context = context, userSelections = userSelections,
-                            signStatus = signStatus,
+                        ChaoxingSignHandler.createWithAndroidContext<String>(
+                            context = context,
+                            signEndTime = destination.endTime,
+                            isTargetSucceeded = signStateHolder::isTargetSucceeded,
+                            hasAnySucceeded = signStateHolder::hasAnySucceeded,
+                            onEvent = { event ->
+                                dispatchSignExecutionEvent(
+                                    event = event,
+                                    stateHolder = signStateHolder,
+                                    context = context,
+                                    onSelectionChange = userSelections::applySelectionChange,
+                                    onAllSigningFinished = {
+                                        isSigning.value = false
+                                    }
+                                )
+                            },
                             onSelfSigning = { value ->
                                 val selfPhoneNumber =
                                     ChaoxingHttpClient.instance!!.phoneNumber
@@ -575,12 +595,12 @@ fun GestureSignScreen(
                                         .let { client ->
                                             ChaoxingGestureSigner(
                                                 client,
-                                                if (isAlwaysForceSign || bypassChecking || (destination.isOldSignVersion && destination.courseId > 0L)) destination.copy(
+                                                if (isAlwaysForceSign || bypassChecking || (signInput.isOldSignVersion && signInput.courseId > 0L)) signInput.copy(
                                                     classId = ChaoxingCourseHelper.getClassIdFromCourseId(
                                                         client,
-                                                        destination.courseId
-                                                    ).getOrNull() ?: destination.classId
-                                                ) else destination,
+                                                        signInput.courseId
+                                                    ).getOrNull() ?: signInput.classId
+                                                ) else signInput,
                                                 signer.getSignInfo()
                                             ).run {
                                                 if (!(isAlwaysForceSign || bypassChecking)) checkSignStatusThrowException(
@@ -648,9 +668,7 @@ fun GestureSignScreen(
                                 ) {
                                     locationData = it
                                 }
-                            }, onAllSigningFinished = {
-                                isSigning.value = false
-                            }, destination = destination
+                            }
                         )
                     }
                     Box(
@@ -661,7 +679,10 @@ fun GestureSignScreen(
                         Column(modifier = Modifier.padding(8.dp, 4.dp, 8.dp, 0.dp)) {
                             OtherUserSelectorComponent(
                                 navToOtherUser = { navToOtherUserDestination() },
-                                signStatus = signStatus,
+                                signStatuses = signExecutionState.statuses,
+                                onInitializeSignStatuses = signStateHolder::initializeStatuses,
+                                onMarkRetrying = signStateHolder::markRetrying,
+                                onClearObsoleteSession = signStateHolder::clearObsoleteSession,
                                 isCurrentAlreadySigned = isSignForOther,
                                 userSelections = userSelections.toList(),
                                 onSelectionsChange = userSelections::applySelectionChange,
@@ -705,10 +726,7 @@ fun GestureSignScreen(
                                     signHandler.retryOtherUserSigning(
                                         session,
                                         index,
-                                        bypassChecking,
-                                        hapticFeedback,
-                                        coroutineScope,
-                                        snackbarHost
+                                        bypassChecking
                                     )
                                 }
                             ) { isSelf, otherUserSessionList, _ ->
@@ -729,9 +747,7 @@ fun GestureSignScreen(
                                             text,
                                             isSelf,
                                             otherUserSessionList,
-                                            hapticFeedback,
-                                            coroutineScope,
-                                            snackbarHost
+                                            coroutineScope
                                         )
                                     }
                                     isMapGetting = true
@@ -742,9 +758,7 @@ fun GestureSignScreen(
                                     text,
                                     isSelf,
                                     otherUserSessionList,
-                                    hapticFeedback,
-                                    coroutineScope,
-                                    snackbarHost
+                                    coroutineScope
                                 )
                             }
                         }

@@ -50,7 +50,9 @@ import kotlinx.serialization.Serializable
 import org.aquamarine5.brainspark.chaoxingsignfaker.R
 import org.aquamarine5.brainspark.chaoxingsignfaker.api.ChaoxingHttpClient
 import org.aquamarine5.brainspark.chaoxingsignfaker.api.ChaoxingIMHelper
-import org.aquamarine5.brainspark.chaoxingsignfaker.api.ChaoxingSignHelper
+import kotlinx.coroutines.CancellationException
+import org.aquamarine5.brainspark.chaoxingsignfaker.feature.sign.predictedSignIconPainter
+import org.aquamarine5.brainspark.chaoxingsignfaker.navigation.toSignDestination
 import org.aquamarine5.brainspark.chaoxingsignfaker.components.CenterCircularProgressIndicator
 import org.aquamarine5.brainspark.chaoxingsignfaker.components.NetworkExceptionComponent
 import org.aquamarine5.brainspark.chaoxingsignfaker.entity.ChaoxingEasemobIMGroup
@@ -218,9 +220,10 @@ fun GroupDetailScreen(
                                                         HapticFeedbackType.ContextClick
                                                     )
                                                     coroutineScope.launch {
-                                                        runCatching { message.signDestination.await() }
+                                                        runCatching { message.signTarget.await().toSignDestination() }
                                                             .onSuccess { onSignAction(it) }
                                                             .onFailure {
+                                                                if (it is CancellationException) throw it
                                                                 it.snackbarReport(
                                                                     snackbarHostState,
                                                                     coroutineScope,
@@ -232,7 +235,7 @@ fun GroupDetailScreen(
                                                 }) {
 
                                             Icon(
-                                                painter = ChaoxingSignHelper.getPredictedSignIcon(
+                                                painter = predictedSignIconPainter(
                                                     message.activeTypeName
                                                 ),
                                                 contentDescription = null,

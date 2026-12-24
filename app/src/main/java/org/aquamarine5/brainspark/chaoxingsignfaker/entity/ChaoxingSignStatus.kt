@@ -6,135 +6,75 @@
 
 package org.aquamarine5.brainspark.chaoxingsignfaker.entity
 
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.size
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.LocalContentColor
-import androidx.compose.material3.Text
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.MutableState
-import androidx.compose.runtime.Stable
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.hapticfeedback.HapticFeedback
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
-import org.aquamarine5.brainspark.chaoxingsignfaker.R
 import org.aquamarine5.brainspark.chaoxingsignfaker.signer.ChaoxingSigner
-import org.aquamarine5.brainspark.chaoxingsignfaker.ui.theme.Orange
 import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.ChaoxingPredictableException
 
-@Stable
+/**
+ * 单个目标（本人或代签用户）的只读签到状态快照；展示渲染与触感反馈已迁至 UI 层。
+ */
 data class ChaoxingSignStatus(
-    private val hapticFeedback: HapticFeedback,
-    val isSuccess: MutableState<Boolean?> = mutableStateOf(null),
-    val error: MutableState<String> = mutableStateOf(""),
-    val isLoading: MutableState<Boolean> = mutableStateOf(false),
-    val isObsoleteSession: MutableState<Boolean> = mutableStateOf(false),
-    val isCaptchaResolvedByModel: MutableState<Boolean> = mutableStateOf(false),
-    val errorException: MutableState<Throwable?> = mutableStateOf(null)
+    val isSuccess: Boolean? = null,
+    val error: String = "",
+    val isLoading: Boolean = false,
+    val isObsoleteSession: Boolean = false,
+    val isCaptchaResolvedByModel: Boolean = false,
+    val errorException: Throwable? = null
 ) {
-    fun markCaptchaResolvedByModel() {
-        isCaptchaResolvedByModel.value = true
-    }
-
-    fun loading() {
-        isLoading.value = true
-    }
-
-    fun retrying() {
-        isSuccess.value = null
-        errorException.value = null
-        error.value = ""
-        isLoading.value = true
-    }
-
-    fun success() {
-        isSuccess.value = true
-        isLoading.value = false
-        hapticFeedback.performHapticFeedback(HapticFeedbackType.Confirm)
-    }
-
-    fun successForLate() {
-        isLoading.value = false
-        error.value = "疑似迟到"
-        hapticFeedback.performHapticFeedback(HapticFeedbackType.Reject)
-    }
-
-    fun failed(e: Throwable) {
-        isSuccess.value = false
-        isLoading.value = false
-        errorException.value = e
-        error.value = when (e) {
-            is ChaoxingSigner.AlreadySignedException -> "您已签到过了"
-            is ChaoxingPredictableException -> e.message ?: "签到失败"
-            else -> {
-                e.message ?: "预期外错误签到失败"
-            }
-        }
-    }
-
-    fun markSessionObsoleted() {
-        isObsoleteSession.value = true
-    }
-
     val isBypassCheckingRequired: Boolean
-        get() = errorException.value is ChaoxingSigner.SignActivityNoPermissionException ||
-                errorException.value is ChaoxingSigner.PredictedAlreadySignedException
+        get() = errorException is ChaoxingSigner.SignActivityNoPermissionException ||
+            errorException is ChaoxingSigner.PredictedAlreadySignedException
 
-    @Composable
-    fun ResultCard(onRetry: (() -> Unit)? = null) {
-        when (isSuccess.value) {
-            true -> {
-                Icon(painterResource(R.drawable.ic_check), "签到成功")
-            }
+    fun asLoading(): ChaoxingSignStatus = copy(isLoading = true)
 
-            false -> {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.End
-                ) {
-                    if (onRetry != null)
-                        IconButton(onClick = {
-                            hapticFeedback.performHapticFeedback(HapticFeedbackType.ContextClick)
-                            onRetry()
-                        }) {
-                            Icon(painterResource(R.drawable.ic_refresh_rounded), null)
-                        }
-                    Text(
-                        error.value, color = when (error.value) {
-                            "您已签到过了" -> {
-                                LocalContentColor.current
-                            }
+    fun asLoadingCleared(): ChaoxingSignStatus =
+        if (isSuccess == null) copy(isLoading = false) else this
 
-                            "疑似迟到" -> {
-                                Orange
-                            }
+    fun asRetrying(): ChaoxingSignStatus = copy(
+        isSuccess = null,
+        errorException = null,
+        error = "",
+        isLoading = true
+    )
 
-                            else -> {
-                                Color(0xFFF43E06)
-                            }
-                        }, lineHeight = 16.sp
-                    )
-                }
-            }
+    fun asSuccess(
+        isCaptchaResolvedByModel: Boolean = this.isCaptchaResolvedByModel
+    ): ChaoxingSignStatus = copy(
+        isSuccess = true,
+        isLoading = false,
+        isObsoleteSession = false,
+        isCaptchaResolvedByModel = isCaptchaResolvedByModel
+    )
 
-            null -> {
-                if (isLoading.value)
-                    CircularProgressIndicator(modifier = Modifier.size(32.dp))
-                else if (error.value.isNotEmpty())
-                    Text(
-                        error.value, color = Orange, lineHeight = 16.sp
-                    )
-            }
+    fun asSuccessForLate(
+        isCaptchaResolvedByModel: Boolean = this.isCaptchaResolvedByModel
+    ): ChaoxingSignStatus = copy(
+        isLoading = false,
+        error = LATE_SIGN_MESSAGE,
+        isObsoleteSession = false,
+        isCaptchaResolvedByModel = isCaptchaResolvedByModel
+    )
+
+    fun asFailed(
+        throwable: Throwable,
+        isMarkObsoleteSession: Boolean = false
+    ): ChaoxingSignStatus = copy(
+        isSuccess = false,
+        isLoading = false,
+        isObsoleteSession = isObsoleteSession || isMarkObsoleteSession,
+        errorException = throwable,
+        error = resolveErrorMessage(throwable)
+    )
+
+    fun withObsoleteSessionCleared(): ChaoxingSignStatus = copy(isObsoleteSession = false)
+
+    companion object {
+        const val ALREADY_SIGNED_MESSAGE = "您已签到过了"
+        const val LATE_SIGN_MESSAGE = "疑似迟到"
+
+        fun resolveErrorMessage(throwable: Throwable): String = when (throwable) {
+            is ChaoxingSigner.AlreadySignedException -> ALREADY_SIGNED_MESSAGE
+            is ChaoxingPredictableException -> throwable.message ?: "签到失败"
+            else -> throwable.message ?: "预期外错误签到失败"
         }
-
     }
 }

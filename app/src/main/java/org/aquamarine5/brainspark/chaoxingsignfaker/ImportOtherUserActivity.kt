@@ -46,6 +46,7 @@ import org.aquamarine5.brainspark.chaoxingsignfaker.data.settings.AppPreferences
 import org.aquamarine5.brainspark.chaoxingsignfaker.data.settings.SettingsRepository
 import org.aquamarine5.brainspark.chaoxingsignfaker.entity.ChaoxingImportOtherUserResultStatus
 import org.aquamarine5.brainspark.chaoxingsignfaker.entity.ChaoxingOtherUserSharedEntity
+import org.aquamarine5.brainspark.chaoxingsignfaker.shell.AppClientConfig
 import org.aquamarine5.brainspark.chaoxingsignfaker.ui.theme.StarSignTheme
 import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.chaoxingDataStore
 import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.toastReport
@@ -116,6 +117,9 @@ class ImportOtherUserActivity : ComponentActivity() {
                                         LaunchedEffect(Unit) {
                                             isLoading = true
                                             runCatching {
+                                                AppClientConfig.bindFromPreferences(
+                                                    settingsRepository.readSnapshot().preferences
+                                                )
                                                 ChaoxingOtherUserHelper.saveOtherUser(
                                                     this@ImportOtherUserActivity,
                                                     ChaoxingOtherUserSharedEntity(

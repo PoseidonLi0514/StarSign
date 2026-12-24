@@ -25,6 +25,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
@@ -78,8 +79,11 @@ import org.aquamarine5.brainspark.chaoxingsignfaker.entity.ChaoxingSignActivityE
 import org.aquamarine5.brainspark.chaoxingsignfaker.entity.ChaoxingSignActivityStatus
 import org.aquamarine5.brainspark.chaoxingsignfaker.entity.ChaoxingSignOutEntity
 import org.aquamarine5.brainspark.chaoxingsignfaker.entity.ChaoxingSignResult
-import org.aquamarine5.brainspark.chaoxingsignfaker.entity.ChaoxingSignStatus
 import org.aquamarine5.brainspark.chaoxingsignfaker.entity.SignDestination
+import org.aquamarine5.brainspark.chaoxingsignfaker.feature.sign.SignExecutionEffectHost
+import org.aquamarine5.brainspark.chaoxingsignfaker.feature.sign.SignExecutionStateHolder
+import org.aquamarine5.brainspark.chaoxingsignfaker.feature.sign.dispatchSignExecutionEvent
+import org.aquamarine5.brainspark.chaoxingsignfaker.navigation.toSignInput
 import org.aquamarine5.brainspark.chaoxingsignfaker.shell.LocalAppPreferences
 import org.aquamarine5.brainspark.chaoxingsignfaker.signer.ChaoxingLocationSigner
 import org.aquamarine5.brainspark.chaoxingsignfaker.signer.ChaoxingSignHandler
@@ -143,10 +147,11 @@ fun LocationSignScreen(
     var signActivityStatus by remember { mutableStateOf<ChaoxingSignActivityStatus?>(null) }
     var isSignForOther by remember { mutableStateOf(false) }
     var signInfo by remember { mutableStateOf<ChaoxingLocationDetailEntity?>(null) }
-    val signer = remember(client) {
+    val signInput = remember(destination) { destination.toSignInput() }
+    val signer = remember(client, signInput) {
         ChaoxingLocationSigner(
             client,
-            destination
+            signInput
         )
     }
     var captchaValidateParams by remember {
@@ -188,7 +193,7 @@ fun LocationSignScreen(
                 ChaoxingHttpClient.cloneInstance!!.let { client ->
                     ChaoxingLocationSigner(
                         client,
-                        destination
+                        signInput
                     ).let {
                         isFaceRequired = it.isFaceRequired()
                         signActivityStatus = it.preSign(context)
@@ -222,7 +227,7 @@ fun LocationSignScreen(
                             ChaoxingHttpClient.cloneInstance!!.let { client ->
                                 ChaoxingLocationSigner(
                                     client,
-                                    destination
+                                    signInput
                                 ).let {
                                     isFaceRequired = it.isFaceRequired()
                                     signActivityStatus = it.preSign(context)
@@ -270,7 +275,9 @@ fun LocationSignScreen(
                     }
                 } else if (c == ChaoxingSignActivityStatus.READY_TO_SIGN) {
                     var isGetLocation by remember { mutableStateOf(false) }
-                    val signStatus = remember { mutableListOf(ChaoxingSignStatus(hapticFeedback)) }
+                    val signStateHolder = remember { SignExecutionStateHolder() }
+                    val signExecutionState by signStateHolder.uiState.collectAsState()
+                    SignExecutionEffectHost(signStateHolder)
                     var isSelfForSign by remember { mutableStateOf(false) }
                     val isSigning = remember { mutableStateOf(false) }
                     var otherUserSessionForSignList by remember {
@@ -307,9 +314,53 @@ fun LocationSignScreen(
                     }
                     val locationTighteningTracker = remember { ChaoxingLocationTighteningTracker() }
                     val signHandler = remember(isFaceRequired) {
-                        ChaoxingSignHandler<ChaoxingLocationSignEntity>(
-                            context = context, userSelections = userSelections,
-                            signStatus = signStatus,
+                        ChaoxingSignHandler.createWithAndroidContext<ChaoxingLocationSignEntity>(
+                            context = context,
+                            signEndTime = destination.endTime,
+                            isTargetSucceeded = signStateHolder::isTargetSucceeded,
+                            hasAnySucceeded = signStateHolder::hasAnySucceeded,
+                            onEvent = { event ->
+                                dispatchSignExecutionEvent(
+                                    event = event,
+                                    stateHolder = signStateHolder,
+                                    context = context,
+                                    onSelectionChange = userSelections::applySelectionChange,
+                                    faceRecognitionData = faceRecognitionData.takeIf { isFaceRequired },
+                                    onAllSigningFinished = { isSuccessful ->
+                                        isSigning.value = false
+                                        if (isSuccessful) {
+                                            signedLocation?.let { target ->
+                                                coroutineScope.launch {
+                                                    val isAlreadySaved =
+                                                        context.chaoxingDataStore.data.first().let { data ->
+                                                            data.locationsList.any {
+                                                                it.latitude == target.latitude && it.longitude == target.longitude
+                                                            } || data.dontSaveNearbyPositionList.any {
+                                                                CoordUtil.getDistance(
+                                                                    CoordUtil.ll2point(
+                                                                        LatLng(
+                                                                            target.latitude,
+                                                                            target.longitude
+                                                                        )
+                                                                    ),
+                                                                    CoordUtil.ll2point(
+                                                                        LatLng(it.latitude, it.longitude)
+                                                                    )
+                                                                ) < DONT_SAVE_NEARBY_DISTANCE
+                                                            }
+                                                        }
+                                                    if (isAlreadySaved.not()) {
+                                                        isShowSaveFavoriteDialog = true
+                                                    }
+                                                }
+                                            }
+                                            if (faceRecognitionData.newImagePhones.isNotEmpty()) {
+                                                showFaceSaveDialog = true
+                                            }
+                                        }
+                                    }
+                                )
+                            },
                             onSelfSigning = { value ->
                                 val selfPhoneNumber =
                                     ChaoxingHttpClient.instance!!.phoneNumber
@@ -403,12 +454,12 @@ fun LocationSignScreen(
                                         .let { client ->
                                             ChaoxingLocationSigner(
                                                 client,
-                                                if (isAlwaysForceSign || bypassChecking || (destination.isOldSignVersion && destination.courseId > 0L)) destination.copy(
+                                                if (isAlwaysForceSign || bypassChecking || (signInput.isOldSignVersion && signInput.courseId > 0L)) signInput.copy(
                                                     classId = ChaoxingCourseHelper.getClassIdFromCourseId(
                                                         client,
-                                                        destination.courseId
-                                                    ).getOrNull() ?: destination.classId
-                                                ) else destination,
+                                                        signInput.courseId
+                                                    ).getOrNull() ?: signInput.classId
+                                                ) else signInput,
                                                 signer.getSignInfo()
                                             ).run {
                                                 if (!(isAlwaysForceSign || bypassChecking)) checkSignStatusThrowException(
@@ -489,7 +540,6 @@ fun LocationSignScreen(
                                     }
                                 }
                             },
-                            destination = destination,
                             onSigningFinished = { value, _, isOtherUser ->
                                 coroutineScope.launch {
                                     ChaoxingAnalyser.onLocationSignEvent(
@@ -519,41 +569,7 @@ fun LocationSignScreen(
                                         }.build()
                                     }
                                 }
-                            },
-                            onAllSigningFinished = { isSuccessful ->
-                                isSigning.value = false
-                                if (isSuccessful) {
-                                    signedLocation?.let { target ->
-                                        coroutineScope.launch {
-                                            val isAlreadySaved =
-                                                context.chaoxingDataStore.data.first().let { data ->
-                                                    data.locationsList.any {
-                                                        it.latitude == target.latitude && it.longitude == target.longitude
-                                                    } || data.dontSaveNearbyPositionList.any {
-                                                        CoordUtil.getDistance(
-                                                            CoordUtil.ll2point(
-                                                                LatLng(
-                                                                    target.latitude,
-                                                                    target.longitude
-                                                                )
-                                                            ),
-                                                            CoordUtil.ll2point(
-                                                                LatLng(it.latitude, it.longitude)
-                                                            )
-                                                        ) < DONT_SAVE_NEARBY_DISTANCE
-                                                    }
-                                                }
-                                            if (isAlreadySaved.not()) {
-                                                isShowSaveFavoriteDialog = true
-                                            }
-                                        }
-                                    }
-                                    if (faceRecognitionData.newImagePhones.isNotEmpty()) {
-                                        showFaceSaveDialog = true
-                                    }
-                                }
-                            },
-                            faceRecognitionData = faceRecognitionData.takeIf { isFaceRequired }
+                            }
                         )
                     }
                     val startSigningWithSelectedLocation = {
@@ -563,9 +579,7 @@ fun LocationSignScreen(
                             savedLocation,
                             isSelfForSign,
                             otherUserSessionForSignList,
-                            hapticFeedback,
-                            coroutineScope,
-                            snackbarHost
+                            coroutineScope
                         )
                     }
 
@@ -573,7 +587,10 @@ fun LocationSignScreen(
                         Spacer(modifier = Modifier.height(6.dp))
                         OtherUserSelectorComponent(
                             navToOtherUser = { navToOtherUserDestination() },
-                            signStatus = signStatus,
+                            signStatuses = signExecutionState.statuses,
+                            onInitializeSignStatuses = signStateHolder::initializeStatuses,
+                            onMarkRetrying = signStateHolder::markRetrying,
+                            onClearObsoleteSession = signStateHolder::clearObsoleteSession,
                             isCurrentAlreadySigned = isSignForOther,
                             isSigning = isSigning,
                             userSelections = userSelections.toList(),
@@ -626,10 +643,7 @@ fun LocationSignScreen(
                                 signHandler.retryOtherUserSigning(
                                     session,
                                     index,
-                                    bypassChecking,
-                                    hapticFeedback,
-                                    coroutineScope,
-                                    snackbarHost
+                                    bypassChecking
                                 )
                             }
                         ) { isSelf, otherUserSessionList, _ ->
@@ -749,9 +763,7 @@ fun LocationSignScreen(
                                 result,
                                 isSelfForSign,
                                 otherUserSessionForSignList,
-                                hapticFeedback,
-                                coroutineScope,
-                                snackbarHost
+                                coroutineScope
                             )
                         }
                     }

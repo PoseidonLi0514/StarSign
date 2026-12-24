@@ -16,8 +16,10 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import org.aquamarine5.brainspark.chaoxingsignfaker.data.course.CoursePreferencesSnapshot
 import org.aquamarine5.brainspark.chaoxingsignfaker.entity.ChaoxingCourseEntity
+import org.aquamarine5.brainspark.chaoxingsignfaker.entity.ChaoxingSignInput
+import org.aquamarine5.brainspark.chaoxingsignfaker.entity.ChaoxingSignTarget
+import org.aquamarine5.brainspark.chaoxingsignfaker.entity.ChaoxingSignType
 import org.aquamarine5.brainspark.chaoxingsignfaker.entity.RecommendActivityEntity
-import org.aquamarine5.brainspark.chaoxingsignfaker.screen.QRCodeSignDestination
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -49,16 +51,19 @@ class CourseListControllerTest {
         activityName = "定位签到",
         classId = classId,
         courseId = classId.toLong(),
-        destination = CompletableDeferred(
-            QRCodeSignDestination(
-                activeId = 1L,
-                classId = classId,
-                courseId = classId.toLong(),
-                extContent = "",
-                startTime = null,
-                endTime = null,
-                isLate = false,
-                isCloneSession = false
+        signTarget = CompletableDeferred(
+            ChaoxingSignTarget(
+                type = ChaoxingSignType.QRCODE,
+                input = ChaoxingSignInput(
+                    activeId = 1L,
+                    classId = classId,
+                    courseId = classId.toLong(),
+                    extContent = "",
+                    startTime = null,
+                    endTime = null,
+                    isLate = false,
+                    isCloneSession = false
+                )
             )
         )
     )

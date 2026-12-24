@@ -20,24 +20,24 @@ import org.aquamarine5.brainspark.chaoxingsignfaker.entity.ChaoxingLocationSignE
 import org.aquamarine5.brainspark.chaoxingsignfaker.entity.ChaoxingLocationSnapshot
 import org.aquamarine5.brainspark.chaoxingsignfaker.entity.ChaoxingQRCodeDetailEntity
 import org.aquamarine5.brainspark.chaoxingsignfaker.entity.ChaoxingQRCodeParseResult
+import org.aquamarine5.brainspark.chaoxingsignfaker.entity.ChaoxingSignInput
 import org.aquamarine5.brainspark.chaoxingsignfaker.entity.ChaoxingSignOutEntity
-import org.aquamarine5.brainspark.chaoxingsignfaker.screen.QRCodeSignDestination
 import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.ChaoxingParseDataException
 import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.checkResponseThrowException
 
 class ChaoxingQRCodeSigner(
     client: ChaoxingHttpRequester,
-    qrCodeActivityEntity: QRCodeSignDestination,
+    signInput: ChaoxingSignInput,
     baseSignInfo: JSONObject? = null
 ) : ChaoxingSigner(
     client,
-    qrCodeActivityEntity.activeId,
-    qrCodeActivityEntity.classId,
-    qrCodeActivityEntity.courseId,
-    qrCodeActivityEntity.extContent,
+    signInput.activeId,
+    signInput.classId,
+    signInput.courseId,
+    signInput.extContent,
     baseSignInfo,
-    qrCodeActivityEntity.isOldSignVersion,
-    qrCodeActivityEntity.chatId
+    signInput.isOldSignVersion,
+    signInput.chatId
 ) {
     companion object {
         private const val SIGNIN_PREFIX = "SIGNIN:"

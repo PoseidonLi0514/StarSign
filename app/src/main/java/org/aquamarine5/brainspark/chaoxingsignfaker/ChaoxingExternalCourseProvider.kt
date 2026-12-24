@@ -19,6 +19,7 @@ import kotlinx.coroutines.runBlocking
 import org.aquamarine5.brainspark.chaoxingsignfaker.api.ChaoxingActivityHelper
 import org.aquamarine5.brainspark.chaoxingsignfaker.api.ChaoxingCourseHelper
 import org.aquamarine5.brainspark.chaoxingsignfaker.api.ChaoxingHttpClient
+import org.aquamarine5.brainspark.chaoxingsignfaker.shell.AppClientConfig
 import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.chaoxingDataStore
 import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.requirePredictable
 
@@ -49,6 +50,7 @@ class ChaoxingExternalCourseProvider : ContentProvider() {
             return result
         }
         runCatching {
+            AppClientConfig.bindFromPreferences(datastore.preferences)
             val client = ChaoxingHttpClient.instance ?: runBlocking {
                 requirePredictable(datastore.agreeTerms && datastore.hasLoginSession()) {
                     "请先打开 StarSign 登录学习通"

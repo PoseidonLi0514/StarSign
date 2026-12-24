@@ -24,6 +24,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -42,7 +44,8 @@ import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.LocalImageLoader
 
 @Composable
 fun CloneSessionTips(onExitCloning: () -> Unit) {
-    val userEntity = ChaoxingHttpClient.cloneInstance?.userEntity
+    val cloneClient by ChaoxingHttpClient.cloneInstanceFlow.collectAsState()
+    val userEntity = cloneClient?.userEntity
     Column {
         Row(
             modifier = Modifier
@@ -123,7 +126,8 @@ fun cloneSessionGuard(
     onCloneInvalid: () -> Unit
 ): Boolean {
     val context = LocalContext.current
-    val isInvalid = isCloneSession && ChaoxingHttpClient.cloneInstance == null
+    val cloneClient by ChaoxingHttpClient.cloneInstanceFlow.collectAsState()
+    val isInvalid = isCloneSession && cloneClient == null
     SideEffect(isInvalid) {
         if (isInvalid) {
             Toast.makeText(context, "克隆登录已失效，请重新进入克隆模式", Toast.LENGTH_SHORT).show()

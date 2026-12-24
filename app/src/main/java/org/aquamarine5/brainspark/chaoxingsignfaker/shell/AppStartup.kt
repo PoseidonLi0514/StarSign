@@ -21,9 +21,7 @@ import kotlinx.serialization.json.Json
 import org.aquamarine5.brainspark.chaoxingsignfaker.api.ChaoxingFaceHelper
 import org.aquamarine5.brainspark.chaoxingsignfaker.api.ChaoxingHttpClient
 import org.aquamarine5.brainspark.chaoxingsignfaker.api.ChaoxingHttpRequesterPool
-import org.aquamarine5.brainspark.chaoxingsignfaker.components.chaoxingClientInfo
 import org.aquamarine5.brainspark.chaoxingsignfaker.data.settings.SettingsRepository
-import org.aquamarine5.brainspark.chaoxingsignfaker.entity.ChaoxingClientInfo
 import org.aquamarine5.brainspark.chaoxingsignfaker.screen.LoginDestination
 import org.aquamarine5.brainspark.chaoxingsignfaker.screen.SignGraphDestination
 import org.aquamarine5.brainspark.chaoxingsignfaker.screen.WelcomeDestination
@@ -182,10 +180,7 @@ internal suspend fun initializeAppStartup(
     ChaoxingFaceHelper.storedFaceRecognitionImages.setValue(
         datastore.faceRecognitionConfiguresMap.mapValues { it.value.imagesList }
     )
-    chaoxingClientInfo = ChaoxingClientInfo.resolve(
-        datastore.preferences.customizedUserAgent,
-        datastore.preferences.customizedPackageName
-    )
+    AppClientConfig.bindFromPreferences(datastore.preferences)
     resolveAppStartup(
         isTermsAgreed = datastore.agreeTerms,
         hasLoginSession = datastore.hasLoginSession(),
