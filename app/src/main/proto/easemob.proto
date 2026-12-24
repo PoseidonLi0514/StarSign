@@ -1,6 +1,6 @@
 syntax = "proto3";
 
-option java_package = "org.aquamarine5.brainspark.chaoxingsignfaker.datastore.easemob";
+option java_package = "io.starsign.app.datastore.easemob";
 option java_multiple_files = true;
 
 enum NameSpace {

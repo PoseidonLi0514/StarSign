@@ -2,7 +2,7 @@
 
 ## 项目概览与分支约定
 - 技术栈：Android（Kotlin / Java 21），Jetpack Compose + Material 3，OkHttp，Proto DataStore（`app/src/main/proto/datastore.proto`，通过 `context.chaoxingDataStore` 访问）；JSON 按所在文件既有风格使用 `fastjson2` 或 `kotlinx.serialization`，重构前避免无故混用或引入冗余框架。
-- 核心源码目录：`app/src/main/java/org/aquamarine5/brainspark/chaoxingsignfaker/`（`api/`、`signer/`、`screen/`、`components/`、`entity/`、`ui/`、`utilities/`）。
+- 核心源码目录：`app/src/main/java/io/starsign/app/`（`api/`、`signer/`、`data/`、`feature/`、`navigation/`、`shell/`、`screen/`、`components/`、`entity/`、`ui/`、`update/`、`utilities/`）。
 - 本仓库（StarSign）为独立重构项目，默认主分支为 `main`，不再对齐上游；日常重构可在 `main` 或新建特性/重构分支上进行（向远端执行 `git push` 或涉及主分支的合并/变基操作须经用户明确允许后再执行）。
 - 根目录下的 `ref/` 目录是原上游仓库的本地只读参考副本（已在 `.gitignore` 中忽略）。开发和搜索代码时务必排除 `ref/`，不要与当前项目混淆，也不要修改其中的文件；参考其中实现时，严禁重新引入已移除的 PII 遥测上报、赞助弹窗或覆盖自定义签名配置。
 - 代码阅读：在目前阶段，尽量避免全量读取文件，因为现有单文件普遍较大，优先搜索定位后按行范围分段读取，避免造成过重的上下文负担。
