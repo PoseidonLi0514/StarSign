@@ -6,22 +6,10 @@
 
 package org.aquamarine5.brainspark.chaoxingsignfaker.screen
 
-import androidx.activity.compose.BackHandler
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.Crossfade
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInHorizontally
-import androidx.compose.animation.slideOutHorizontally
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.material3.Button
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
@@ -32,70 +20,57 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalHapticFeedback
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.zIndex
 import com.baidu.mapapi.model.CoordUtil
 import com.baidu.mapapi.model.LatLng
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.serialization.Serializable
-import org.aquamarine5.brainspark.chaoxingsignfaker.api.ChaoxingCloudDriveHelper
-import org.aquamarine5.brainspark.chaoxingsignfaker.api.ChaoxingCourseHelper
-import org.aquamarine5.brainspark.chaoxingsignfaker.api.ChaoxingFaceHelper
 import org.aquamarine5.brainspark.chaoxingsignfaker.api.ChaoxingHttpClient
 import org.aquamarine5.brainspark.chaoxingsignfaker.api.ChaoxingHttpRequesterPool
 import org.aquamarine5.brainspark.chaoxingsignfaker.components.CaptchaHandlerDialog
 import org.aquamarine5.brainspark.chaoxingsignfaker.components.CaptchaHandlerParams
-import org.aquamarine5.brainspark.chaoxingsignfaker.components.CenterCircularProgressIndicator
-import org.aquamarine5.brainspark.chaoxingsignfaker.entity.DONT_SAVE_NEARBY_DISTANCE
-import org.aquamarine5.brainspark.chaoxingsignfaker.components.FaceRecognitionComponent
 import org.aquamarine5.brainspark.chaoxingsignfaker.components.FaceRecognitionNewFeatureTips
-import org.aquamarine5.brainspark.chaoxingsignfaker.components.GetLocationComponent
-import org.aquamarine5.brainspark.chaoxingsignfaker.components.NetworkExceptionComponent
-import org.aquamarine5.brainspark.chaoxingsignfaker.components.NotReadyToSignNoticeComponent
-import org.aquamarine5.brainspark.chaoxingsignfaker.components.OldSignVersionWarningTips
 import org.aquamarine5.brainspark.chaoxingsignfaker.components.OtherUserSelectorComponent
 import org.aquamarine5.brainspark.chaoxingsignfaker.components.SaveFaceImagesDialog
 import org.aquamarine5.brainspark.chaoxingsignfaker.components.SaveFavoriteLocationDialog
-import org.aquamarine5.brainspark.chaoxingsignfaker.components.SignOutRedirectTips
-import org.aquamarine5.brainspark.chaoxingsignfaker.components.SignPotentialWarningTips
 import org.aquamarine5.brainspark.chaoxingsignfaker.components.cloneSessionGuard
 import org.aquamarine5.brainspark.chaoxingsignfaker.components.httpClientGuard
-import org.aquamarine5.brainspark.chaoxingsignfaker.entity.toChaoxingLocation
-import org.aquamarine5.brainspark.chaoxingsignfaker.entity.toChaoxingLocationSignEntity
+import org.aquamarine5.brainspark.chaoxingsignfaker.data.location.LocationRepository
+import org.aquamarine5.brainspark.chaoxingsignfaker.data.settings.AppTooltipKey
+import org.aquamarine5.brainspark.chaoxingsignfaker.data.settings.TooltipRepository
 import org.aquamarine5.brainspark.chaoxingsignfaker.datastore.ChaoxingOtherUserSession
 import org.aquamarine5.brainspark.chaoxingsignfaker.entity.ChaoxingLocationDetailEntity
 import org.aquamarine5.brainspark.chaoxingsignfaker.entity.ChaoxingLocationSignEntity
 import org.aquamarine5.brainspark.chaoxingsignfaker.entity.ChaoxingLocationTighteningTracker
 import org.aquamarine5.brainspark.chaoxingsignfaker.entity.ChaoxingSignActivityEntity
-import org.aquamarine5.brainspark.chaoxingsignfaker.entity.ChaoxingSignActivityStatus
 import org.aquamarine5.brainspark.chaoxingsignfaker.entity.ChaoxingSignOutEntity
-import org.aquamarine5.brainspark.chaoxingsignfaker.entity.ChaoxingSignResult
+import org.aquamarine5.brainspark.chaoxingsignfaker.entity.DONT_SAVE_NEARBY_DISTANCE
 import org.aquamarine5.brainspark.chaoxingsignfaker.entity.SignDestination
+import org.aquamarine5.brainspark.chaoxingsignfaker.entity.sameCoordinatesAs
+import org.aquamarine5.brainspark.chaoxingsignfaker.feature.sign.SignActivityPreloadResult
+import org.aquamarine5.brainspark.chaoxingsignfaker.feature.sign.SignActivityStageScaffold
 import org.aquamarine5.brainspark.chaoxingsignfaker.feature.sign.SignExecutionEffectHost
 import org.aquamarine5.brainspark.chaoxingsignfaker.feature.sign.SignExecutionStateHolder
+import org.aquamarine5.brainspark.chaoxingsignfaker.feature.sign.SignFaceCaptureOverlay
+import org.aquamarine5.brainspark.chaoxingsignfaker.feature.sign.SignLocationPickerOverlay
+import org.aquamarine5.brainspark.chaoxingsignfaker.feature.sign.SignLocationSummaryRow
+import org.aquamarine5.brainspark.chaoxingsignfaker.feature.sign.SignPrefixTipsBlock
 import org.aquamarine5.brainspark.chaoxingsignfaker.feature.sign.dispatchSignExecutionEvent
+import org.aquamarine5.brainspark.chaoxingsignfaker.feature.sign.executeSignWithCaptcha
+import org.aquamarine5.brainspark.chaoxingsignfaker.feature.sign.executeWithLocationTightening
+import org.aquamarine5.brainspark.chaoxingsignfaker.feature.sign.prepareStoredFaceRecognitionImages
+import org.aquamarine5.brainspark.chaoxingsignfaker.feature.sign.resolveOrUploadFaceImageObjectId
+import org.aquamarine5.brainspark.chaoxingsignfaker.feature.sign.resolveOtherUserSignInput
 import org.aquamarine5.brainspark.chaoxingsignfaker.navigation.toSignInput
 import org.aquamarine5.brainspark.chaoxingsignfaker.shell.LocalAppPreferences
 import org.aquamarine5.brainspark.chaoxingsignfaker.signer.ChaoxingLocationSigner
 import org.aquamarine5.brainspark.chaoxingsignfaker.signer.ChaoxingSignHandler
-import org.aquamarine5.brainspark.chaoxingsignfaker.signer.ChaoxingSigner
-import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.ChaoxingPredictableException
-import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.FaceRecognitionImageStatus
-import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.LocalSnackbarHostState
 import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.ChaoxingAnalyser
 import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.chaoxingDataStore
 import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.rememberFaceRecognitionData
-import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.saveSelectedLocation
-import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.snackbarReport
 
 @Immutable
 @Serializable
@@ -131,6 +106,12 @@ data class GetLocationDestination(
     }
 }
 
+private data class LocationSignPreloadPayload(
+    val signInfo: ChaoxingLocationDetailEntity,
+    val signOutData: ChaoxingSignOutEntity?,
+    val isFaceRequired: Boolean
+)
+
 @Composable
 fun LocationSignScreen(
     destination: GetLocationDestination,
@@ -144,633 +125,332 @@ fun LocationSignScreen(
         )
     ) return
     val client = httpClientGuard(onNavigateBack = navToCourseDetailDestination) ?: return
-    var signActivityStatus by remember { mutableStateOf<ChaoxingSignActivityStatus?>(null) }
-    var isSignForOther by remember { mutableStateOf(false) }
-    var signInfo by remember { mutableStateOf<ChaoxingLocationDetailEntity?>(null) }
     val signInput = remember(destination) { destination.toSignInput() }
-    val signer = remember(client, signInput) {
-        ChaoxingLocationSigner(
-            client,
-            signInput
-        )
-    }
+    val signer = remember(client, signInput) { ChaoxingLocationSigner(client, signInput) }
     var captchaValidateParams by remember {
-        mutableStateOf<CaptchaHandlerParams<ChaoxingLocationSigner>>(
-            null
+        mutableStateOf<CaptchaHandlerParams<ChaoxingLocationSigner>>(null)
+    }
+    captchaValidateParams?.let { (captchaSigner, onResult) ->
+        CaptchaHandlerDialog(
+            captchaSigner,
+            onResult,
+            onDismiss = { captchaValidateParams = null }
         )
     }
-    if (captchaValidateParams != null) {
-        CaptchaHandlerDialog(
-            captchaValidateParams!!.first,
-            captchaValidateParams!!.second,
-            onDismiss = {
-                captchaValidateParams = null
-            })
-    }
-    var signoffData by remember { mutableStateOf<ChaoxingSignOutEntity?>(null) }
-    val snackbarHost = LocalSnackbarHostState.current
+
     val isAlwaysForceSign = LocalAppPreferences.current.isAlwaysForceSign
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
-    val hapticFeedback = LocalHapticFeedback.current
+    val locationRepository = remember(context) { LocationRepository(context.chaoxingDataStore) }
+    val tooltipRepository = remember(context) { TooltipRepository(context.chaoxingDataStore) }
     var selectedLocation by remember { mutableStateOf<ChaoxingLocationSignEntity?>(null) }
-    var isFetchedFailure by remember { mutableStateOf<Result<*>?>(null) }
     val faceRecognitionData = rememberFaceRecognitionData()
-    var isFaceRequired by remember { mutableStateOf(false) }
     val isDisplayFaceRecognitionImageNewFeatureTips = remember { mutableStateOf(false) }
+
     LaunchedEffect(Unit) {
-        context.chaoxingDataStore.data.first().let {
-            isDisplayFaceRecognitionImageNewFeatureTips.value =
-                !it.learntTooltips.saveFaceRecognitionImagesToLocal
-            if (it.containsClassSelectedLocation(destination.classId)) {
-                selectedLocation =
-                    it.getClassSelectedLocationOrThrow(destination.classId)
-                        .toChaoxingLocationSignEntity()
-            }
-        }
-        isFetchedFailure = runCatching {
-            val data = if (destination.isCloneSession) {
-                ChaoxingHttpClient.cloneInstance!!.let { client ->
-                    ChaoxingLocationSigner(
-                        client,
-                        signInput
-                    ).let {
-                        isFaceRequired = it.isFaceRequired()
-                        signActivityStatus = it.preSign(context)
-                        it.getLocationSignInfo()
-                    }
-                }
+        isDisplayFaceRecognitionImageNewFeatureTips.value =
+            !tooltipRepository.isLearnt(AppTooltipKey.SAVE_FACE_RECOGNITION_IMAGES_TO_LOCAL)
+        selectedLocation = locationRepository.readClassSelectedLocation(destination.classId)
+    }
+
+    SignActivityStageScaffold(
+        startTime = destination.startTime,
+        endTime = destination.endTime,
+        isLate = destination.isLate,
+        onNavigateBack = navToCourseDetailDestination,
+        loadActivity = {
+            val activeSigner = if (destination.isCloneSession) {
+                ChaoxingLocationSigner(ChaoxingHttpClient.cloneInstance!!, signInput)
             } else {
-                isFaceRequired = signer.isFaceRequired()
-                signActivityStatus = signer.preSign(context)
-                signer.getLocationSignInfo()
+                signer
             }
-            signInfo = data.first
-            signoffData = data.second
-        }.onFailure {
-            it.snackbarReport(
-                snackbarHost,
-                coroutineScope,
-                "获取签到信息失败",
-                hapticFeedback
+            val isFaceRequired = activeSigner.isFaceRequired()
+            val status = activeSigner.preSign(context)
+            val (signInfo, signOutData) = activeSigner.getLocationSignInfo()
+            SignActivityPreloadResult(
+                status = status,
+                payload = LocationSignPreloadPayload(
+                    signInfo = signInfo,
+                    signOutData = signOutData,
+                    isFaceRequired = isFaceRequired
+                )
             )
         }
-    }
-    Crossfade(isFetchedFailure) { f ->
-        if (f == null) {
-            CenterCircularProgressIndicator()
-        } else if (f.isFailure) {
-            NetworkExceptionComponent(f.exceptionOrNull()!!) {
-                coroutineScope.launch {
-                    isFetchedFailure = runCatching {
-                        val data = if (destination.isCloneSession) {
-                            ChaoxingHttpClient.cloneInstance!!.let { client ->
-                                ChaoxingLocationSigner(
-                                    client,
-                                    signInput
-                                ).let {
-                                    isFaceRequired = it.isFaceRequired()
-                                    signActivityStatus = it.preSign(context)
-                                    it.getLocationSignInfo()
+    ) { payload, isSignForOther ->
+        val isFaceRequired = payload.isFaceRequired
+        var isGetLocation by remember { mutableStateOf(false) }
+        val signStateHolder = remember { SignExecutionStateHolder() }
+        val signExecutionState by signStateHolder.uiState.collectAsState()
+        SignExecutionEffectHost(signStateHolder)
+        var isSelfForSign by remember { mutableStateOf(false) }
+        val isSigning = remember { mutableStateOf(false) }
+        var otherUserSessionForSignList by remember {
+            mutableStateOf<List<ChaoxingOtherUserSession?>>(emptyList())
+        }
+        val userSelections = remember { mutableStateListOf(isSignForOther.not()) }
+        var isFaceImageCaptured by remember { mutableStateOf(false) }
+        var showFaceSaveDialog by remember { mutableStateOf(false) }
+        var signedLocation by remember { mutableStateOf<ChaoxingLocationSignEntity?>(null) }
+        var isShowSaveFavoriteDialog by remember { mutableStateOf(false) }
+
+        if (isShowSaveFavoriteDialog) {
+            signedLocation?.let { signed ->
+                SaveFavoriteLocationDialog(
+                    location = signed,
+                    onDismiss = { isShowSaveFavoriteDialog = false }
+                )
+            }
+        }
+        if (showFaceSaveDialog) {
+            SaveFaceImagesDialog(
+                faceRecognitionData,
+                otherUserSessionForSignList
+            ) {
+                showFaceSaveDialog = false
+            }
+        }
+
+        val locationTighteningTracker = remember { ChaoxingLocationTighteningTracker() }
+        val signHandler = remember(isFaceRequired) {
+            ChaoxingSignHandler.createWithAndroidContext<ChaoxingLocationSignEntity>(
+                context = context,
+                signEndTime = destination.endTime,
+                isTargetSucceeded = signStateHolder::isTargetSucceeded,
+                hasAnySucceeded = signStateHolder::hasAnySucceeded,
+                onEvent = { event ->
+                    dispatchSignExecutionEvent(
+                        event = event,
+                        stateHolder = signStateHolder,
+                        context = context,
+                        onSelectionChange = userSelections::applySelectionChange,
+                        faceRecognitionData = faceRecognitionData.takeIf { isFaceRequired },
+                        onAllSigningFinished = { isSuccessful ->
+                            isSigning.value = false
+                            if (isSuccessful) {
+                                signedLocation?.let { target ->
+                                    coroutineScope.launch {
+                                        val savedSnapshot =
+                                            locationRepository.readFavoriteAndMutedLocations()
+                                        val isAlreadySaved = savedSnapshot.favoriteLocations.any {
+                                            it.sameCoordinatesAs(target.latitude, target.longitude)
+                                        } || savedSnapshot.dontSaveNearbyPositions.any { muted ->
+                                            CoordUtil.getDistance(
+                                                CoordUtil.ll2point(
+                                                    LatLng(target.latitude, target.longitude)
+                                                ),
+                                                CoordUtil.ll2point(
+                                                    LatLng(muted.latitude, muted.longitude)
+                                                )
+                                            ) < DONT_SAVE_NEARBY_DISTANCE
+                                        }
+                                        if (!isAlreadySaved) {
+                                            isShowSaveFavoriteDialog = true
+                                        }
+                                    }
+                                }
+                                if (faceRecognitionData.newImagePhones.isNotEmpty()) {
+                                    showFaceSaveDialog = true
                                 }
                             }
-                        } else {
-                            isFaceRequired = signer.isFaceRequired()
-                            signActivityStatus = signer.preSign(context)
-                            signer.getLocationSignInfo()
                         }
-                        signInfo = data.first
-                        signoffData = data.second
-                    }.onFailure {
-                        it.snackbarReport(
-                            snackbarHost,
-                            coroutineScope,
-                            "获取签到信息失败",
-                            hapticFeedback
+                    )
+                },
+                onSelfSigning = { value ->
+                    val selfClient = ChaoxingHttpClient.instance!!
+                    executeWithLocationTightening(
+                        phoneNumber = selfClient.phoneNumber,
+                        currentLocation = value,
+                        tracker = locationTighteningTracker,
+                        onInvalidateLocation = { selectedLocation = null }
+                    ) { locationSnapshot ->
+                        val faceImageObjectId = if (isFaceRequired) {
+                            resolveOrUploadFaceImageObjectId(
+                                client = selfClient,
+                                phoneNumber = selfClient.phoneNumber,
+                                displayName = null,
+                                faceRecognitionData = faceRecognitionData
+                            )
+                        } else {
+                            null
+                        }
+                        executeSignWithCaptcha(
+                            signer = signer,
+                            onRequestCaptcha = { captchaValidateParams = it }
+                        ) { captchaValidate ->
+                            if (captchaValidate == null) {
+                                sign(locationSnapshot!!, faceImageObjectId, context)
+                            } else {
+                                sign(locationSnapshot!!, faceImageObjectId, context, captchaValidate)
+                            }
+                        }
+                    }
+                },
+                onOtherUserSigning = { value, session, bypassChecking, _ ->
+                    executeWithLocationTightening(
+                        phoneNumber = session.phoneNumber,
+                        currentLocation = value,
+                        tracker = locationTighteningTracker,
+                        onInvalidateLocation = { selectedLocation = null }
+                    ) { locationSnapshot ->
+                        val otherClient = if (isFaceRequired) {
+                            ChaoxingHttpRequesterPool.getClient(context, session.phoneNumber)
+                        } else {
+                            ChaoxingHttpRequesterPool.getRequester(context, session.phoneNumber)
+                        }
+                        val otherSigner = ChaoxingLocationSigner(
+                            otherClient,
+                            resolveOtherUserSignInput(
+                                client = otherClient,
+                                signInput = signInput,
+                                isAlwaysForceSign = isAlwaysForceSign,
+                                isBypassChecking = bypassChecking
+                            ),
+                            signer.getSignInfo()
                         )
+                        if (!(isAlwaysForceSign || bypassChecking)) {
+                            otherSigner.checkSignStatusThrowException(context)
+                        }
+                        val faceImageObjectId = if (isFaceRequired) {
+                            resolveOrUploadFaceImageObjectId(
+                                client = otherClient,
+                                phoneNumber = session.phoneNumber,
+                                displayName = session.name,
+                                faceRecognitionData = faceRecognitionData
+                            )
+                        } else {
+                            null
+                        }
+                        executeSignWithCaptcha(
+                            signer = otherSigner,
+                            onRequestCaptcha = { captchaValidateParams = it }
+                        ) { captchaValidate ->
+                            if (captchaValidate == null) {
+                                sign(locationSnapshot!!, faceImageObjectId, context)
+                            } else {
+                                sign(locationSnapshot!!, faceImageObjectId, context, captchaValidate)
+                            }
+                        }
+                    }
+                },
+                onSigningFinished = { value, _, isOtherUser ->
+                    coroutineScope.launch {
+                        ChaoxingAnalyser.onLocationSignEvent(context, isOtherUser)
+                    }
+                    selectedLocation = value
+                    coroutineScope.launch(Dispatchers.IO) {
+                        locationRepository.recordSignedLocation(destination.classId, value)
                     }
                 }
-                isFetchedFailure = null
+            )
+        }
+
+        val startSigningWithSelectedLocation = {
+            val savedLocation = selectedLocation
+            if (savedLocation == null) {
+                isGetLocation = true
+            } else {
+                signHandler.startSigning(
+                    savedLocation,
+                    isSelfForSign,
+                    otherUserSessionForSignList,
+                    coroutineScope
+                )
             }
-        } else {
-            Crossfade(signActivityStatus) { c ->
-                if (c != null && c != ChaoxingSignActivityStatus.READY_TO_SIGN) {
-                    Box(modifier = Modifier.padding(8.dp, 0.dp, 8.dp, 8.dp)) {
-                        NotReadyToSignNoticeComponent(
-                            onSignForOtherUser = {
-                                signActivityStatus = ChaoxingSignActivityStatus.READY_TO_SIGN
-                                isSignForOther = true
-                            }, onDismiss = {
-                                signActivityStatus = ChaoxingSignActivityStatus.READY_TO_SIGN
-                            }, isExpiredSign = c == ChaoxingSignActivityStatus.EXPIRED
-                        ) { navToCourseDetailDestination() }
+        }
 
-                        if (destination.startTime != null)
-                            SignPotentialWarningTips(
-                                destination.startTime,
-                                destination.endTime,
-                                destination.isLate,
-                                isPadding = true
-                            )
+        Column(modifier = Modifier.padding(8.dp, 4.dp, 8.dp, 0.dp)) {
+            Spacer(modifier = Modifier.height(6.dp))
+            OtherUserSelectorComponent(
+                navToOtherUser = navToOtherUserDestination,
+                signStatuses = signExecutionState.statuses,
+                onInitializeSignStatuses = signStateHolder::initializeStatuses,
+                onMarkRetrying = signStateHolder::markRetrying,
+                onClearObsoleteSession = signStateHolder::clearObsoleteSession,
+                isCurrentAlreadySigned = isSignForOther,
+                isSigning = isSigning,
+                userSelections = userSelections.toList(),
+                onSelectionsChange = userSelections::applySelectionChange,
+                prefixTipsContent = {
+                    SignPrefixTipsBlock(
+                        isOldSignVersion = destination.isOldSignVersion,
+                        signOutEntity = payload.signOutData,
+                        startTime = destination.startTime,
+                        endTime = destination.endTime,
+                        isLate = destination.isLate,
+                        onNavigateToOtherSign = navToOtherSign
+                    )
+                    if (isFaceRequired) {
+                        FaceRecognitionNewFeatureTips(isDisplayFaceRecognitionImageNewFeatureTips)
                     }
-                } else if (c == ChaoxingSignActivityStatus.READY_TO_SIGN) {
-                    var isGetLocation by remember { mutableStateOf(false) }
-                    val signStateHolder = remember { SignExecutionStateHolder() }
-                    val signExecutionState by signStateHolder.uiState.collectAsState()
-                    SignExecutionEffectHost(signStateHolder)
-                    var isSelfForSign by remember { mutableStateOf(false) }
-                    val isSigning = remember { mutableStateOf(false) }
-                    var otherUserSessionForSignList by remember {
-                        mutableStateOf<List<ChaoxingOtherUserSession?>>(
-                            emptyList()
+                    selectedLocation?.let { current ->
+                        SignLocationSummaryRow(
+                            title = "选定的签到位置：",
+                            addressText = current.address,
+                            buttonText = "重新获取位置",
+                            onSelectLocationClick = { isGetLocation = true }
                         )
                     }
-                    val userSelections = remember { mutableStateListOf(isSignForOther.not()) }
-                    var isFaceImageCaptured by remember { mutableStateOf(false) }
-                    var showFaceSaveDialog by remember { mutableStateOf(false) }
-                    var signedLocation by remember {
-                        mutableStateOf<ChaoxingLocationSignEntity?>(
-                            null
-                        )
+                },
+                faceRecognitionData = faceRecognitionData.takeIf { isFaceRequired },
+                isCloneSession = destination.isCloneSession,
+                onRetrySignAction = { index, session, bypassChecking ->
+                    signHandler.retryOtherUserSigning(session, index, bypassChecking)
+                }
+            ) { isSelf, otherUserSessionList, _ ->
+                isSigning.value = true
+                isSelfForSign = isSelf
+                otherUserSessionForSignList = otherUserSessionList
+                coroutineScope.launch {
+                    val needsFaceCapture = isFaceRequired && prepareStoredFaceRecognitionImages(
+                        context = context,
+                        isSelf = isSelf,
+                        otherUserSessions = otherUserSessionList,
+                        faceRecognitionData = faceRecognitionData
+                    )
+                    if (needsFaceCapture) {
+                        isFaceImageCaptured = true
+                    } else {
+                        startSigningWithSelectedLocation()
                     }
-                    var isShowSaveFavoriteDialog by remember { mutableStateOf(false) }
-                    if (isShowSaveFavoriteDialog) {
-                        signedLocation?.let { signed ->
-                            SaveFavoriteLocationDialog(
-                                signed,
-                                onDismiss = {
-                                    isShowSaveFavoriteDialog = false
-                                }
-                            )
-                        }
-                    }
-                    if (showFaceSaveDialog) {
-                        SaveFaceImagesDialog(
-                            faceRecognitionData,
-                            otherUserSessionForSignList
-                        ) {
-                            showFaceSaveDialog = false
-                        }
-                    }
-                    val locationTighteningTracker = remember { ChaoxingLocationTighteningTracker() }
-                    val signHandler = remember(isFaceRequired) {
-                        ChaoxingSignHandler.createWithAndroidContext<ChaoxingLocationSignEntity>(
-                            context = context,
-                            signEndTime = destination.endTime,
-                            isTargetSucceeded = signStateHolder::isTargetSucceeded,
-                            hasAnySucceeded = signStateHolder::hasAnySucceeded,
-                            onEvent = { event ->
-                                dispatchSignExecutionEvent(
-                                    event = event,
-                                    stateHolder = signStateHolder,
-                                    context = context,
-                                    onSelectionChange = userSelections::applySelectionChange,
-                                    faceRecognitionData = faceRecognitionData.takeIf { isFaceRequired },
-                                    onAllSigningFinished = { isSuccessful ->
-                                        isSigning.value = false
-                                        if (isSuccessful) {
-                                            signedLocation?.let { target ->
-                                                coroutineScope.launch {
-                                                    val isAlreadySaved =
-                                                        context.chaoxingDataStore.data.first().let { data ->
-                                                            data.locationsList.any {
-                                                                it.latitude == target.latitude && it.longitude == target.longitude
-                                                            } || data.dontSaveNearbyPositionList.any {
-                                                                CoordUtil.getDistance(
-                                                                    CoordUtil.ll2point(
-                                                                        LatLng(
-                                                                            target.latitude,
-                                                                            target.longitude
-                                                                        )
-                                                                    ),
-                                                                    CoordUtil.ll2point(
-                                                                        LatLng(it.latitude, it.longitude)
-                                                                    )
-                                                                ) < DONT_SAVE_NEARBY_DISTANCE
-                                                            }
-                                                        }
-                                                    if (isAlreadySaved.not()) {
-                                                        isShowSaveFavoriteDialog = true
-                                                    }
-                                                }
-                                            }
-                                            if (faceRecognitionData.newImagePhones.isNotEmpty()) {
-                                                showFaceSaveDialog = true
-                                            }
-                                        }
-                                    }
-                                )
-                            },
-                            onSelfSigning = { value ->
-                                val selfPhoneNumber =
-                                    ChaoxingHttpClient.instance!!.phoneNumber
-                                val locationSnapshot =
-                                    locationTighteningTracker.createSnapshot(selfPhoneNumber, value)
-                                runCatching {
-                                    val faceImageUploadedObjectId =
-                                        if (isFaceRequired) {
-                                            faceRecognitionData.faceImageObjectIds.getOrPut(
-                                                selfPhoneNumber
-                                            ) {
-                                                val bitmap =
-                                                    faceRecognitionData.capturedBitmaps.remove(
-                                                        selfPhoneNumber
-                                                    )
-                                                        ?: throw ChaoxingPredictableException(
-                                                            "未拍摄人脸照片，无法上传"
-                                                        )
-                                                faceRecognitionData.signUsedFaceBitmaps[selfPhoneNumber] =
-                                                    bitmap
-                                                ChaoxingCloudDriveHelper.uploadImage(
-                                                    ChaoxingHttpClient.instance!!,
-                                                    bitmap
-                                                )
-                                            }
-                                        } else null
-                                    if (signer.sign(
-                                            locationSnapshot,
-                                            faceImageUploadedObjectId,
-                                            context
-                                        )
-                                    ) {
-                                        val resolution =
-                                            suspendCancellableCoroutine { continuation ->
-                                                captchaValidateParams =
-                                                    signer to { captchaResult ->
-                                                        if (continuation.isActive)
-                                                            continuation.resumeWith(captchaResult)
-                                                    }
-                                            }
-                                        signer.sign(
-                                            locationSnapshot,
-                                            faceImageUploadedObjectId,
-                                            context,
-                                            resolution.validate
-                                        )
-                                        locationTighteningTracker.markSucceeded(value)
-                                        return@runCatching ChaoxingSignResult(
-                                            isCaptchaSigning = true,
-                                            isCaptchaResolvedByModel = resolution.resolvedByModel
-                                        )
-                                    } else {
-                                        locationTighteningTracker.markSucceeded(value)
-                                        return@runCatching ChaoxingSignResult(
-                                            isCaptchaSigning = false,
-                                            isCaptchaResolvedByModel = false
-                                        )
-                                    }
-                                }.onFailure {
-                                    if (it is ChaoxingSigner.WrongPositionException) {
-                                        if (it.isAlreadyDisabledRandomizedLocation) {
-                                            if (!locationTighteningTracker.isLocationConfirmedValid(
-                                                    value
-                                                )
-                                            ) {
-                                                selectedLocation = null
-                                            }
-                                        } else {
-                                            locationTighteningTracker.markTightened(
-                                                selfPhoneNumber,
-                                                value
-                                            )
-                                        }
-                                    }
-                                }
-                            },
-                            onOtherUserSigning = { value, session, bypassChecking, _ ->
-                                val locationSnapshot =
-                                    locationTighteningTracker.createSnapshot(
-                                        session.phoneNumber,
-                                        value
-                                    )
-                                runCatching {
-                                    (if (isFaceRequired) ChaoxingHttpRequesterPool.getClient(
-                                        context,
-                                        session.phoneNumber
-                                    ) else ChaoxingHttpRequesterPool.getRequester(
-                                        context,
-                                        session.phoneNumber
-                                    ))
-                                        .let { client ->
-                                            ChaoxingLocationSigner(
-                                                client,
-                                                if (isAlwaysForceSign || bypassChecking || (signInput.isOldSignVersion && signInput.courseId > 0L)) signInput.copy(
-                                                    classId = ChaoxingCourseHelper.getClassIdFromCourseId(
-                                                        client,
-                                                        signInput.courseId
-                                                    ).getOrNull() ?: signInput.classId
-                                                ) else signInput,
-                                                signer.getSignInfo()
-                                            ).run {
-                                                if (!(isAlwaysForceSign || bypassChecking)) checkSignStatusThrowException(
-                                                    context
-                                                )
-                                                val faceImageUploadedObjectId =
-                                                    if (isFaceRequired) {
-                                                        faceRecognitionData.faceImageObjectIds.getOrPut(
-                                                            session.phoneNumber
-                                                        ) {
-                                                            val bitmap =
-                                                                faceRecognitionData.capturedBitmaps.remove(
-                                                                    session.phoneNumber
-                                                                )
-                                                                    ?: throw ChaoxingPredictableException(
-                                                                        "未拍摄${session.name}的人脸照片，无法上传"
-                                                                    )
-                                                            faceRecognitionData.signUsedFaceBitmaps[session.phoneNumber] =
-                                                                bitmap
-                                                            ChaoxingCloudDriveHelper.uploadImage(
-                                                                client,
-                                                                bitmap
-                                                            )
-                                                        }
-                                                    } else null
-                                                if (sign(
-                                                        locationSnapshot,
-                                                        faceImageUploadedObjectId,
-                                                        context
-                                                    )
-                                                ) {
-                                                    val resolution =
-                                                        suspendCancellableCoroutine { continuation ->
-                                                            captchaValidateParams =
-                                                                this to { captchaResult ->
-                                                                    if (continuation.isActive) {
-                                                                        continuation.resumeWith(
-                                                                            captchaResult
-                                                                        )
-                                                                    }
-                                                                }
-                                                        }
-                                                    sign(
-                                                        locationSnapshot,
-                                                        faceImageUploadedObjectId,
-                                                        context,
-                                                        resolution.validate
-                                                    )
-                                                    locationTighteningTracker.markSucceeded(value)
-                                                    return@runCatching ChaoxingSignResult(
-                                                        isCaptchaSigning = true,
-                                                        isCaptchaResolvedByModel = resolution.resolvedByModel
-                                                    )
-                                                } else {
-                                                    locationTighteningTracker.markSucceeded(value)
-                                                    return@runCatching ChaoxingSignResult(
-                                                        isCaptchaSigning = false,
-                                                        isCaptchaResolvedByModel = false
-                                                    )
-                                                }
-                                            }
-                                        }
-                                }.onFailure {
-                                    if (it is ChaoxingSigner.WrongPositionException) {
-                                        if (it.isAlreadyDisabledRandomizedLocation) {
-                                            if (!locationTighteningTracker.isLocationConfirmedValid(
-                                                    value
-                                                )
-                                            ) {
-                                                selectedLocation = null
-                                            }
-                                        } else {
-                                            locationTighteningTracker.markTightened(
-                                                session.phoneNumber,
-                                                value
-                                            )
-                                        }
-                                    }
-                                }
-                            },
-                            onSigningFinished = { value, _, isOtherUser ->
-                                coroutineScope.launch {
-                                    ChaoxingAnalyser.onLocationSignEvent(
-                                        context,
-                                        isOtherUser
-                                    )
-                                }
-                                value.saveSelectedLocation(
-                                    context, destination.classId, coroutineScope
-                                ) {
-                                    selectedLocation = it
-                                }
-                                coroutineScope.launch(Dispatchers.IO) {
-                                    context.chaoxingDataStore.updateData {
-                                        it.toBuilder().apply {
-                                            val signedLocationProto =
-                                                value.toChaoxingLocation()
-                                            setPreferences(
-                                                it.preferences.toBuilder()
-                                                    .setLastSignedLocation(signedLocationProto)
-                                                    .build()
-                                            )
-                                            putClassRememberedLocation(
-                                                destination.classId,
-                                                signedLocationProto
-                                            )
-                                        }.build()
-                                    }
-                                }
-                            }
-                        )
-                    }
-                    val startSigningWithSelectedLocation = {
-                        val savedLocation = selectedLocation
-                        if (savedLocation == null) isGetLocation = true
-                        else signHandler.startSigning(
-                            savedLocation,
-                            isSelfForSign,
-                            otherUserSessionForSignList,
-                            coroutineScope
-                        )
-                    }
-
-                    Column(modifier = Modifier.padding(8.dp, 4.dp, 8.dp, 0.dp)) {
-                        Spacer(modifier = Modifier.height(6.dp))
-                        OtherUserSelectorComponent(
-                            navToOtherUser = { navToOtherUserDestination() },
-                            signStatuses = signExecutionState.statuses,
-                            onInitializeSignStatuses = signStateHolder::initializeStatuses,
-                            onMarkRetrying = signStateHolder::markRetrying,
-                            onClearObsoleteSession = signStateHolder::clearObsoleteSession,
-                            isCurrentAlreadySigned = isSignForOther,
-                            isSigning = isSigning,
-                            userSelections = userSelections.toList(),
-                            onSelectionsChange = userSelections::applySelectionChange,
-                            prefixTipsContent = {
-                                if (destination.isOldSignVersion)
-                                    OldSignVersionWarningTips()
-                                if (signoffData != null)
-                                    SignOutRedirectTips(
-                                        signoffData!!
-                                    ) {
-                                        navToOtherSign(it)
-                                    }
-                                if (destination.startTime != null)
-                                    SignPotentialWarningTips(
-                                        destination.startTime,
-                                        destination.endTime,
-                                        destination.isLate
-                                    )
-                                if (isFaceRequired) {
-                                    FaceRecognitionNewFeatureTips(
-                                        isDisplayFaceRecognitionImageNewFeatureTips
-                                    )
-                                }
-                                if (selectedLocation != null) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Text(
-                                                "选定的签到位置：",
-                                                fontWeight = FontWeight.Bold
-                                            )
-                                            Text(selectedLocation!!.address)
-                                        }
-                                        Button(onClick = {
-                                            hapticFeedback.performHapticFeedback(
-                                                HapticFeedbackType.ContextClick
-                                            )
-                                            isGetLocation = true
-                                        }) {
-                                            Text("重新获取位置")
-                                        }
-                                    }
-                                }
-                            },
-                            faceRecognitionData = faceRecognitionData.takeIf { isFaceRequired },
-                            isCloneSession = destination.isCloneSession,
-                            onRetrySignAction = { index, session, bypassChecking ->
-                                signHandler.retryOtherUserSigning(
-                                    session,
-                                    index,
-                                    bypassChecking
-                                )
-                            }
-                        ) { isSelf, otherUserSessionList, _ ->
-                            isSigning.value = true
-                            isSelfForSign = isSelf
-                            otherUserSessionForSignList = otherUserSessionList
-                            coroutineScope.launch {
-                                if (isFaceRequired) {
-                                    val selectedPhoneNumbers = buildList {
-                                        if (isSelf) add(ChaoxingHttpClient.instance!!.phoneNumber)
-                                        addAll(
-                                            otherUserSessionList.filterNotNull()
-                                                .map { it.phoneNumber })
-                                    }
-                                    val storedImages =
-                                        ChaoxingFaceHelper.storedFaceRecognitionImages.getValue(
-                                            context
-                                        )
-                                    selectedPhoneNumbers.forEach { phoneNumber ->
-                                        val images = storedImages[phoneNumber].orEmpty()
-                                        val candidate =
-                                            if (phoneNumber in faceRecognitionData.failedPhoneNumbers)
-                                                images.filter {
-                                                    !it.isFailureBefore && it.useCount > 0
-                                                }.randomOrNull()
-                                            else images.randomOrNull()
-                                        candidate?.let { image ->
-                                            faceRecognitionData.faceImageObjectIds[phoneNumber] =
-                                                image.objectId
-                                            faceRecognitionData.storedFaceImageObjectIds[phoneNumber] =
-                                                image.objectId
-                                        }
-                                    }
-                                }
-                                if (isFaceRequired && (
-                                            (isSelf && ChaoxingHttpClient.instance!!.phoneNumber !in faceRecognitionData.faceImageObjectIds.keys) ||
-                                                    otherUserSessionList.any { it != null && it.phoneNumber !in faceRecognitionData.faceImageObjectIds.keys }
-                                            )
-                                )
-                                    isFaceImageCaptured = true
-                                else startSigningWithSelectedLocation()
-                            }
-                        }
-                    }
-                    AnimatedVisibility(
-                        isFaceImageCaptured, enter = slideInHorizontally(
-                            initialOffsetX = { it },
-                            animationSpec = tween(300)
-                        ),
-                        exit = slideOutHorizontally(
-                            animationSpec = tween(400),
-                            targetOffsetX = { (it * 1.5).toInt() }
-                        )
-                    ) {
-                        FaceRecognitionComponent(
-                            mutableListOf<Pair<String, String>>().apply {
-                                if (isSelfForSign && !faceRecognitionData.faceImageObjectIds.containsKey(
-                                        ChaoxingHttpClient.instance!!.phoneNumber
-                                    )
-                                ) add(ChaoxingHttpClient.instance!!.phoneNumber to ChaoxingHttpClient.instance!!.name)
-                                otherUserSessionForSignList.forEach {
-                                    if (it != null && !faceRecognitionData.faceImageObjectIds.containsKey(
-                                            it.phoneNumber
-                                        )
-                                    ) add(it.phoneNumber to it.name)
-                                }
-                            }, onCancel = {
-                                isSigning.value = false
-                                isFaceImageCaptured = false
-                            }) { bitmaps, isUseProfileImage ->
-                            bitmaps.forEach { (string, bitmap) ->
-                                faceRecognitionData.setStatus(
-                                    if (isUseProfileImage) FaceRecognitionImageStatus.UseProfileImage
-                                    else FaceRecognitionImageStatus.NewImageAdded,
-                                    string,
-                                    otherUserSessionForSignList
-                                )
-                                faceRecognitionData.capturedBitmaps[string] = bitmap
-                                if (!isUseProfileImage) {
-                                    faceRecognitionData.newImagePhones.add(string)
-                                }
-                            }
-                            startSigningWithSelectedLocation()
-                            isFaceImageCaptured = false
-                        }
-                    }
-                    AnimatedVisibility(
-                        isGetLocation,
-                        enter =
-                            slideInHorizontally(
-                                initialOffsetX = { it },
-                                animationSpec = tween(300)
-                            ) + fadeIn(
-                                animationSpec = tween(300)
-                            ),
-                        exit =
-                            slideOutHorizontally(
-                                animationSpec = tween(300),
-                                targetOffsetX = { it }) +
-                                    fadeOut(animationSpec = tween(300)),
-                        modifier = Modifier.zIndex(1f)
-                    ) {
-                        BackHandler(isGetLocation) {
-                            isSigning.value = false
-                            isGetLocation = false
-                        }
-                        GetLocationComponent(
-                            signInfo,
-                            classId = destination.classId,
-                            confirmButtonText = {
-                                Text("签到")
-                            }) { result ->
-                            isGetLocation = false
-                            selectedLocation = result
-                            signedLocation = result
-                            signHandler.startSigning(
-                                result,
-                                isSelfForSign,
-                                otherUserSessionForSignList,
-                                coroutineScope
-                            )
-                        }
-                    }
-                } else {
-                    CenterCircularProgressIndicator()
                 }
             }
         }
+
+        SignFaceCaptureOverlay(
+            isVisible = isFaceImageCaptured,
+            isSelfForSign = isSelfForSign,
+            otherUserSessions = otherUserSessionForSignList,
+            faceRecognitionData = faceRecognitionData,
+            onCancel = {
+                isSigning.value = false
+                isFaceImageCaptured = false
+            },
+            onCaptured = {
+                startSigningWithSelectedLocation()
+                isFaceImageCaptured = false
+            }
+        )
+
+        SignLocationPickerOverlay(
+            isVisible = isGetLocation,
+            classId = destination.classId,
+            locationInfo = payload.signInfo,
+            confirmButtonText = "签到",
+            onCancel = {
+                isSigning.value = false
+                isGetLocation = false
+            },
+            onLocationSelected = { result ->
+                isGetLocation = false
+                selectedLocation = result
+                signedLocation = result
+                signHandler.startSigning(
+                    result,
+                    isSelfForSign,
+                    otherUserSessionForSignList,
+                    coroutineScope
+                )
+            }
+        )
     }
 }

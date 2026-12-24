@@ -20,12 +20,7 @@ import com.baidu.mapapi.map.Marker
 import com.baidu.mapapi.map.MarkerOptions
 import com.baidu.mapapi.map.TitleOptions
 import com.baidu.mapapi.model.LatLng
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
-import org.aquamarine5.brainspark.chaoxingsignfaker.data.location.LocationRepository
 import org.aquamarine5.brainspark.chaoxingsignfaker.datastore.ChaoxingLocation
-import org.aquamarine5.brainspark.chaoxingsignfaker.entity.ChaoxingLocationSignEntity
 
 fun BaiduMap.addOrUpdateLocationMarker(
     marker: Marker?,
@@ -71,7 +66,6 @@ const val MARKER_TITLE_FONT_SIZE = 30
 fun markerTitleOptions(text: String): TitleOptions =
     TitleOptions().text(text).titleFontSize(MARKER_TITLE_FONT_SIZE)
 
-
 fun updateMarkerTitlesVisibility(
     favoriteLocationMarkers: List<Marker>,
     lastSignedLocationMarker: Marker?,
@@ -112,17 +106,4 @@ fun Context.createBitmapDescriptorFromVector(
         drawable.draw(canvas)
     }
     return BitmapDescriptorFactory.fromBitmap(bitmap)
-}
-
-fun ChaoxingLocationSignEntity.saveSelectedLocation(
-    context: Context,
-    classId: Int,
-    coroutineScope: CoroutineScope,
-    onLocationChanged: (ChaoxingLocationSignEntity?) -> Unit
-) {
-    onLocationChanged(this)
-    coroutineScope.launch(Dispatchers.IO) {
-        LocationRepository(context.chaoxingDataStore)
-            .saveClassSelectedLocation(classId, this@saveSelectedLocation)
-    }
 }
