@@ -2,17 +2,13 @@
 
 > 分支：`fix/known-bugs`（基于 `main`）  
 > 来源清单：[docs/KNOWN_BUGS.md](./docs/KNOWN_BUGS.md)  
-> 范围说明：当前环境无人脸识别测试条件，**暂不处理人脸识别相关缺陷**（即 `KNOWN_BUGS.md` 中的 `#1`、`#2`、`F1`–`F3`）；本清单追踪其余所有非人脸已知缺陷（`#3`–`#14`）。
+> 范围说明：当前环境无人脸识别测试条件，**所有人脸识别相关缺陷已统一迁入搁置目录 [docs/deferred/FACE_RECOGNITION_BUGS.md](./docs/deferred/FACE_RECOGNITION_BUGS.md)**；本清单追踪其余所有非人脸已知缺陷（`#3`–`#14`）。
 
 ---
 
-## 延后项（人脸识别相关，暂不修复）
+## 搁置项（已迁至 `docs/deferred/`）
 
-- `KNOWN_BUGS #1` [P1]：`UserSettingsDialog` 拍照返回后人脸照片区重置折叠，导致照片无法自动进入裁剪/上传且草稿丢失
-- `KNOWN_BUGS #2` [P1]：克隆登录场景下，`OtherUserSelectorComponent` 的人脸状态图标与用户行下标错位
-- `KNOWN_BUGS F1` [P1]：上传前 `.remove()` 移除 `capturedBitmaps`，导致保存新拍人脸照片弹窗失效与重试失败
-- `KNOWN_BUGS F2` [P2]：`SignFaceCaptureOverlay` 外层 `BackHandler` 被内层无条件 `BackHandler` 遮蔽
-- `KNOWN_BUGS F3` [P3]：人脸使用统计与保存弹窗的 `runCatching` 未传播 `CancellationException`
+- 详见 [docs/deferred/FACE_RECOGNITION_BUGS.md](./docs/deferred/FACE_RECOGNITION_BUGS.md)（原 `KNOWN_BUGS.md` `#1`、`#2`、`F1`–`F3`）
 
 ---
 
