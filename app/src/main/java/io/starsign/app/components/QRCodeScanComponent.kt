@@ -32,7 +32,9 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -42,6 +44,7 @@ import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.RichTooltip
 import androidx.compose.material3.Text
 import androidx.compose.material3.TooltipAnchorPosition
@@ -57,6 +60,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -78,14 +83,20 @@ import com.google.mlkit.vision.barcode.BarcodeScannerOptions
 import com.google.mlkit.vision.barcode.BarcodeScanning
 import com.google.mlkit.vision.barcode.common.Barcode
 import com.google.mlkit.vision.common.InputImage
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import io.starsign.app.R
 import io.starsign.app.data.settings.AppTooltipKey
 import io.starsign.app.data.settings.TooltipRepository
 import io.starsign.app.utilities.LocalSnackbarHostState
 import io.starsign.app.utilities.chaoxingDataStore
+import io.starsign.app.utilities.decodePhotoBitmap
 import io.starsign.app.utilities.displaySnackbar
+import io.starsign.app.utilities.openAppPermissionSettings
+import io.starsign.app.utilities.scaleDownToMaxDimension
 import io.starsign.app.utilities.snackbarReport
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -99,13 +110,16 @@ fun QRCodeScanComponent(
     content: @Composable BoxScope.() -> Unit
 ) {
     val coroutineScope = rememberCoroutineScope()
-    val cameraPermission = rememberPermissionState(android.Manifest.permission.CAMERA)
+    val context = LocalContext.current
+    var hasRequestedPermission by rememberSaveable { mutableStateOf(false) }
+    val cameraPermission = rememberPermissionState(android.Manifest.permission.CAMERA) {
+        hasRequestedPermission = true
+    }
     val hapticFeedback = LocalHapticFeedback.current
     val snackbarHostState = LocalSnackbarHostState.current
     val latestOnScanResult by rememberUpdatedState(onScanResult)
 
     if (cameraPermission.status == PermissionStatus.Granted) {
-        val context = LocalContext.current
         val appContext = remember(context) { context.applicationContext }
         val tooltipRepository = remember(context) { TooltipRepository(context.chaoxingDataStore) }
         val lifecycleOwner = LocalLifecycleOwner.current
@@ -141,48 +155,97 @@ fun QRCodeScanComponent(
             }
         }
 
-        // 相册选图识别使用独立短生命周期 BarcodeScanner，避免与相机绑定生命周期相互关闭冲突。
+        // 相册选图在 IO 线程降采样解码后再交给短生命周期 BarcodeScanner，避免主线程 ANR/OOM 及与相机分析器关闭冲突。
         val photoPickerLauncher = rememberLauncherForActivityResult(
             contract = ActivityResultContracts.PickVisualMedia()
         ) { uri: Uri? ->
             if (uri == null || !isComponentActive.get()) return@rememberLauncherForActivityResult
-            val galleryScanner = createQrCodeScanner()
-            runCatching {
-                val inputImage = InputImage.fromFilePath(appContext, uri)
-                galleryScanner.process(inputImage)
-                    .addOnSuccessListener { barcodes ->
-                        if (!isComponentActive.get()) return@addOnSuccessListener
-                        if (barcodes.isNotEmpty()) {
-                            latestOnScanResult(barcodes[0])
-                        } else {
-                            hapticFeedback.performHapticFeedback(HapticFeedbackType.Reject)
-                            snackbarHostState.displaySnackbar(
-                                "未能识别出二维码",
-                                coroutineScope
-                            )
+            coroutineScope.launch {
+                val decodeResult = runCatching {
+                    withContext(Dispatchers.IO) {
+                        val decoded = appContext.contentResolver.decodePhotoBitmap(uri)
+                            ?.scaleDownToMaxDimension()
+                        if (decoded != null && (!isActive || !isComponentActive.get())) {
+                            if (!decoded.isRecycled) decoded.recycle()
+                            return@withContext null
                         }
+                        decoded
                     }
-                    .addOnFailureListener {
-                        if (!isComponentActive.get()) return@addOnFailureListener
-                        it.snackbarReport(
+                }
+                val decodedBitmap = decodeResult.getOrElse { throwable ->
+                    if (throwable is CancellationException) throw throwable
+                    if (isComponentActive.get()) {
+                        throwable.snackbarReport(
                             snackbarHostState,
                             coroutineScope,
                             "无法处理选中的图片",
                             hapticFeedback
                         )
                     }
-                    .addOnCompleteListener {
-                        runCatching { galleryScanner.close() }
+                    return@launch
+                }
+                if (decodedBitmap == null) {
+                    if (isComponentActive.get()) {
+                        hapticFeedback.performHapticFeedback(HapticFeedbackType.Reject)
+                        snackbarHostState.displaySnackbar("无法读取选中的图片", coroutineScope)
                     }
-            }.onFailure {
-                runCatching { galleryScanner.close() }
-                if (!isComponentActive.get()) return@onFailure
-                it.snackbarReport(
-                    snackbarHostState,
-                    coroutineScope,
-                    "无法处理选中的图片",
-                    hapticFeedback
-                )
+                    return@launch
+                }
+
+                if (!isComponentActive.get()) {
+                    if (!decodedBitmap.isRecycled) decodedBitmap.recycle()
+                    return@launch
+                }
+
+                val galleryScanner = createQrCodeScanner()
+                val isCleanedUp = AtomicBoolean(false)
+                fun cleanupResources() {
+                    if (isCleanedUp.compareAndSet(false, true)) {
+                        runCatching { galleryScanner.close() }
+                        if (!decodedBitmap.isRecycled) {
+                            decodedBitmap.recycle()
+                        }
+                    }
+                }
+
+                runCatching {
+                    val inputImage = InputImage.fromBitmap(decodedBitmap, 0)
+                    galleryScanner.process(inputImage)
+                        .addOnSuccessListener { barcodes ->
+                            if (!isComponentActive.get()) return@addOnSuccessListener
+                            if (barcodes.isNotEmpty()) {
+                                latestOnScanResult(barcodes[0])
+                            } else {
+                                hapticFeedback.performHapticFeedback(HapticFeedbackType.Reject)
+                                snackbarHostState.displaySnackbar(
+                                    "未能识别出二维码",
+                                    coroutineScope
+                                )
+                            }
+                        }
+                        .addOnFailureListener {
+                            if (!isComponentActive.get()) return@addOnFailureListener
+                            it.snackbarReport(
+                                snackbarHostState,
+                                coroutineScope,
+                                "无法处理选中的图片",
+                                hapticFeedback
+                            )
+                        }
+                        .addOnCompleteListener {
+                            cleanupResources()
+                        }
+                }.onFailure { throwable ->
+                    cleanupResources()
+                    if (throwable is CancellationException) throw throwable
+                    if (!isComponentActive.get()) return@onFailure
+                    throwable.snackbarReport(
+                        snackbarHostState,
+                        coroutineScope,
+                        "无法处理选中的图片",
+                        hapticFeedback
+                    )
+                }
             }
         }
 
@@ -361,6 +424,8 @@ fun QRCodeScanComponent(
             content()
         }
     } else {
+        val isPermanentlyDenied =
+            hasRequestedPermission && !cameraPermission.status.shouldShowRationale
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -368,17 +433,34 @@ fun QRCodeScanComponent(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center
         ) {
-            val text = if (cameraPermission.status.shouldShowRationale) {
-                "相机权限已拒绝，点击按钮再次请求"
-            } else {
-                "相机权限已被禁止"
+            val text = when {
+                cameraPermission.status.shouldShowRationale -> "相机权限已拒绝，点击按钮再次请求"
+                isPermanentlyDenied -> "相机权限已被禁止，请前往系统设置开启"
+                else -> "需要相机权限以扫描二维码"
             }
             Text(text = text)
-            Button(onClick = {
-                hapticFeedback.performHapticFeedback(HapticFeedbackType.ContextClick)
-                cameraPermission.launchPermissionRequest()
-            }) {
-                Text("点击获取权限")
+            Spacer(modifier = Modifier.height(8.dp))
+            if (isPermanentlyDenied) {
+                Button(onClick = {
+                    hapticFeedback.performHapticFeedback(HapticFeedbackType.ContextClick)
+                    context.openAppPermissionSettings()
+                }) {
+                    Text("前往系统设置")
+                }
+                Spacer(modifier = Modifier.height(8.dp))
+                OutlinedButton(onClick = {
+                    hapticFeedback.performHapticFeedback(HapticFeedbackType.ContextClick)
+                    cameraPermission.launchPermissionRequest()
+                }) {
+                    Text("再次请求权限")
+                }
+            } else {
+                Button(onClick = {
+                    hapticFeedback.performHapticFeedback(HapticFeedbackType.ContextClick)
+                    cameraPermission.launchPermissionRequest()
+                }) {
+                    Text("点击获取权限")
+                }
             }
         }
     }

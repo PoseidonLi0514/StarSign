@@ -155,6 +155,30 @@ fun OtherUserSelectorComponent(
                 null
             )
         }
+        var isAnyRetrying by remember { mutableStateOf(false) }
+        val isSignBusy = isSigning.value || isAnyRetrying
+
+        fun launchRetrySign(
+            index: Int,
+            session: ChaoxingOtherUserSession,
+            bypassChecking: Boolean
+        ): Boolean {
+            if (isSigning.value || isAnyRetrying) return false
+            isAnyRetrying = true
+            onMarkRetrying(index + 1)
+            coroutineScope.launch {
+                try {
+                    runCatching {
+                        onRetrySignAction(index, session, bypassChecking)
+                    }.onFailure {
+                        if (it is CancellationException) throw it
+                    }
+                } finally {
+                    isAnyRetrying = false
+                }
+            }
+            return true
+        }
 
         @OnlyAppDevelopedMode
         var inspectingFaceImagePhoneNumber by remember { mutableStateOf<String?>(null) }
@@ -183,19 +207,30 @@ fun OtherUserSelectorComponent(
                         signUserList[repairedIndex] = repairedSession
                         onClearObsoleteSession(repairedIndex + 1)
                         if (hasSignRealtimeParameter) {
+                            snackbarHost.displaySnackbar(
+                                "用户 ${repairedSession.name} 已成功修复",
+                                coroutineScope
+                            )
                             repairedSessionForRetry = repairedIndex to repairedSession
                         } else {
                             repairSessionIndex = null
-                            onMarkRetrying(repairedIndex + 1)
-                            coroutineScope.launch {
-                                onRetrySignAction(repairedIndex, repairedSession, false)
-                            }
+                            val started = launchRetrySign(repairedIndex, repairedSession, false)
+                            snackbarHost.displaySnackbar(
+                                if (started) {
+                                    "用户 ${repairedSession.name} 已成功修复"
+                                } else {
+                                    "用户 ${repairedSession.name} 已修复，当前正在签到请稍后手动重试"
+                                },
+                                coroutineScope
+                            )
                         }
                     },
                     onRetryRequest = { retryIndex, retrySession ->
-                        onMarkRetrying(retryIndex + 1)
-                        coroutineScope.launch {
-                            onRetrySignAction(retryIndex, retrySession, false)
+                        if (!launchRetrySign(retryIndex, retrySession, false)) {
+                            snackbarHost.displaySnackbar(
+                                "当前正在签到，请稍后手动重试 ${retrySession.name}",
+                                coroutineScope
+                            )
                         }
                     }
                 )
@@ -232,22 +267,13 @@ fun OtherUserSelectorComponent(
                     Text("关闭")
                 }
             }, dismissButton = {
-                var isIgnoreExceptionSigning by remember { mutableStateOf(false) }
                 Button(onClick = {
                     hapticFeedback.performHapticFeedback(HapticFeedbackType.ContextClick)
-                    coroutineScope.launch {
-                        isIgnoreExceptionSigning = true
-                        val data = ignoreExceptionUserIndex!!
+                    val data = ignoreExceptionUserIndex ?: return@Button
+                    if (launchRetrySign(data.first, data.second, true)) {
                         ignoreExceptionUserIndex = null
-                        onMarkRetrying(data.first + 1)
-                        onRetrySignAction(
-                            data.first,
-                            data.second,
-                            true
-                        )
-                        isIgnoreExceptionSigning = false
                     }
-                }, enabled = isIgnoreExceptionSigning.not()) {
+                }, enabled = isSignBusy.not()) {
                     Text("强制重试签到")
                 }
             })
@@ -351,16 +377,27 @@ fun OtherUserSelectorComponent(
 
         var isDatastoreLoadReady by remember { mutableStateOf(false) }
         LaunchedEffect(Unit) {
-            val datastore = withContext(Dispatchers.IO) {
-                context.chaoxingDataStore.data.first()
+            val clonePhoneNumber = if (isCloneSession) {
+                ChaoxingHttpClient.cloneInstance?.phoneNumber
+            } else {
+                null
+            }
+            val (datastore, data, sortedSessions) = withContext(Dispatchers.IO) {
+                val loaded = context.chaoxingDataStore.data.first()
+                val filtered = loaded.otherUsersList.filter {
+                    it.phoneNumber != loaded.loginSession.phoneNumber
+                }
+                val sorted = if (clonePhoneNumber != null) {
+                    filtered.sortedBy { it.phoneNumber != clonePhoneNumber }
+                } else {
+                    filtered
+                }
+                Triple(loaded, filtered, sorted)
             }
             tagEntities = datastore.tagsLibraryList
             selfPhoneNumber = datastore.loginSession.phoneNumber
             isIgnoreAllConsistentDeviceCodeComponents =
                 datastore.preferences.isIgnoreAllConsistentDeviceCodeComponents
-            val data = datastore.otherUsersList.filter {
-                it.phoneNumber != datastore.loginSession.phoneNumber
-            }
             if (faceRecognitionData?.imageIconList?.value?.isEmpty() == true) {
                 faceRecognitionData.imageIconList.value = buildList {
                     add(
@@ -376,16 +413,6 @@ fun OtherUserSelectorComponent(
                         )
                     }
                 }
-            }
-            val sortedSessions = if (isCloneSession) {
-                val clonePhoneNumber = ChaoxingHttpClient.cloneInstance?.phoneNumber
-                if (clonePhoneNumber != null) {
-                    data.sortedBy { it.phoneNumber != clonePhoneNumber }
-                } else {
-                    data
-                }
-            } else {
-                data
             }
             signUserList.clear()
             signUserList.addAll(sortedSessions)
@@ -409,6 +436,7 @@ fun OtherUserSelectorComponent(
         }
 
         fun performSign() {
+            if (isSignBusy) return
             if (!userSelections.any { it }) {
                 hapticFeedback.performHapticFeedback(HapticFeedbackType.Reject)
                 snackbarHost.displaySnackbar("请选择要签到的用户", coroutineScope)
@@ -591,15 +619,23 @@ fun OtherUserSelectorComponent(
                     }
                     OtherUserSelectionList(
                         rows = rows,
-                        isEnabled = !isSigning.value,
+                        isEnabled = isSignBusy.not(),
                         onCheckedChange = { i, checked ->
-                            if (isSigning.value) return@OtherUserSelectionList
+                            if (isSignBusy) return@OtherUserSelectionList
                             onSelectionsChange(UserSelectionChange.Set(i, checked))
                         },
                         onPositioned = { i, coordinates -> userRowCoordinates[i] = coordinates },
-                        onInspect = { inspectingFaceImagePhoneNumber = rows[it].id ?: self.phoneNumber },
+                        onInspect = if (isDevelopedMode) {
+                            { inspectingFaceImagePhoneNumber = rows[it].id ?: self.phoneNumber }
+                        } else {
+                            null
+                        },
                         onInspectFailed = { inspectedFailedFaceImagePhoneNumber = rows[it].id ?: self.phoneNumber },
-                        onRepair = { repairSessionIndex = it - 1 },
+                        onRepair = {
+                            if (!isSignBusy) {
+                                repairSessionIndex = it - 1
+                            }
+                        },
                         avatarModel = { i ->
                             if (i == 0) {
                                 var selfAvatarModel by remember {
@@ -645,7 +681,6 @@ fun OtherUserSelectorComponent(
                                 val index = i - 1
                                 val session = signUserList[index]
                                 val status = signStatuses.getOrNull(i) ?: ChaoxingSignStatus()
-                                var isRetrying by remember { mutableStateOf(false) }
                                 val isSessionObsolete =
                                     session.isObsoleteSession || status.isObsoleteSession
                                 SignResultCard(
@@ -654,26 +689,18 @@ fun OtherUserSelectorComponent(
                                     else ({
                                         if (status.isBypassCheckingRequired) {
                                             ignoreExceptionUserIndex = index to session
-                                        } else if (isRetrying.not()) {
-                                            isRetrying = true
-                                            onMarkRetrying(i)
-                                            coroutineScope.launch {
-                                                try {
-                                                    runCatching { onRetrySignAction(index, session, false) }
-                                                        .onFailure { if (it is CancellationException) throw it }
-                                                } finally {
-                                                    isRetrying = false
-                                                }
-                                            }
+                                        } else {
+                                            launchRetrySign(index, session, false)
                                         }
-                                    })
+                                    }),
+                                    isRetryEnabled = isSignBusy.not()
                                 )
                             }
                         }
                     )
                 }
 
-                val isSignActionEnabled = isSigning.value.not() && isDatastoreLoadReady
+                val isSignActionEnabled = isSignBusy.not() && isDatastoreLoadReady
                 Button(
                     onClick = { performSign() },
                     modifier = Modifier.fillMaxWidth(),
@@ -683,7 +710,7 @@ fun OtherUserSelectorComponent(
                 }
                 Spacer(modifier = Modifier.height(12.dp))
             }
-            val isFabSignEnabled = isSigning.value.not() && isDatastoreLoadReady
+            val isFabSignEnabled = isSignBusy.not() && isDatastoreLoadReady
             AnimatedVisibility(
                 visible = showFab,
                 enter = fadeIn() + scaleIn(),

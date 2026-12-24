@@ -223,4 +223,48 @@ class AppExternalEventTest {
         assertEquals(listOf(2L), openedSettings)
         assertTrue(queue.pendingEvents.isEmpty())
     }
+
+    @Test
+    fun restoresQueueWithoutReplayingConsumedLaunchIntentAndPreservesPendingEvents() {
+        val launchRequest = ExternalSignRequest(101, 202L, 303, 404L, "qrcode", "计算机网络")
+
+        // 首次冷启动：无 savedInstanceState，应入队启动 Intent
+        val freshQueue = restoreOrInitializeExternalEventQueue(
+            hasSavedState = false,
+            savedQueueJson = null,
+            enqueueInitialIntent = { enqueueOpenSign(launchRequest).enqueueOpenExternalQuerySetting() }
+        )
+        assertEquals(2, freshQueue.pendingEvents.size)
+
+        // 消费完第一条后发生旋转：第二条待处理事件必须保留，且不重放启动 Intent
+        val afterConsumeFirst = freshQueue.consume(freshQueue.pendingEvents.first().id)
+        val savedMidJson = afterConsumeFirst.encodeToJson()
+        val restoredMid = restoreOrInitializeExternalEventQueue(
+            hasSavedState = true,
+            savedQueueJson = savedMidJson,
+            enqueueInitialIntent = { throw AssertionError("状态恢复时不应重新解析启动 Intent") }
+        )
+        assertEquals(1, restoredMid.pendingEvents.size)
+        assertTrue(restoredMid.pendingEvents.single() is AppExternalEvent.OpenExternalQuerySetting)
+        assertEquals(2L, restoredMid.pendingEvents.single().id)
+
+        // 全部消费后再旋转：队列保持为空，且后续 onNewIntent 序号继续递增不撞号
+        val emptySavedJson = restoredMid.consume(2L).encodeToJson()
+        val restoredEmpty = restoreOrInitializeExternalEventQueue(
+            hasSavedState = true,
+            savedQueueJson = emptySavedJson,
+            enqueueInitialIntent = { throw AssertionError("已消费的启动 Intent 不应重放") }
+        )
+        assertTrue(restoredEmpty.pendingEvents.isEmpty())
+        val afterNewIntent = restoredEmpty.enqueueOpenSign(launchRequest)
+        assertEquals(listOf(3L), afterNewIntent.pendingEvents.map { it.id })
+
+        // 损坏 JSON 恢复兜底为空队列，同样不重放启动 Intent
+        val corruptedRestore = restoreOrInitializeExternalEventQueue(
+            hasSavedState = true,
+            savedQueueJson = "{not-valid-json",
+            enqueueInitialIntent = { throw AssertionError("不应重放启动 Intent") }
+        )
+        assertTrue(corruptedRestore.pendingEvents.isEmpty())
+    }
 }

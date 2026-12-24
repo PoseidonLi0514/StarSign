@@ -105,7 +105,7 @@ fun StarSignApp(
     var autoUpdateState by rememberSaveable(stateSaver = StartupAutoUpdateStateSaver) {
         mutableStateOf(StartupAutoUpdateState())
     }
-    var pendingExternalQueryTipsEventId by remember { mutableStateOf<Long?>(null) }
+    var pendingExternalQueryTipsEventId by rememberSaveable { mutableStateOf<Long?>(null) }
 
     val startDestination = startupOutcome?.startDestination
 

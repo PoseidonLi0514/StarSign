@@ -9,6 +9,7 @@ package io.starsign.app.api
 import android.content.Context
 import com.alibaba.fastjson2.JSONArray
 import com.alibaba.fastjson2.JSONObject
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl.Companion.toHttpUrl
@@ -93,6 +94,8 @@ object ChaoxingCourseHelper {
                     }
                     return@runCatching null
                 }
+        }.onFailure {
+            if (it is CancellationException) throw it
         }
     }
 
@@ -116,6 +119,8 @@ object ChaoxingCourseHelper {
                     }
                     return@runCatching null
                 }
+        }.onFailure {
+            if (it is CancellationException) throw it
         }
     }
 

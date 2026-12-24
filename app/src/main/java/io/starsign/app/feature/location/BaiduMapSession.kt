@@ -61,7 +61,9 @@ class BaiduMapSession(
     context: Context,
     config: BaiduMapSessionConfig = BaiduMapSessionConfig(),
     private val onLocationReceived: (BDLocation) -> Unit,
+    private val onLocationFailed: (locType: Int) -> Unit = {},
     private val onReverseGeoCodeResult: (ReverseGeoCodeResult) -> Unit,
+    private val onReverseGeoCodeFailed: () -> Unit = {},
     private val onMapClick: (LatLng) -> Unit,
     private val onMapPoiClick: (MapPoi) -> Unit,
     private val onFavoriteMarkerClick: (position: LatLng, label: String?, address: String?) -> Unit,
@@ -98,6 +100,7 @@ class BaiduMapSession(
     private var selectedMarker: Marker? = null
     private var lastSignedLocationMarker: Marker? = null
     private val favoriteLocationMarkers = mutableListOf<Marker>()
+    private val reverseGeoCodeGuard = ReverseGeoCodeRequestGuard()
 
     val hasSelectedMarker: Boolean
         get() = selectedMarker != null
@@ -117,11 +120,30 @@ class BaiduMapSession(
 
             override fun onGetReverseGeoCodeResult(result: ReverseGeoCodeResult?) {
                 if (isReleased) return
-                if (result == null || result.error != SearchResult.ERRORNO.NO_ERROR) {
-                    Log.w(TAG, "ReverseGeoCodeResult error: ${result?.error}")
-                    return
+                val isSuccess = result != null && result.error == SearchResult.ERRORNO.NO_ERROR
+                val resultLocation = result?.location
+                when (
+                    reverseGeoCodeGuard.onCallbackReceived(
+                        isSuccess = isSuccess,
+                        resultLatitude = resultLocation?.latitude,
+                        resultLongitude = resultLocation?.longitude
+                    )
+                ) {
+                    ReverseGeoCodeDecision.APPLY -> {
+                        if (result != null) {
+                            onReverseGeoCodeResult(result)
+                        }
+                    }
+
+                    ReverseGeoCodeDecision.FAIL -> {
+                        Log.w(TAG, "ReverseGeoCodeResult error: ${result?.error}")
+                        onReverseGeoCodeFailed()
+                    }
+
+                    ReverseGeoCodeDecision.IGNORE -> {
+                        Log.d(TAG, "Ignored stale ReverseGeoCodeResult: ${result?.error}")
+                    }
                 }
-                onReverseGeoCodeResult(result)
             }
         })
     }
@@ -132,6 +154,14 @@ class BaiduMapSession(
             Log.d(TAG, "onReceiveLocation: $location")
             runCatching { locationClient.stop() }
             if (isReleased) return
+            if (!isValidBaiduLocation(location.locType, location.latitude, location.longitude)) {
+                Log.w(
+                    TAG,
+                    "Ignored invalid BDLocation: locType=${location.locType}, lat=${location.latitude}, lng=${location.longitude}"
+                )
+                onLocationFailed(location.locType)
+                return
+            }
             mapView.map.setMyLocationData(
                 MyLocationData.Builder()
                     .accuracy(location.radius)
@@ -241,6 +271,7 @@ class BaiduMapSession(
 
     fun reverseGeoCode(position: LatLng, pageSize: Int? = null) {
         if (isReleased) return
+        reverseGeoCodeGuard.beginRequest(position.latitude, position.longitude)
         val option = ReverseGeoCodeOption()
             .location(position)
             .newVersion(1)
@@ -251,8 +282,14 @@ class BaiduMapSession(
         geoCoder.reverseGeoCode(option)
     }
 
+    fun cancelPendingReverseGeoCode() {
+        reverseGeoCodeGuard.invalidatePending()
+    }
+
     fun selectPosition(position: LatLng, animateZoom: Float? = null) {
         if (isReleased) return
+        // 新选点生效前使旧反地理编码失效，后续若该选点需要反地理编码会再登记新序号
+        reverseGeoCodeGuard.invalidatePending()
         selectedMarker = mapView.map.addOrUpdateLocationMarker(
             selectedMarker,
             position,

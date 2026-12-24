@@ -7,6 +7,7 @@
 package io.starsign.app
 
 import android.content.Intent
+import kotlinx.serialization.Serializable
 import io.starsign.app.entity.SignDestination
 import io.starsign.app.screen.GestureSignDestination
 import io.starsign.app.screen.GetLocationDestination
@@ -14,6 +15,7 @@ import io.starsign.app.screen.PasswordSignDestination
 import io.starsign.app.screen.PhotoSignDestination
 import io.starsign.app.screen.QRCodeSignDestination
 
+@Serializable
 data class ExternalSignRequest(
     val classId: Int?,
     val courseId: Long?,

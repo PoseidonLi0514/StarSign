@@ -20,6 +20,7 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -30,6 +31,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import com.google.mlkit.vision.barcode.common.Barcode
 import kotlinx.coroutines.CancellableContinuation
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -149,7 +151,7 @@ fun QRCodeSignScreen(
     val snackbarHost = LocalSnackbarHostState.current
     val appPreferences = LocalAppPreferences.current
     val isDevelopedMode = appPreferences.isDevelopedMode
-    val isAlwaysForceSign = appPreferences.isAlwaysForceSign
+    val latestAlwaysForceSign by rememberUpdatedState(appPreferences.isAlwaysForceSign)
     val hapticFeedback = LocalHapticFeedback.current
     val locationRepository = remember(context) { LocationRepository(context.chaoxingDataStore) }
     val tooltipRepository = remember(context) { TooltipRepository(context.chaoxingDataStore) }
@@ -221,6 +223,8 @@ fun QRCodeSignScreen(
             mutableStateOf<CancellableContinuation<ChaoxingQRCodeParseResult>?>(null)
         }
         var continuousJob by remember { mutableStateOf<Job?>(null) }
+        var avatarLoadJob by remember { mutableStateOf<Job?>(null) }
+        var pendingAutoSignAction by remember { mutableStateOf<(() -> Unit)?>(null) }
         var getQRCodeContinuation by remember {
             mutableStateOf<CancellableContinuation<ChaoxingQRCodeParseResult>?>(null)
         }
@@ -276,7 +280,7 @@ fun QRCodeSignScreen(
                 context = context,
                 signEndTime = destination.endTime,
                 isTargetSucceeded = signStateHolder::isTargetSucceeded,
-                hasAnySucceeded = signStateHolder::hasAnySucceeded,
+                hasAnySucceeded = locationTighteningTracker::isCurrentLocationConfirmedValid,
                 onEvent = { event ->
                     dispatchSignExecutionEvent(
                         event = event,
@@ -333,8 +337,9 @@ fun QRCodeSignScreen(
                         currentLocation = locationData,
                         tracker = locationTighteningTracker,
                         onInvalidateLocation = { locationData = null },
+                        isLocationRequired = isMapRequired,
                         onFailureExtra = { throwable ->
-                            if (throwable is ChaoxingQRCodeSigner.QRCodeExpiredException) {
+                            if (throwable is ChaoxingQRCodeSigner.QRCodeExpiredException && queueState.isActive) {
                                 expiredEnc = value.enc
                                 withContext(Dispatchers.Main) {
                                     reportQRCodeExpiredTips()
@@ -386,8 +391,9 @@ fun QRCodeSignScreen(
                         currentLocation = locationData,
                         tracker = locationTighteningTracker,
                         onInvalidateLocation = { locationData = null },
+                        isLocationRequired = isMapRequired,
                         onFailureExtra = { throwable ->
-                            if (throwable is ChaoxingQRCodeSigner.QRCodeExpiredException) {
+                            if (throwable is ChaoxingQRCodeSigner.QRCodeExpiredException && queueState.isActive) {
                                 expiredEnc = value.enc
                                 withContext(Dispatchers.Main) {
                                     reportQRCodeExpiredTips()
@@ -415,12 +421,12 @@ fun QRCodeSignScreen(
                             resolveOtherUserSignInput(
                                 client = otherClient,
                                 signInput = signInput,
-                                isAlwaysForceSign = isAlwaysForceSign,
+                                isAlwaysForceSign = latestAlwaysForceSign,
                                 isBypassChecking = bypassChecking
                             ),
                             signer.getSignInfo()
                         )
-                        if (!(isAlwaysForceSign || bypassChecking)) {
+                        if (!(latestAlwaysForceSign || bypassChecking)) {
                             otherSigner.checkSignStatusThrowException(context)
                         }
                         executeSignWithCaptcha(
@@ -456,6 +462,23 @@ fun QRCodeSignScreen(
             expiredEnc = null
             lastExpiredPromptTimeMs = 0L
             val executionPlan = signHandler.prepareExecutionPlan(isSelfForSign, signUserList)
+            if (staticParseResult != null) {
+                // 静态码无扫码界面，改走单次批量签到，遇过期立即中止避免 500ms 无限重试
+                queueState = queueState.copy(isActive = false, currentTarget = null)
+                isQRCodeScanning = false
+                isQRCodeScanPause.value = true
+                isQRCodeParsing.value = false
+                isQRCodeIllegal = false
+                continuousJob?.cancel()
+                continuousJob = signHandler.startSigning(
+                    value = staticParseResult,
+                    isSelf = isSelfForSign,
+                    otherUserSessionList = signUserList,
+                    coroutineScope = coroutineScope,
+                    executionPlan = executionPlan
+                )
+                return
+            }
             val targets = executionPlan.targets
             queueState = QRCodeContinuousQueueUiState(
                 isActive = true,
@@ -472,24 +495,33 @@ fun QRCodeSignScreen(
             isQRCodeScanPause.value = false
             isQRCodeParsing.value = false
             isQRCodeIllegal = false
-            isQRCodeScanning = staticParseResult == null
-            coroutineScope.launch(Dispatchers.IO) {
+            isQRCodeScanning = true
+            // 在主线程提前快照 session 列表，避免后台协程读取 Compose 状态；单飞取消旧头像加载任务
+            val targetSessionsSnapshot = targets.map { target ->
+                if (target == -1) null else signUserList.getOrNull(target)
+            }
+            val selfAvatarPic = currentUserEntity?.pic.orEmpty()
+            avatarLoadJob?.cancel()
+            avatarLoadJob = coroutineScope.launch(Dispatchers.IO) {
                 runCatching {
-                    val avatars = targets.map { target ->
-                        if (target == -1) {
-                            currentUserEntity?.pic.orEmpty()
+                    val avatars = targetSessionsSnapshot.map { session ->
+                        if (session == null) {
+                            selfAvatarPic
                         } else {
-                            val session = signUserList[target]!!
                             runCatching {
                                 session.getSessionPuid(context)?.let {
                                     ChaoxingAccountHelper.getAvatarUrl(it)
                                 }
+                            }.onFailure {
+                                if (it is CancellationException) throw it
                             }.getOrNull()
                         }
                     }
                     withContext(Dispatchers.Main) {
                         queueState = queueState.copy(avatars = avatars)
                     }
+                }.onFailure {
+                    if (it is CancellationException) throw it
                 }
             }
             continuousJob?.cancel()
@@ -498,29 +530,27 @@ fun QRCodeSignScreen(
                 otherUserSessionList = signUserList,
                 coroutineScope = coroutineScope,
                 getFreshEnc = {
-                    if (staticParseResult != null) {
-                        staticParseResult
-                    } else {
-                        var parseResult: ChaoxingQRCodeParseResult
-                        do {
-                            parseResult = latestEnc?.takeIf {
-                                it.enc == null || it.enc != expiredEnc
-                            } ?: suspendCancellableCoroutine { continuation ->
-                                encWaiter?.cancel()
-                                encWaiter = continuation
-                                continuation.invokeOnCancellation {
-                                    if (encWaiter == continuation) encWaiter = null
-                                }
+                    var parseResult: ChaoxingQRCodeParseResult
+                    do {
+                        parseResult = latestEnc?.takeIf {
+                            it.enc == null || it.enc != expiredEnc
+                        } ?: suspendCancellableCoroutine { continuation ->
+                            encWaiter?.cancel()
+                            encWaiter = continuation
+                            continuation.invokeOnCancellation {
+                                if (encWaiter == continuation) encWaiter = null
                             }
-                        } while (parseResult.enc != null && parseResult.enc == expiredEnc)
-                        parseResult
-                    }
+                        }
+                    } while (parseResult.enc != null && parseResult.enc == expiredEnc)
+                    parseResult
                 },
                 executionPlan = executionPlan
             )
         }
 
         fun closeQRScanning() {
+            avatarLoadJob?.cancel()
+            avatarLoadJob = null
             if (queueState.isActive) {
                 continuousJob?.cancel()
                 continuousJob = null
@@ -633,7 +663,10 @@ fun QRCodeSignScreen(
                             OldSignVersionWarningTips()
                         }
                         if (payload.signOutData != null) {
-                            SignOutRedirectTips(payload.signOutData) { navToOtherSign(it) }
+                            SignOutRedirectTips(
+                                payload.signOutData,
+                                isCloneSession = destination.isCloneSession
+                            ) { navToOtherSign(it) }
                         }
                         CommonCardTip(
                             R.drawable.ic_info,
@@ -664,7 +697,10 @@ fun QRCodeSignScreen(
                             locationData = locationData,
                             tooltipRepository = tooltipRepository,
                             isDisplayKeepScanningTips = isDisplayQRCodeKeepScanningNewFeatureTips,
-                            onReselectLocation = { isMapGetting = true }
+                            onReselectLocation = {
+                                pendingAutoSignAction = null
+                                isMapGetting = true
+                            }
                         )
                     }
                 ) { isSelf, otherUserSessionList, _ ->
@@ -680,7 +716,10 @@ fun QRCodeSignScreen(
                         )
                         when {
                             needsFaceCapture -> isFaceImageCaptured = true
-                            isMapRequired && locationData == null -> isMapGetting = true
+                            isMapRequired && locationData == null -> {
+                                pendingAutoSignAction = { beginQRContinuousSigning() }
+                                isMapGetting = true
+                            }
                             else -> beginQRContinuousSigning()
                         }
                     }
@@ -699,6 +738,7 @@ fun QRCodeSignScreen(
                 onCaptured = {
                     isFaceImageCaptured = false
                     if (isMapRequired && locationData == null) {
+                        pendingAutoSignAction = { beginQRContinuousSigning() }
                         isMapGetting = true
                     } else {
                         beginQRContinuousSigning()
@@ -716,13 +756,19 @@ fun QRCodeSignScreen(
                     classId = destination.classId,
                     confirmButtonText = "设置",
                     onCancel = {
-                        isSigning.value = false
+                        val hadPendingSign = pendingAutoSignAction != null
+                        pendingAutoSignAction = null
+                        if (hadPendingSign) {
+                            isSigning.value = false
+                        }
                         isMapGetting = false
                     },
                     onLocationSelected = { selected ->
                         locationData = selected
                         isMapGetting = false
-                        beginQRContinuousSigning()
+                        val pendingAction = pendingAutoSignAction
+                        pendingAutoSignAction = null
+                        pendingAction?.invoke()
                     }
                 )
                 QRCodeSignScanOverlay(

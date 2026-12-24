@@ -67,6 +67,13 @@ fun NavGraphBuilder.signGraph(navController: NavHostController) {
                 },
                 navToGroupDestination = {
                     navController.navigate(GroupListDestination(it))
+                },
+                onExitCloneSession = {
+                    navController.navigate(CourseListDestination(false)) {
+                        popUpTo(navController.graph.id) {
+                            inclusive = true
+                        }
+                    }
                 }
             )
         }

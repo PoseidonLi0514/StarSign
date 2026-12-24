@@ -9,6 +9,10 @@ package io.starsign.app.shell
 import android.content.Context
 import android.content.Intent
 import kotlinx.coroutines.CancellationException
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.decodeFromString
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 import io.starsign.app.ExternalSignEntry
 import io.starsign.app.ExternalSignRequest
 import io.starsign.app.api.ChaoxingCourseHelper
@@ -23,22 +27,32 @@ import io.starsign.app.utilities.requirePredictable
 /**
  * 外部 Intent 转换后的待处理事件，由冷启动 onCreate 与热启动 onNewIntent 统一入队消费。
  */
+@Serializable
 sealed interface AppExternalEvent {
     val id: Long
 
+    @Serializable
     data class OpenSign(
         override val id: Long,
         val request: ExternalSignRequest
     ) : AppExternalEvent
 
+    @Serializable
     data class OpenExternalQuerySetting(
         override val id: Long
     ) : AppExternalEvent
 }
 
+private val externalEventQueueJson = Json {
+    ignoreUnknownKeys = true
+    encodeDefaults = true
+}
+
 /**
- * 不可变外部事件队列：用递增序号区分重复到达的同类事件，消费后立即移除，确保单次生效。
+ * 不可变外部事件队列：用递增序号区分重复到达的同类事件，消费后立即移除，确保单次生效；
+ * 支持随 Activity 实例状态保存/恢复，防止配置变更或进程重建时重复消费启动 Intent 或丢失待处理事件。
  */
+@Serializable
 data class ExternalEventQueue(
     val pendingEvents: List<AppExternalEvent> = emptyList(),
     private val nextEventId: Long = 1L
@@ -56,6 +70,32 @@ data class ExternalEventQueue(
     fun consume(eventId: Long): ExternalEventQueue = copy(
         pendingEvents = pendingEvents.filterNot { it.id == eventId }
     )
+
+    fun encodeToJson(): String = externalEventQueueJson.encodeToString(this)
+
+    companion object {
+        fun decodeFromJson(raw: String?): ExternalEventQueue? {
+            if (raw.isNullOrBlank()) return null
+            return runCatching {
+                externalEventQueueJson.decodeFromString<ExternalEventQueue>(raw)
+            }.getOrNull()
+        }
+    }
+}
+
+/**
+ * 根据是否存在已保存的 Activity 状态决定恢复队列还是解析首次启动 Intent：
+ * - 首次创建（[hasSavedState] == false）：入队启动 Intent；
+ * - 状态恢复（[hasSavedState] == true）：恢复未消费事件与递增序号，不再重放已消费的启动 Intent。
+ */
+internal fun restoreOrInitializeExternalEventQueue(
+    hasSavedState: Boolean,
+    savedQueueJson: String?,
+    enqueueInitialIntent: ExternalEventQueue.() -> ExternalEventQueue
+): ExternalEventQueue = if (hasSavedState) {
+    ExternalEventQueue.decodeFromJson(savedQueueJson) ?: ExternalEventQueue()
+} else {
+    ExternalEventQueue().enqueueInitialIntent()
 }
 
 fun ExternalEventQueue.enqueueIntent(intent: Intent?): ExternalEventQueue {

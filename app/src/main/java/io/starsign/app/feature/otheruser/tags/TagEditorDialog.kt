@@ -13,6 +13,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.Icon
@@ -31,7 +33,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
@@ -116,7 +117,7 @@ internal fun TagEditorDialog(
         icon = { Icon(painterResource(R.drawable.ic_tags), null, Modifier.size(40.dp), MaterialTheme.colorScheme.primary) },
         title = { Text("管理标签") },
         text = { host ->
-            Column {
+            Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
                 NewTagForm(
                     name = draft.name,
                     color = draft.color,
@@ -127,7 +128,7 @@ internal fun TagEditorDialog(
                     onCreate = {
                         val submitted = draft
                         save(host, "创建标签失败") {
-                            onCreate(submitted.name, submitted.color?.toArgb()?.toLong() ?: TAG_COLOR_UNSPECIFIED, submitted.memberIds)
+                            onCreate(submitted.name, encodeTagColor(submitted.color), submitted.memberIds)
                             draft = TagDraft()
                         }
                     }

@@ -301,7 +301,13 @@ fun OtherUserScreen(
                 session = session,
                 pendingRetrySession = null,
                 onDismissRequest = { page.dismiss(dialog) },
-                onRepairSuccess = { _, _ -> page.dismiss(dialog) }
+                onRepairSuccess = { _, repairedSession ->
+                    page.dismiss(dialog)
+                    snackbarHost.displaySnackbar(
+                        "用户 ${repairedSession.name} 已成功修复",
+                        coroutineScope
+                    )
+                }
             )
         }
         is DialogState.Settings -> if (row != null && session != null) key(dialog.id) {
@@ -463,44 +469,53 @@ fun OtherUserScreen(
                     }
                 )
                 Spacer(modifier = Modifier.height(4.dp))
+                var isSubmittingLogin by remember { mutableStateOf(false) }
                 Button(onClick = {
+                    if (isSubmittingLogin) return@Button
+                    isSubmittingLogin = true
                     coroutineScope.launch {
-                        runCatching {
-                            ChaoxingHttpClient.checkSharedEntity(
-                                phoneNumber,
-                                password,
-                                context
-                            )
-                        }.onFailure {
-                            it.snackbarReport(
-                                dialogSnackbarHost,
-                                coroutineScope,
-                                "检查登录失败",
-                                hapticFeedback
-                            )
-                        }.onSuccess { entity ->
+                        try {
                             runCatching {
-                                ChaoxingOtherUserHelper.saveOtherUser(
-                                    context,
-                                    entity
+                                ChaoxingHttpClient.checkSharedEntity(
+                                    phoneNumber,
+                                    password,
+                                    context
                                 )
-                            }.onSuccess { result ->
-                                hapticFeedback.performHapticFeedback(HapticFeedbackType.Confirm)
-                                Toast.makeText(context, result.getResultTips(), Toast.LENGTH_SHORT)
-                                    .show()
-                                page.dismiss(DialogState.Input)
-                            }.onFailure { failure ->
-                                failure.snackbarReport(
+                            }.onFailure {
+                                it.snackbarReport(
                                     dialogSnackbarHost,
                                     coroutineScope,
-                                    "保存用户失败",
+                                    "检查登录失败",
                                     hapticFeedback
                                 )
-                                page.dismiss(DialogState.Input)
+                            }.onSuccess { entity ->
+                                runCatching {
+                                    ChaoxingOtherUserHelper.saveOtherUser(
+                                        context,
+                                        entity
+                                    )
+                                }.onSuccess { result ->
+                                    hapticFeedback.performHapticFeedback(HapticFeedbackType.Confirm)
+                                    Toast.makeText(context, result.getResultTips(), Toast.LENGTH_SHORT)
+                                        .show()
+                                    page.dismiss(DialogState.Input)
+                                }.onFailure { failure ->
+                                    // 保存失败时保留弹窗，让用户在 dialogSnackbarHost 看到错误并重试
+                                    failure.snackbarReport(
+                                        dialogSnackbarHost,
+                                        coroutineScope,
+                                        "保存用户失败",
+                                        hapticFeedback
+                                    )
+                                }
                             }
+                        } finally {
+                            isSubmittingLogin = false
                         }
                     }
-                }, modifier = Modifier.fillMaxWidth()) { Text("添加") }
+                }, enabled = !isSubmittingLogin, modifier = Modifier.fillMaxWidth()) {
+                    Text(if (isSubmittingLogin) "添加中..." else "添加")
+                }
             }
         })
     }
@@ -531,12 +546,17 @@ fun OtherUserScreen(
                     Text("链接")
                 }, singleLine = true)
                 Spacer(modifier = Modifier.height(6.dp))
+                var isImportingLink by remember { mutableStateOf(false) }
+                var isSharingLink by remember { mutableStateOf(false) }
                 Row {
                     IconButton(onClick = {
-                        val result =
-                            context.getSystemService(ClipboardManager::class.java)?.primaryClip?.getItemAt(
-                                0
-                            )?.text
+                        val clip =
+                            context.getSystemService(ClipboardManager::class.java)?.primaryClip
+                        val result = if (clip != null && clip.itemCount > 0) {
+                            clip.getItemAt(0).text
+                        } else {
+                            null
+                        }
                         if (result.isNullOrEmpty()) {
                             hapticFeedback.performHapticFeedback(HapticFeedbackType.Reject)
                             Toast.makeText(context, "读取剪切板失败", Toast.LENGTH_SHORT).show()
@@ -548,6 +568,7 @@ fun OtherUserScreen(
                         Icon(painterResource(R.drawable.ic_clipboard_copy), null)
                     }
                     FilledTonalButton(onClick = {
+                        if (isImportingLink) return@FilledTonalButton
                         if (inputUrl.isNotBlank()) {
                             val sharedEntity = runCatching {
                                 ChaoxingOtherUserSharedEntity.parseFromShareText(inputUrl)
@@ -557,37 +578,42 @@ fun OtherUserScreen(
                                 Toast.makeText(context, "链接格式错误", Toast.LENGTH_SHORT).show()
                                 return@FilledTonalButton
                             }
+                            isImportingLink = true
                             coroutineScope.launch {
-                                runCatching {
-                                    ChaoxingOtherUserHelper.saveOtherUser(
-                                        context,
-                                        sharedEntity
-                                    )
-                                }.onSuccess { result ->
-                                    hapticFeedback.performHapticFeedback(HapticFeedbackType.Confirm)
-                                    Toast.makeText(
-                                        context,
-                                        result.getResultTips(),
-                                        Toast.LENGTH_SHORT
-                                    )
-                                        .show()
-                                    inputUrl = ""
-                                    page.dismiss(DialogState.Link)
-                                }.onFailure { failure ->
-                                    failure.snackbarReport(
-                                        dialogSnackbarHost,
-                                        coroutineScope,
-                                        "导入失败",
-                                        hapticFeedback
-                                    )
-                                    page.dismiss(DialogState.Link)
+                                try {
+                                    runCatching {
+                                        ChaoxingOtherUserHelper.saveOtherUser(
+                                            context,
+                                            sharedEntity
+                                        )
+                                    }.onSuccess { result ->
+                                        hapticFeedback.performHapticFeedback(HapticFeedbackType.Confirm)
+                                        Toast.makeText(
+                                            context,
+                                            result.getResultTips(),
+                                            Toast.LENGTH_SHORT
+                                        )
+                                            .show()
+                                        inputUrl = ""
+                                        page.dismiss(DialogState.Link)
+                                    }.onFailure { failure ->
+                                        // 导入失败时保留弹窗，确保 dialogSnackbarHost 错误提示可见并可重试
+                                        failure.snackbarReport(
+                                            dialogSnackbarHost,
+                                            coroutineScope,
+                                            "导入失败",
+                                            hapticFeedback
+                                        )
+                                    }
+                                } finally {
+                                    isImportingLink = false
                                 }
                             }
                         } else {
                             hapticFeedback.performHapticFeedback(HapticFeedbackType.Reject)
                             Toast.makeText(context, "链接不能为空", Toast.LENGTH_SHORT).show()
                         }
-                    }, modifier = Modifier.weight(1f)) {
+                    }, enabled = !isImportingLink, modifier = Modifier.weight(1f)) {
                         Row(
                             horizontalArrangement = Arrangement.Center,
                             verticalAlignment = Alignment.CenterVertically
@@ -597,34 +623,54 @@ fun OtherUserScreen(
                                 contentDescription = "Add User"
                             )
                             Spacer(modifier = Modifier.width(8.dp))
-                            Text("从链接导入用户", fontSize = 16.sp)
+                            Text(if (isImportingLink) "导入中..." else "从链接导入用户", fontSize = 16.sp)
                         }
                     }
                 }
                 Spacer(modifier = Modifier.height(6.dp))
                 Button(onClick = {
-                    coroutineScope.launch {
-                        hapticFeedback.performHapticFeedback(HapticFeedbackType.ContextClick)
-                        context.startActivity(Intent.createChooser(Intent().apply {
-                            action = Intent.ACTION_SEND
-                            type = "text/plain"
-                            putExtra(
-                                Intent.EXTRA_TEXT,
-                                "${ChaoxingHttpClient.instance!!.name} 的用户数据链接：${
-                                    ChaoxingOtherUserHelper.getSharedUrl(
-                                        context,
-                                        importSharedEntity,
-                                        if (attachFacePhotos) selectedSharedFaceObjectIds else emptyList(),
-                                    )
-                                }，复制文本后打开 StarSign 导入即可将此账号添加并为他代签。"
-                            )
-                            putExtra(
-                                Intent.EXTRA_TITLE,
-                                "${ChaoxingHttpClient.instance!!.name} 的用户数据链接"
-                            )
-                        }, "分享自己的链接给他人"))
+                    if (isSharingLink) return@Button
+                    val currentClient = ChaoxingHttpClient.instance
+                    if (currentClient == null) {
+                        hapticFeedback.performHapticFeedback(HapticFeedbackType.Reject)
+                        dialogSnackbarHost.displaySnackbar("当前未登录，无法生成分享链接", coroutineScope)
+                        return@Button
                     }
-                }, modifier = Modifier.fillMaxWidth()) {
+                    isSharingLink = true
+                    coroutineScope.launch {
+                        try {
+                            hapticFeedback.performHapticFeedback(HapticFeedbackType.ContextClick)
+                            runCatching {
+                                val sharedUrl = ChaoxingOtherUserHelper.getSharedUrl(
+                                    context,
+                                    importSharedEntity,
+                                    if (attachFacePhotos) selectedSharedFaceObjectIds else emptyList(),
+                                )
+                                context.startActivity(Intent.createChooser(Intent().apply {
+                                    action = Intent.ACTION_SEND
+                                    type = "text/plain"
+                                    putExtra(
+                                        Intent.EXTRA_TEXT,
+                                        "${currentClient.name} 的用户数据链接：$sharedUrl，复制文本后打开 StarSign 导入即可将此账号添加并为他代签。"
+                                    )
+                                    putExtra(
+                                        Intent.EXTRA_TITLE,
+                                        "${currentClient.name} 的用户数据链接"
+                                    )
+                                }, "分享自己的链接给他人"))
+                            }.onFailure { throwable ->
+                                throwable.snackbarReport(
+                                    dialogSnackbarHost,
+                                    coroutineScope,
+                                    "生成分享链接失败",
+                                    hapticFeedback
+                                )
+                            }
+                        } finally {
+                            isSharingLink = false
+                        }
+                    }
+                }, enabled = !isSharingLink, modifier = Modifier.fillMaxWidth()) {
                     Row(
                         horizontalArrangement = Arrangement.Center,
                         verticalAlignment = Alignment.CenterVertically

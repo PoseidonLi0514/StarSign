@@ -19,6 +19,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.RichTooltip
 import androidx.compose.material3.Text
 import androidx.compose.material3.TooltipAnchorPosition
@@ -141,7 +142,9 @@ fun LocationPermissionPlaceholder(
     message: String,
     buttonText: String,
     onRequestPermission: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    isPermanentlyDenied: Boolean = false,
+    onOpenSettings: (() -> Unit)? = null
 ) {
     val hapticFeedback = LocalHapticFeedback.current
     Column(
@@ -153,11 +156,27 @@ fun LocationPermissionPlaceholder(
     ) {
         Text(text = message)
         Spacer(modifier = Modifier.height(8.dp))
-        Button(onClick = {
-            hapticFeedback.performHapticFeedback(HapticFeedbackType.ContextClick)
-            onRequestPermission()
-        }) {
-            Text(buttonText)
+        if (isPermanentlyDenied && onOpenSettings != null) {
+            Button(onClick = {
+                hapticFeedback.performHapticFeedback(HapticFeedbackType.ContextClick)
+                onOpenSettings()
+            }) {
+                Text("前往系统设置")
+            }
+            Spacer(modifier = Modifier.height(8.dp))
+            OutlinedButton(onClick = {
+                hapticFeedback.performHapticFeedback(HapticFeedbackType.ContextClick)
+                onRequestPermission()
+            }) {
+                Text(buttonText)
+            }
+        } else {
+            Button(onClick = {
+                hapticFeedback.performHapticFeedback(HapticFeedbackType.ContextClick)
+                onRequestPermission()
+            }) {
+                Text(buttonText)
+            }
         }
     }
 }

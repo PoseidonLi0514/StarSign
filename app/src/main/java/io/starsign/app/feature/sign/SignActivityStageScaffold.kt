@@ -147,13 +147,14 @@ fun SignPrefixTipsBlock(
     startTime: Long?,
     endTime: Long?,
     isLate: Boolean,
+    isCloneSession: Boolean = false,
     onNavigateToOtherSign: (SignDestination) -> Unit
 ) {
     if (isOldSignVersion) {
         OldSignVersionWarningTips()
     }
     if (signOutEntity != null) {
-        SignOutRedirectTips(signOutEntity) { destination ->
+        SignOutRedirectTips(signOutEntity, isCloneSession = isCloneSession) { destination ->
             onNavigateToOtherSign(destination)
         }
     }

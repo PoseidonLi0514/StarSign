@@ -45,6 +45,7 @@ import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.RichTooltip
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -62,6 +63,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -83,6 +85,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.google.accompanist.permissions.ExperimentalPermissionsApi
 import com.google.accompanist.permissions.PermissionStatus
 import com.google.accompanist.permissions.rememberPermissionState
+import com.google.accompanist.permissions.shouldShowRationale
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -97,6 +100,7 @@ import io.starsign.app.utilities.LocalSnackbarHostState
 import io.starsign.app.utilities.chaoxingDataStore
 import io.starsign.app.utilities.decodeCapturedBitmap
 import io.starsign.app.utilities.decodePhotoBitmap
+import io.starsign.app.utilities.openAppPermissionSettings
 import io.starsign.app.utilities.readJpegBytes
 import io.starsign.app.utilities.scaleDownToMaxDimension
 import io.starsign.app.utilities.snackbarReport
@@ -113,7 +117,10 @@ fun CameraComponent(
     isDefaultBackCamera: Boolean = true,
     onPictureResult: (List<Bitmap>) -> Unit
 ) {
-    val cameraPermission = rememberPermissionState(android.Manifest.permission.CAMERA)
+    var hasRequestedPermission by rememberSaveable { mutableStateOf(false) }
+    val cameraPermission = rememberPermissionState(android.Manifest.permission.CAMERA) {
+        hasRequestedPermission = true
+    }
     val hapticFeedback = LocalHapticFeedback.current
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
@@ -512,6 +519,7 @@ fun CameraComponent(
                         cameraExecutor,
                         object : ImageCapture.OnImageCapturedCallback() {
                             override fun onCaptureSuccess(image: ImageProxy) {
+                                val rotationDegrees = image.imageInfo.rotationDegrees
                                 val jpegBytes = runCatching {
                                     image.use { it.readJpegBytes() }
                                 }.getOrElse {
@@ -528,7 +536,9 @@ fun CameraComponent(
                                 if (!isComponentActive.get()) return
                                 coroutineScope.launch(Dispatchers.IO) {
                                     val result = runCatching {
-                                        jpegBytes.decodeCapturedBitmap().scaleDownToMaxDimension()
+                                        jpegBytes.decodeCapturedBitmap(
+                                            rotationDegrees = rotationDegrees
+                                        ).scaleDownToMaxDimension()
                                     }.onFailure {
                                         if (it is CancellationException) throw it
                                     }
@@ -598,6 +608,8 @@ fun CameraComponent(
                 }
             }
         } else {
+            val isPermanentlyDenied =
+                hasRequestedPermission && !cameraPermission.status.shouldShowRationale
             Column(
                 modifier = Modifier
                     .fillMaxSize()
@@ -605,16 +617,44 @@ fun CameraComponent(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.Center
             ) {
-                Text("请授予应用拍照权限")
+                Text(
+                    when {
+                        cameraPermission.status.shouldShowRationale -> "拍照权限已拒绝，请重新授予相机权限"
+                        isPermanentlyDenied -> "拍照权限已被禁止，请前往系统设置开启相机权限"
+                        else -> "请授予应用拍照权限"
+                    }
+                )
                 Spacer(modifier = Modifier.height(8.dp))
-                Button(
-                    onClick = {
-                        hapticFeedback.performHapticFeedback(HapticFeedbackType.ContextClick)
-                        cameraPermission.launchPermissionRequest()
-                    },
-                    modifier = Modifier.align(Alignment.CenterHorizontally)
-                ) {
-                    Text("授予")
+                if (isPermanentlyDenied) {
+                    Button(
+                        onClick = {
+                            hapticFeedback.performHapticFeedback(HapticFeedbackType.ContextClick)
+                            context.openAppPermissionSettings()
+                        },
+                        modifier = Modifier.align(Alignment.CenterHorizontally)
+                    ) {
+                        Text("前往系统设置")
+                    }
+                    Spacer(modifier = Modifier.height(8.dp))
+                    OutlinedButton(
+                        onClick = {
+                            hapticFeedback.performHapticFeedback(HapticFeedbackType.ContextClick)
+                            cameraPermission.launchPermissionRequest()
+                        },
+                        modifier = Modifier.align(Alignment.CenterHorizontally)
+                    ) {
+                        Text("再次请求权限")
+                    }
+                } else {
+                    Button(
+                        onClick = {
+                            hapticFeedback.performHapticFeedback(HapticFeedbackType.ContextClick)
+                            cameraPermission.launchPermissionRequest()
+                        },
+                        modifier = Modifier.align(Alignment.CenterHorizontally)
+                    ) {
+                        Text("授予")
+                    }
                 }
             }
         }

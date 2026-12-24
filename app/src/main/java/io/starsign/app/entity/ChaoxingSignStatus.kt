@@ -24,10 +24,14 @@ data class ChaoxingSignStatus(
         get() = errorException is ChaoxingSigner.SignActivityNoPermissionException ||
             errorException is ChaoxingSigner.PredictedAlreadySignedException
 
-    fun asLoading(): ChaoxingSignStatus = copy(isLoading = true)
+    fun asLoading(): ChaoxingSignStatus = copy(
+        isSuccess = null,
+        error = "",
+        errorException = null,
+        isLoading = true
+    )
 
-    fun asLoadingCleared(): ChaoxingSignStatus =
-        if (isSuccess == null) copy(isLoading = false) else this
+    fun asLoadingCleared(): ChaoxingSignStatus = copy(isLoading = false)
 
     fun asRetrying(): ChaoxingSignStatus = copy(
         isSuccess = null,
@@ -40,6 +44,8 @@ data class ChaoxingSignStatus(
         isCaptchaResolvedByModel: Boolean = this.isCaptchaResolvedByModel
     ): ChaoxingSignStatus = copy(
         isSuccess = true,
+        error = "",
+        errorException = null,
         isLoading = false,
         isObsoleteSession = false,
         isCaptchaResolvedByModel = isCaptchaResolvedByModel
@@ -48,8 +54,10 @@ data class ChaoxingSignStatus(
     fun asSuccessForLate(
         isCaptchaResolvedByModel: Boolean = this.isCaptchaResolvedByModel
     ): ChaoxingSignStatus = copy(
+        isSuccess = null,
         isLoading = false,
         error = LATE_SIGN_MESSAGE,
+        errorException = null,
         isObsoleteSession = false,
         isCaptchaResolvedByModel = isCaptchaResolvedByModel
     )

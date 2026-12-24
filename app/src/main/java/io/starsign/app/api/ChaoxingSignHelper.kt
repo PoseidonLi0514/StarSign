@@ -7,6 +7,7 @@
 package io.starsign.app.api
 
 import com.alibaba.fastjson2.JSONObject
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.Request
@@ -141,6 +142,8 @@ object ChaoxingSignHelper {
             val client = ChaoxingHttpClient.getClientInstanceOrClone(isCloneSession)!!
             val activityInfo = runCatching {
                 fetchScannedSignActivityInfo(client, activeId)
+            }.onFailure {
+                if (it is CancellationException) throw it
             }.getOrNull()
             val classId = activityInfo?.getIntValue("clazzid") ?: 0
             val courseId = activityInfo?.getLong("courseId")?.takeIf { it != 0L }
@@ -196,7 +199,7 @@ object ChaoxingSignHelper {
             ).execute().use {
                 it.checkResponseThrowException()
                 val result = JSONObject.parseObject(it.body.string()).getJSONObject("data")
-                val endTime = result.getLong("endTime")
+                val endTime = result.getLong("endtime") ?: result.getLong("endTime")
                 val type = resolveSignTypeByOtherId(result.getInteger("otherId"))
                     ?: throw ChaoxingUnsupportedSignTypeException()
                 ChaoxingSignTarget(
