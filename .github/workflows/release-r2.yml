@@ -183,6 +183,8 @@ jobs:
           VERSION_NAME: ${{ steps.version.outputs.version_name }}
           VERSION_CODE: ${{ steps.version.outputs.version_code }}
           APK_FILENAME: ${{ steps.version.outputs.apk_filename }}
+          GITHUB_REF_TYPE: ${{ github.ref_type }}
+          GITHUB_REF_NAME: ${{ github.ref_name }}
           INPUT_CHANGELOG: ${{ github.event_name == 'workflow_dispatch' && inputs.changelog || '' }}
           INPUT_FORCE_UPDATE: ${{ github.event_name == 'workflow_dispatch' && inputs.force_update || false }}
           INPUT_MIN_SUPPORTED: ${{ github.event_name == 'workflow_dispatch' && inputs.min_supported_version_code || '0' }}
@@ -224,6 +226,24 @@ jobs:
           )
 
           changelog = os.environ.get("INPUT_CHANGELOG", "").strip()
+          if not changelog and os.environ.get("GITHUB_REF_TYPE") == "tag":
+              actual_tag = os.environ.get("GITHUB_REF_NAME", "").strip()
+              if actual_tag:
+                  tag_obj_type = subprocess.run(
+                      ["git", "cat-file", "-t", f"refs/tags/{actual_tag}"],
+                      text=True,
+                      encoding="utf-8",
+                      capture_output=True,
+                  ).stdout.strip()
+                  if tag_obj_type == "tag":
+                      tag_body = subprocess.run(
+                          ["git", "for-each-ref", "--format=%(contents:body)", f"refs/tags/{actual_tag}"],
+                          text=True,
+                          encoding="utf-8",
+                          capture_output=True,
+                      ).stdout.strip()
+                      if tag_body:
+                          changelog = tag_body
           if not changelog:
               tags_out = subprocess.check_output(
                   ["git", "tag", "--sort=-creatordate"], text=True
@@ -275,6 +295,8 @@ jobs:
               out.write(f"sha256={sha256_hex}\n")
               out.write(f"size={size_bytes}\n")
               out.write(f"manifest_path={manifest_path}\n")
+              delimiter = f"EOF_CHANGELOG_{sha256_hex[:16]}"
+              out.write(f"changelog<<{delimiter}\n{changelog}\n{delimiter}\n")
 
           print(f"Prepared {target_apk} ({size_bytes} bytes, sha256={sha256_hex})")
 
@@ -349,6 +371,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           name: StarSign v${{ steps.version.outputs.version_name }}
+          body: ${{ steps.artifact.outputs.changelog }}
           generate_release_notes: true
           files: |
             dist/${{ steps.version.outputs.apk_filename }}
