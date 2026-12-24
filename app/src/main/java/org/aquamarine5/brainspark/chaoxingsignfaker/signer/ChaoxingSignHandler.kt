@@ -379,8 +379,8 @@ class ChaoxingSignHandler<in T>(
                             continue
                         }
                         val isObsolete = session != null && throwable.isSessionObsoletedCausing
-                        if (isObsolete) {
-                            onMarkSessionObsoleted(session!!)
+                        if (session != null && isObsolete) {
+                            onMarkSessionObsoleted(session)
                         }
                         onEvent(
                             ChaoxingSignEvent.FaceOutcome(
@@ -504,8 +504,8 @@ class ChaoxingSignHandler<in T>(
                 }.onFailure { throwable ->
                     if (throwable is CancellationException) throw throwable
                     val isObsolete = session != null && throwable.isSessionObsoletedCausing
-                    if (isObsolete) {
-                        onMarkSessionObsoleted(session!!)
+                    if (session != null && isObsolete) {
+                        onMarkSessionObsoleted(session)
                     }
                     onEvent(
                         ChaoxingSignEvent.FaceOutcome(

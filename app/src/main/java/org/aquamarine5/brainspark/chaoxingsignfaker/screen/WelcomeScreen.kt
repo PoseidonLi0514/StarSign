@@ -19,6 +19,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -35,9 +36,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.baidu.location.LocationClient
 import com.baidu.mapapi.SDKInitializer
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.serialization.Serializable
 import org.aquamarine5.brainspark.chaoxingsignfaker.MainActivity
+import org.aquamarine5.brainspark.chaoxingsignfaker.data.settings.SettingsRepository
 import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.chaoxingDataStore
 
 @Serializable
@@ -106,12 +109,13 @@ StarSign 基于开源项目 ChaoxingSignFaker（@aquamarine5）重构，依据 A
             modifier = Modifier.fillMaxWidth(),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
+            val settingsRepository = remember(context) {
+                SettingsRepository(context.applicationContext.chaoxingDataStore)
+            }
             OutlinedButton(onClick = {
                 hapticFeedback.performHapticFeedback(HapticFeedbackType.ContextClick)
-                coroutineContext.launch {
-                    context.chaoxingDataStore.updateData {
-                        it.toBuilder().setAgreeTerms(true).build()
-                    }
+                coroutineContext.launch(Dispatchers.IO) {
+                    settingsRepository.setTermsAgreed(true)
                 }
                 SDKInitializer.setAgreePrivacy(context, true)
                 LocationClient.setAgreePrivacy(true)

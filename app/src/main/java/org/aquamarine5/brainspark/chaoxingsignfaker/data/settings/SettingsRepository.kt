@@ -61,6 +61,16 @@ class SettingsRepository(
         return ChaoxingClientInfo.resolve(userAgentPreference, packageNamePreference)
     }
 
+    suspend fun setTermsAgreed(isAgreed: Boolean) {
+        store.updateData { current ->
+            if (current.agreeTerms == isAgreed) {
+                current
+            } else {
+                current.toBuilder().setAgreeTerms(isAgreed).build()
+            }
+        }
+    }
+
     suspend fun clearLoginSession() {
         store.updateData { current ->
             current.toBuilder().clearLoginSession().build()

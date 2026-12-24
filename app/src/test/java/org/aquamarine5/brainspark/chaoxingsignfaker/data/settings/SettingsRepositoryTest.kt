@@ -110,6 +110,27 @@ class SettingsRepositoryTest {
         }
     }
 
+    @Test
+    fun setTermsAgreedPersistsWithoutOverwritingUnrelatedFields() = runBlocking {
+        withTestFile { file ->
+            val initial = ChaoxingSignFakerDataStore.newBuilder()
+                .setAgreeTerms(false)
+                .setLoginSession(ChaoxingLoginSession.newBuilder().setPhoneNumber("13800000000"))
+                .build()
+            file.writeBytes(initial.toByteArray())
+
+            openStore(file) { store ->
+                SettingsRepository(store).setTermsAgreed(true)
+            }
+
+            openStore(file) { store ->
+                val snapshot = SettingsRepository(store).readSnapshot()
+                assertTrue(snapshot.agreeTerms)
+                assertEquals("13800000000", snapshot.loginSession.phoneNumber)
+            }
+        }
+    }
+
     private suspend fun withTestFile(block: suspend (File) -> Unit) {
         val root = generateSequence(File("").absoluteFile) { it.parentFile }
             .first { File(it, "settings.gradle").exists() }
