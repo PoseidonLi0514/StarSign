@@ -35,7 +35,7 @@
 
 - **独立身份与共存隔离**：包名切换为 `io.starsign.app`，隔离 Provider `authorities`、自定义权限、Intent Action 与 `starsign://import` Deep Link，可与原版共存安装；日志导出目录统一至 `Download/StarSign/`。
 - **纯净隐私去耦**：已彻底剥离原上游 Sentry、友盟（UMeng）、Stackbricks、Supabase 排行榜与远程黑名单，统计卡片改为纯本地 Proto DataStore 存储。
-- **独立版本与更新体系**：通过 `version.properties` 单点管理版本（当前 `v0.2.0`），支持基于 Cloudflare R2 静态清单的应用内自动更新与 SHA-256 校验。
+- **独立版本与更新体系**：通过 `version.properties` 单点管理版本（当前 `v0.3.0`），支持基于 Cloudflare R2 静态清单的应用内自动更新与 SHA-256 校验。
 - **星空金紫视觉包装**：配套自适应与 Android 13+ Monochrome 单色主题图标、Android 12+ 原生 SplashScreen 星空金紫启动屏，以及支持浅/深色模式的 StarSign 星空金紫 Material 3 主题（Android 12+ 可在设置页按需切换系统动态取色）。
 
 ---
