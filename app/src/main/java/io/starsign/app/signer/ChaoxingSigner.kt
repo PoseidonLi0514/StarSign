@@ -34,6 +34,9 @@ import io.starsign.app.api.toOriginSignHost
 import io.starsign.app.entity.ChaoxingCaptchaDataEntity
 import io.starsign.app.entity.ChaoxingLocationSnapshot
 import io.starsign.app.entity.ChaoxingSignActivityStatus
+import io.starsign.app.logging.DiagnosticLevel
+import io.starsign.app.logging.DiagnosticLogSanitizer
+import io.starsign.app.logging.DiagnosticLogger
 import io.starsign.app.signer.ChaoxingQRCodeSigner.QRCodeExpiredException
 import io.starsign.app.utilities.ChaoxingDeviceCodeDuplicatedSignException
 import io.starsign.app.utilities.ChaoxingFaceSignException
@@ -110,6 +113,26 @@ abstract class ChaoxingSigner(
     }
 
     private var storageSignInfo: JSONObject? = baseSignInfo
+    protected val diagnosticTraceId: String = DiagnosticLogger.newTraceId("sign")
+    protected val diagnosticSignSubCategory: String
+        get() = when (this) {
+            is ChaoxingLocationSigner -> "sign.location"
+            is ChaoxingQRCodeSigner -> "sign.qrcode"
+            is ChaoxingPhotoSigner -> "sign.photo"
+            is ChaoxingGestureSigner -> "sign.gesture"
+            is ChaoxingPasswordSigner -> "sign.password"
+            else -> "sign.click"
+        }
+
+    protected fun diagnosticAccountLabel(): String {
+        val role = if (client === ChaoxingHttpClient.instance) "self" else "other"
+        return DiagnosticLogSanitizer.formatAccountSummary(
+            role = role,
+            rawName = client.name,
+            phoneNumber = client.phoneNumber,
+            puid = client.puid
+        )
+    }
 
     protected fun Request.Builder.postSignForm(): Request.Builder {
         val url = build().url
@@ -233,6 +256,7 @@ abstract class ChaoxingSigner(
         if (isOldSignVersion) {
             return@withContext JSONObject().apply { storageSignInfo = this }
         }
+        val startMs = System.currentTimeMillis()
         client.newCall(
             Request.Builder().get().url(
                 URL_SIGN_INFO.newBuilder()
@@ -241,10 +265,30 @@ abstract class ChaoxingSigner(
             ).build()
         ).execute().use {
             it.checkResponseThrowException()
-            return@withContext JSONObject.parseObject(it.body.string()).getJSONObject("data")
+            val bodyStr = it.body.string()
+            val dataObj = JSONObject.parseObject(bodyStr).getJSONObject("data")
                 .apply {
                     storageSignInfo = this
                 }
+            DiagnosticLogger.logFetch(
+                subCategory = "fetch.sign_info",
+                message = "获取签到详情成功 (activeId=$activeId)",
+                traceId = diagnosticTraceId,
+                account = diagnosticAccountLabel(),
+                fields = mapOf(
+                    "signer" to diagnosticSignSubCategory,
+                    "activeId" to activeId,
+                    "courseId" to courseId,
+                    "classId" to classId,
+                    "ifNeedVCode" to dataObj.getInteger("ifNeedVCode"),
+                    "openCheckFaceFlag" to dataObj.getInteger("openCheckFaceFlag"),
+                    "ifopenAddress" to dataObj.getInteger("ifopenAddress"),
+                    "ifphoto" to dataObj.getInteger("ifphoto"),
+                    "otherId" to (dataObj.getString("otherId") ?: ""),
+                    "costMs" to (System.currentTimeMillis() - startMs)
+                )
+            )
+            return@withContext dataObj
         }
     }
 
@@ -298,16 +342,45 @@ abstract class ChaoxingSigner(
         it.checkResponseThrowException()
         val body = it.body.string()
         if (it.code == 302 || body.contains("校验失败，未查询到活动数据")) {
+            DiagnosticLogger.logSign(
+                subCategory = diagnosticSignSubCategory,
+                message = "preSign 判定无活动权限 (activeId=$activeId, code=${it.code})",
+                level = DiagnosticLevel.WARN,
+                traceId = diagnosticTraceId,
+                account = diagnosticAccountLabel(),
+                fields = mapOf(
+                    "stage" to "preSign",
+                    "activeId" to activeId,
+                    "courseId" to courseId,
+                    "classId" to classId,
+                    "isOldSignVersion" to isOldSignVersion
+                )
+            )
             throw SignActivityNoPermissionException()
         }
         if (!isOldSignVersion) postAnalysis()
-        return@use if (checkExpiredSign(body)) {
+        val status = if (checkExpiredSign(body)) {
             ChaoxingSignActivityStatus.EXPIRED
         } else if (checkAlreadySign(body)) {
             ChaoxingSignActivityStatus.ALREADY_SIGNED
         } else {
             ChaoxingSignActivityStatus.READY_TO_SIGN
         }
+        DiagnosticLogger.logSign(
+            subCategory = diagnosticSignSubCategory,
+            message = "preSign 完成 -> ${status.name} (activeId=$activeId)",
+            traceId = diagnosticTraceId,
+            account = diagnosticAccountLabel(),
+            fields = mapOf(
+                "stage" to "preSign",
+                "status" to status.name,
+                "activeId" to activeId,
+                "courseId" to courseId,
+                "classId" to classId,
+                "isOldSignVersion" to isOldSignVersion
+            )
+        )
+        return@use status
     }
 
     open suspend fun postAnalysis() = withContext(Dispatchers.IO) {
@@ -419,6 +492,28 @@ abstract class ChaoxingSigner(
 
     protected open fun Response.checkSignResult(position: ChaoxingLocationSnapshot? = null): Boolean {
         val result = body.string()
+        val isNeedCaptcha = result == "validate" || result.startsWith("validate_")
+        val isSuccess = result == "success"
+        DiagnosticLogger.logSign(
+            subCategory = diagnosticSignSubCategory,
+            message = "提交签到响应: ${result.take(120)} (activeId=$activeId)",
+            level = if (isSuccess || isNeedCaptcha) DiagnosticLevel.INFO else DiagnosticLevel.WARN,
+            traceId = diagnosticTraceId,
+            account = diagnosticAccountLabel(),
+            fields = buildMap {
+                put("stage", "submit")
+                put("activeId", activeId)
+                put("courseId", courseId)
+                put("classId", classId)
+                put("isOldSignVersion", isOldSignVersion)
+                put("rawResult", result.take(512))
+                put("httpCode", code)
+                if (position != null) {
+                    put("hasPosition", true)
+                    put("isRandomizationTightened", position.isRandomizationTightened)
+                }
+            }
+        )
         if (result.startsWith("[face]"))
             throw ChaoxingFaceSignException(result.removePrefix("[face]"))
         if (result == "success2")

@@ -32,6 +32,7 @@ import io.starsign.app.entity.ChaoxingEasemobIMGroup
 import io.starsign.app.entity.ChaoxingGroupSignActivityEntity
 import io.starsign.app.entity.ChaoxingIMConfig
 import io.starsign.app.entity.ChaoxingIMGroup
+import io.starsign.app.logging.DiagnosticLogger
 import io.starsign.app.utilities.ChaoxingParseDataException
 import io.starsign.app.utilities.chaoxingDataStore
 import io.starsign.app.utilities.checkResponseThrowException
@@ -115,6 +116,7 @@ object ChaoxingIMHelper {
         imConfig: ChaoxingEasemobIMConfig
     ): List<ChaoxingEasemobIMGroup> {
         return withContext(Dispatchers.IO) {
+            val startMs = System.currentTimeMillis()
             httpClient.newCall(
                 Request.Builder()
                     .url(URL_EASEMOB_IM_JOINED_GROUPS.format(imConfig.username))
@@ -124,7 +126,7 @@ object ChaoxingIMHelper {
             ).execute().use { response ->
                 response.checkResponseThrowException()
                 val jsonObject = JSONObject.parseObject(response.body.string()).getJSONArray("data")
-                return@withContext buildList {
+                val groups = buildList {
                     for (index in jsonObject.indices) {
                         runCatching {
                             jsonObject.getJSONObject(index).run {
@@ -144,6 +146,16 @@ object ChaoxingIMHelper {
                         }
                     }
                 }
+                DiagnosticLogger.logFetch(
+                    subCategory = "fetch.im_groups",
+                    message = "拉取环信群聊列表成功，共 ${groups.size} 个群聊",
+                    fields = mapOf(
+                        "groupCount" to groups.size,
+                        "rawCount" to jsonObject.size,
+                        "costMs" to (System.currentTimeMillis() - startMs)
+                    )
+                )
+                return@withContext groups
             }
         }
     }

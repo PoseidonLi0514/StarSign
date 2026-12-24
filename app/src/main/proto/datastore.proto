@@ -92,6 +92,10 @@ message Preferences{
   uint32 ignoredUpdateVersionCode = 10;
   bool isDisableAutoCheckUpdate = 11;
   bool isUseDynamicColor = 12;
+  bool isDisableDiagnosticLogUpload = 13;
+  string diagnosticDeviceAlias = 14;
+  string diagnosticInstallId = 15;
+  uint32 diagnosticAliasPromptCount = 16;
 }
 
 message ChaoxingCourseClass{

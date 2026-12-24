@@ -33,6 +33,9 @@ import io.starsign.app.datastore.HttpCookie
 import io.starsign.app.entity.ChaoxingEasemobIMConfig
 import io.starsign.app.entity.ChaoxingOtherUserSharedEntity
 import io.starsign.app.entity.ChaoxingUserEntity
+import io.starsign.app.logging.DiagnosticLevel
+import io.starsign.app.logging.DiagnosticLogSanitizer
+import io.starsign.app.logging.DiagnosticLogger
 import io.starsign.app.utilities.ChaoxingParseDataException
 import io.starsign.app.utilities.ChaoxingUserSessionOutdatedException
 import io.starsign.app.utilities.SignRouteDebugLogger
@@ -310,6 +313,16 @@ class ChaoxingHttpClient internal constructor(
             ).apply {
                 instance = this
                 ChaoxingHttpRequesterPool.put(this)
+                DiagnosticLogger.updateAccountContext(userEntity.name, phoneNumber, puid)
+                DiagnosticLogger.logFetch(
+                    subCategory = "fetch.login",
+                    message = "主账号登录并加载用户信息成功",
+                    fields = mapOf(
+                        "account" to DiagnosticLogSanitizer.formatAccountSummary("self", userEntity.name, phoneNumber, puid),
+                        "fid" to effectiveConfiguredFid,
+                        "schoolCount" to userEntity.fidList.size
+                    )
+                )
             }
         }
 
@@ -321,6 +334,19 @@ class ChaoxingHttpClient internal constructor(
                 .toChaoxingHttpClient(context).also { client ->
                     instance = client
                     ChaoxingHttpRequesterPool.put(client)
+                    DiagnosticLogger.updateAccountContext(
+                        rawName = client.name,
+                        phoneNumber = client.phoneNumber,
+                        puid = client.puid
+                    )
+                    DiagnosticLogger.logFetch(
+                        subCategory = "fetch.session_restore",
+                        message = "从本地 DataStore 恢复主账号会话成功",
+                        fields = mapOf(
+                            "account" to DiagnosticLogSanitizer.formatAccountSummary("self", client.name, client.phoneNumber, client.puid),
+                            "fid" to client.configuredFid
+                        )
+                    )
                 }
 
         suspend fun getInfo(
@@ -460,6 +486,26 @@ class ChaoxingHttpClient internal constructor(
                                     }
                                 }.build()
                             }
+                            if (otherUserSession == null) {
+                                DiagnosticLogger.updateAccountContext(name, phoneNumber, puid)
+                            }
+                            DiagnosticLogger.logFetch(
+                                subCategory = "fetch.user_info",
+                                message = "获取用户信息成功",
+                                account = DiagnosticLogSanitizer.formatAccountSummary(
+                                    role = if (otherUserSession == null) "self" else "other",
+                                    rawName = name,
+                                    phoneNumber = phoneNumber,
+                                    puid = puid
+                                ),
+                                fields = mapOf(
+                                    "isOtherUser" to (otherUserSession != null),
+                                    "isRetryAfterRelogin" to isRetryAfterRelogin,
+                                    "primaryFid" to (userEntity.fidList.firstOrNull()?.first ?: 0),
+                                    "schoolCount" to userEntity.fidList.size,
+                                    "hasClientId" to !userEntity.clientId.isNullOrEmpty()
+                                )
+                            )
                             return@withContext userEntity to puid
                         }
                 }.getOrElse { throwable ->
@@ -708,9 +754,35 @@ class ChaoxingHttpClient internal constructor(
                     it.checkResponseThrowException()
                     val jsonResult = JSONObject.parseObject(it.body.string())
                     if (!jsonResult.getBoolean("status")) {
-                        throw ChaoxingLoginException(
-                            jsonResult.getString("msg2")?.takeIf { it.isNotEmpty() } ?: "登录错误")
+                        val errorMsg = jsonResult.getString("msg2")?.takeIf { it.isNotEmpty() } ?: "登录错误"
+                        DiagnosticLogger.logFetch(
+                            subCategory = "fetch.login",
+                            message = "超星登录接口返回失败: $errorMsg",
+                            level = DiagnosticLevel.WARN,
+                            account = DiagnosticLogSanitizer.formatAccountSummary(
+                                role = if (isSaveToDataStore) "self" else "other",
+                                phoneNumber = phoneNumber
+                            ),
+                            fields = mapOf(
+                                "isSaveToDataStore" to isSaveToDataStore,
+                                "isEncryptedPassword" to isEncryptedPassword,
+                                "msg2" to errorMsg
+                            )
+                        )
+                        throw ChaoxingLoginException(errorMsg)
                     }
+                    DiagnosticLogger.logFetch(
+                        subCategory = "fetch.login",
+                        message = "超星登录接口校验通过",
+                        account = DiagnosticLogSanitizer.formatAccountSummary(
+                            role = if (isSaveToDataStore) "self" else "other",
+                            phoneNumber = phoneNumber
+                        ),
+                        fields = mapOf(
+                            "isSaveToDataStore" to isSaveToDataStore,
+                            "isEncryptedPassword" to isEncryptedPassword
+                        )
+                    )
 
                     client.cookieJar.saveFromResponse(
                         request.url,

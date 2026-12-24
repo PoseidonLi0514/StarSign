@@ -23,6 +23,9 @@ import io.starsign.app.api.ChaoxingOtherUserHelper.getSessionPuid
 import io.starsign.app.datastore.ChaoxingLoginSession
 import io.starsign.app.datastore.ChaoxingOtherUserSession
 import io.starsign.app.datastore.ChaoxingSignFakerDataStore
+import io.starsign.app.logging.DiagnosticLevel
+import io.starsign.app.logging.DiagnosticLogSanitizer
+import io.starsign.app.logging.DiagnosticLogger
 import io.starsign.app.utilities.SignRouteDebugLogger
 import io.starsign.app.utilities.UaHeaderDebugLogger
 import io.starsign.app.utilities.chaoxingDataStore
@@ -223,6 +226,23 @@ open class ChaoxingHttpRequester internal constructor(
             return RequestHeaderProfile.NATIVE
         }
 
+        private fun classifyDiagnosticHttpSubCategory(url: HttpUrl): String {
+            val host = url.host.lowercase()
+            val path = url.encodedPath.lowercase()
+            return when {
+                host.contains("captcha") || path.contains("captcha") -> "http.captcha"
+                path.contains("sign") || path.contains("analysis") -> "http.sign"
+                path.contains("active") || path.contains("pptactive") -> "http.activity"
+                path.contains("course") || path.contains("class") -> "http.course"
+                path.contains("login") || path.contains("userinfo") || host.contains("passport") -> "http.login"
+                path.contains("curriculum") || path.contains("lesson") -> "http.lesson"
+                path.contains("face") -> "http.face"
+                path.contains("pan") || path.contains("cloud") || path.contains("upload") -> "http.cloud"
+                host.contains("easemob") || path.contains("chat") || path.contains("group") -> "http.im"
+                else -> "http.other"
+            }
+        }
+
         internal fun createIsolatedOkHttpClient(
             ownerLabel: String,
             maxIdleConnections: Int = 6,
@@ -305,7 +325,52 @@ open class ChaoxingHttpRequester internal constructor(
                         isUaReplaced = isShouldReplaceUserAgent,
                         request = updatedRequest
                     )
-                    chain.proceed(updatedRequest)
+                    val startNs = System.nanoTime()
+                    val sanitizedUrl = DiagnosticLogSanitizer.sanitizeUrl(updatedRequest.url.toString())
+                    val httpSubCategory = classifyDiagnosticHttpSubCategory(updatedRequest.url)
+                    runCatching {
+                        chain.proceed(updatedRequest)
+                    }.onSuccess { response ->
+                        val costMs = (System.nanoTime() - startNs) / 1_000_000L
+                        val isErrorStatus = !response.isSuccessful
+                        val bodyPreview = if (isErrorStatus) {
+                            runCatching { response.peekBody(1024L).string() }.getOrDefault("")
+                        } else {
+                            ""
+                        }
+                        DiagnosticLogger.logHttp(
+                            subCategory = httpSubCategory,
+                            message = "${updatedRequest.method} $sanitizedUrl -> ${response.code} (${costMs}ms)",
+                            level = if (isErrorStatus) DiagnosticLevel.WARN else DiagnosticLevel.DEBUG,
+                            fields = buildMap {
+                                put("owner", ownerLabel)
+                                put("method", updatedRequest.method)
+                                put("url", sanitizedUrl)
+                                put("status", response.code)
+                                put("costMs", costMs)
+                                put("headerProfile", headerProfile.name)
+                                if (bodyPreview.isNotEmpty()) {
+                                    put("bodyPreview", bodyPreview)
+                                }
+                            }
+                        )
+                    }.onFailure { throwable ->
+                        val costMs = (System.nanoTime() - startNs) / 1_000_000L
+                        DiagnosticLogger.logHttp(
+                            subCategory = "http.failure",
+                            message = "${updatedRequest.method} $sanitizedUrl 失败(${costMs}ms): ${throwable.javaClass.simpleName}: ${throwable.message.orEmpty()}",
+                            level = DiagnosticLevel.ERROR,
+                            fields = mapOf(
+                                "owner" to ownerLabel,
+                                "method" to updatedRequest.method,
+                                "url" to sanitizedUrl,
+                                "costMs" to costMs,
+                                "targetCategory" to httpSubCategory,
+                                "exceptionType" to throwable.javaClass.name,
+                                "exceptionMessage" to (throwable.message ?: "")
+                            )
+                        )
+                    }.getOrThrow()
                 }
                 .retryOnConnectionFailure(true)
             if (isAddSignRoute) {

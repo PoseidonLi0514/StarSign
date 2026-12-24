@@ -25,6 +25,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.Response
 import io.starsign.app.api.ChaoxingHttpClient
+import io.starsign.app.logging.DiagnosticLogger
 import io.starsign.app.signer.ChaoxingSigner
 import java.net.ConnectException
 import java.net.SocketTimeoutException
@@ -123,12 +124,24 @@ fun Throwable.toastReport(
     val networkExceptionTips = this.getNetworkExceptionMessage()
     val thisOrCauseNetworkExceptionTips = this.getThisOrCauseNetworkExceptionMessage()
     if (networkExceptionTips != null) {
+        DiagnosticLogger.logError(
+            subCategory = "error.network",
+            message = "${prefixTips?.plus(" ") ?: ""}$networkExceptionTips",
+            throwable = this,
+            fields = mapOf("surface" to "toast")
+        )
         Toast.makeText(
             context,
             "${prefixTips?.plus(" ") ?: ""}$networkExceptionTips",
             Toast.LENGTH_LONG
         ).show()
     } else if (thisOrCauseNetworkExceptionTips != null) {
+        DiagnosticLogger.logError(
+            subCategory = "error.network",
+            message = "${prefixTips?.plus(" ") ?: ""}${this.getPredictableMessage()}$thisOrCauseNetworkExceptionTips",
+            throwable = this,
+            fields = mapOf("surface" to "toast")
+        )
         Toast.makeText(
             context,
             "${prefixTips?.plus(" ") ?: ""}${this.getPredictableMessage()}$thisOrCauseNetworkExceptionTips",
@@ -142,6 +155,12 @@ fun Throwable.toastReport(
             Toast.LENGTH_LONG
         ).show()
     } else {
+        DiagnosticLogger.logError(
+            subCategory = "error.predictable",
+            message = "${prefixTips?.plus(" ") ?: ""}${this.getPredictableMessage()}",
+            throwable = this,
+            fields = mapOf("surface" to "toast")
+        )
         Toast.makeText(
             context,
             "${prefixTips?.plus(" ") ?: ""}${this.getPredictableMessage()}",
@@ -168,6 +187,12 @@ fun Throwable.snackbarReport(
     val networkExceptionTips = this.getNetworkExceptionMessage()
     val thisOrCauseNetworkExceptionTips = this.getThisOrCauseNetworkExceptionMessage()
     if (networkExceptionTips != null) {
+        DiagnosticLogger.logError(
+            subCategory = "error.network",
+            message = "${prefixTips?.plus(" ") ?: ""}$networkExceptionTips",
+            throwable = this,
+            fields = mapOf("surface" to "snackbar")
+        )
         if (shouldDismiss)
             snackbarHostState?.currentSnackbarData?.dismiss()
         coroutineScope.launch {
@@ -181,6 +206,12 @@ fun Throwable.snackbarReport(
             }
         }
     } else if (thisOrCauseNetworkExceptionTips != null) {
+        DiagnosticLogger.logError(
+            subCategory = "error.network",
+            message = "${prefixTips?.plus(" ") ?: ""}${this@snackbarReport.getPredictableMessage()}$thisOrCauseNetworkExceptionTips",
+            throwable = this,
+            fields = mapOf("surface" to "snackbar")
+        )
         if (shouldDismiss)
             snackbarHostState?.currentSnackbarData?.dismiss()
         coroutineScope.launch {
@@ -224,6 +255,12 @@ fun Throwable.snackbarReport(
             }
         }
     } else {
+        DiagnosticLogger.logError(
+            subCategory = "error.predictable",
+            message = "${prefixTips?.plus(" ") ?: ""}${this@snackbarReport.getPredictableMessage()}",
+            throwable = this,
+            fields = mapOf("surface" to "snackbar")
+        )
         if (shouldDismiss)
             snackbarHostState?.currentSnackbarData?.dismiss()
         coroutineScope.launch {
@@ -240,8 +277,7 @@ fun Throwable.snackbarReport(
 }
 
 /**
- * 记录非预期异常到本地 Logcat，并确保协程取消异常继续向上传播。
- * 已移除远程崩溃上报（Sentry），不会向外部服务发送任何日志或设备信息。
+ * 记录非预期异常到本地 Logcat 与自建诊断日志队列，并确保协程取消异常继续向上传播。
  */
 fun Throwable.logUnexpectedError(tag: String = "StarSign") {
     if (this is CancellationException) throw this
@@ -249,6 +285,12 @@ fun Throwable.logUnexpectedError(tag: String = "StarSign") {
     if (this is ActivityNotFoundException) return
     if (getThisOrCauseNetworkExceptionMessage() != null) return
     Log.e(tag, message ?: javaClass.simpleName, this)
+    DiagnosticLogger.logError(
+        subCategory = "error.unexpected",
+        message = "[$tag] ${message ?: javaClass.simpleName}",
+        throwable = this,
+        fields = mapOf("tag" to tag)
+    )
 }
 
 val Throwable.isSessionObsoletedCausing: Boolean

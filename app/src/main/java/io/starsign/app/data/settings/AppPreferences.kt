@@ -19,7 +19,11 @@ data class AppPreferences(
     val isDevelopedMode: Boolean = false,
     val isAlwaysForceSign: Boolean = false,
     val customizedUserAgent: String = "",
-    val customizedPackageName: String = ""
+    val customizedPackageName: String = "",
+    val isDiagnosticLogUploadEnabled: Boolean = true,
+    val diagnosticDeviceAlias: String = "",
+    val diagnosticInstallId: String = "",
+    val diagnosticAliasPromptCount: Int = 0
 )
 
 fun Preferences.toAppPreferences(): AppPreferences = AppPreferences(
@@ -30,5 +34,9 @@ fun Preferences.toAppPreferences(): AppPreferences = AppPreferences(
     isDevelopedMode = isDevelopedMode,
     isAlwaysForceSign = alwaysForceSign,
     customizedUserAgent = customizedUserAgent,
-    customizedPackageName = customizedPackageName
+    customizedPackageName = customizedPackageName,
+    isDiagnosticLogUploadEnabled = !isDisableDiagnosticLogUpload,
+    diagnosticDeviceAlias = diagnosticDeviceAlias,
+    diagnosticInstallId = diagnosticInstallId,
+    diagnosticAliasPromptCount = diagnosticAliasPromptCount
 )
