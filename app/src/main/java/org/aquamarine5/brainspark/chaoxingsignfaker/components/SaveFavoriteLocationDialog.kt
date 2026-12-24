@@ -33,24 +33,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import org.aquamarine5.brainspark.chaoxingsignfaker.data.location.LocationRepository
 import org.aquamarine5.brainspark.chaoxingsignfaker.datastore.ChaoxingLocation
 import org.aquamarine5.brainspark.chaoxingsignfaker.entity.ChaoxingLocationSignEntity
+import org.aquamarine5.brainspark.chaoxingsignfaker.entity.toChaoxingLocation
 import org.aquamarine5.brainspark.chaoxingsignfaker.utilities.chaoxingDataStore
-
-const val DONT_SAVE_NEARBY_DISTANCE = 500.0
-
-fun ChaoxingLocationSignEntity.toChaoxingLocation(label: String = address): ChaoxingLocation {
-    return ChaoxingLocation.newBuilder()
-        .setAddress(address)
-        .setLabel(label)
-        .setLatitude(latitude)
-        .setLongitude(longitude)
-        .build()
-}
-
-fun ChaoxingLocation.toChaoxingLocationSignEntity(): ChaoxingLocationSignEntity {
-    return ChaoxingLocationSignEntity(latitude, longitude, address)
-}
 
 @Composable
 fun SaveFavoriteLocationDialog(
@@ -60,6 +47,7 @@ fun SaveFavoriteLocationDialog(
     label: String? = null
 ) {
     val context = LocalContext.current
+    val locationRepository = remember(context) { LocationRepository(context.chaoxingDataStore) }
     val coroutineScope = rememberCoroutineScope()
     val hapticFeedback = LocalHapticFeedback.current
     var labelInput by remember(location) {
@@ -101,9 +89,7 @@ fun SaveFavoriteLocationDialog(
                     hapticFeedback.performHapticFeedback(HapticFeedbackType.Confirm)
                     val savedLocation = location.toChaoxingLocation(trimmedLabel)
                     coroutineScope.launch(Dispatchers.IO) {
-                        context.chaoxingDataStore.updateData {
-                            it.toBuilder().addLocations(savedLocation).build()
-                        }
+                        locationRepository.addFavoriteLocation(savedLocation)
                     }
                     onSaveToFavorite(savedLocation)
                     onDismiss()
@@ -120,12 +106,10 @@ fun SaveFavoriteLocationDialog(
             ) {
                 TextButton(onClick = {
                     hapticFeedback.performHapticFeedback(HapticFeedbackType.ContextClick)
+                    val mutedLocation =
+                        location.toChaoxingLocation(trimmedLabel.ifBlank { location.address })
                     coroutineScope.launch(Dispatchers.IO) {
-                        context.chaoxingDataStore.updateData {
-                            it.toBuilder()
-                                .addDontSaveNearbyPosition(location.toChaoxingLocation(trimmedLabel.ifBlank { location.address }))
-                                .build()
-                        }
+                        locationRepository.addDontSaveNearbyPosition(mutedLocation)
                     }
                     onDismiss()
                 }) {

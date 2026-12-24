@@ -23,7 +23,7 @@ import com.baidu.mapapi.model.LatLng
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
-import org.aquamarine5.brainspark.chaoxingsignfaker.components.toChaoxingLocation
+import org.aquamarine5.brainspark.chaoxingsignfaker.data.location.LocationRepository
 import org.aquamarine5.brainspark.chaoxingsignfaker.datastore.ChaoxingLocation
 import org.aquamarine5.brainspark.chaoxingsignfaker.entity.ChaoxingLocationSignEntity
 
@@ -122,11 +122,7 @@ fun ChaoxingLocationSignEntity.saveSelectedLocation(
 ) {
     onLocationChanged(this)
     coroutineScope.launch(Dispatchers.IO) {
-        context.chaoxingDataStore.updateData {
-            it.toBuilder().putClassSelectedLocation(
-                classId,
-                toChaoxingLocation()
-            ).build()
-        }
+        LocationRepository(context.chaoxingDataStore)
+            .saveClassSelectedLocation(classId, this@saveSelectedLocation)
     }
 }

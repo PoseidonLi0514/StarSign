@@ -55,7 +55,7 @@ import org.aquamarine5.brainspark.chaoxingsignfaker.api.ChaoxingHttpRequesterPoo
 import org.aquamarine5.brainspark.chaoxingsignfaker.components.CaptchaHandlerDialog
 import org.aquamarine5.brainspark.chaoxingsignfaker.components.CaptchaHandlerParams
 import org.aquamarine5.brainspark.chaoxingsignfaker.components.CenterCircularProgressIndicator
-import org.aquamarine5.brainspark.chaoxingsignfaker.components.DONT_SAVE_NEARBY_DISTANCE
+import org.aquamarine5.brainspark.chaoxingsignfaker.entity.DONT_SAVE_NEARBY_DISTANCE
 import org.aquamarine5.brainspark.chaoxingsignfaker.components.FaceRecognitionComponent
 import org.aquamarine5.brainspark.chaoxingsignfaker.components.FaceRecognitionNewFeatureTips
 import org.aquamarine5.brainspark.chaoxingsignfaker.components.GetLocationComponent
@@ -69,8 +69,8 @@ import org.aquamarine5.brainspark.chaoxingsignfaker.components.SignOutRedirectTi
 import org.aquamarine5.brainspark.chaoxingsignfaker.components.SignPotentialWarningTips
 import org.aquamarine5.brainspark.chaoxingsignfaker.components.cloneSessionGuard
 import org.aquamarine5.brainspark.chaoxingsignfaker.components.httpClientGuard
-import org.aquamarine5.brainspark.chaoxingsignfaker.components.toChaoxingLocation
-import org.aquamarine5.brainspark.chaoxingsignfaker.components.toChaoxingLocationSignEntity
+import org.aquamarine5.brainspark.chaoxingsignfaker.entity.toChaoxingLocation
+import org.aquamarine5.brainspark.chaoxingsignfaker.entity.toChaoxingLocationSignEntity
 import org.aquamarine5.brainspark.chaoxingsignfaker.datastore.ChaoxingOtherUserSession
 import org.aquamarine5.brainspark.chaoxingsignfaker.entity.ChaoxingLocationDetailEntity
 import org.aquamarine5.brainspark.chaoxingsignfaker.entity.ChaoxingLocationSignEntity
