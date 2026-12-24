@@ -69,7 +69,7 @@ internal fun OtherUserSelectionList(
     isEnabled: Boolean = true,
     onCheckedChange: (Int, Boolean) -> Unit,
     onPositioned: (Int, LayoutCoordinates) -> Unit,
-    onInspect: (Int) -> Unit,
+    onInspect: ((Int) -> Unit)?,
     onInspectFailed: (Int) -> Unit,
     onRepair: (Int) -> Unit,
     avatarModel: @Composable (Int) -> Any?,
@@ -108,7 +108,11 @@ internal fun OtherUserSelectionList(
                         modifier = Modifier.size(30.dp).clip(RoundedCornerShape(5.dp))
                     )
                     Spacer(Modifier.width(10.dp))
-                    SelectionLabel(row, { onInspect(index) }, { onInspectFailed(index) })
+                    SelectionLabel(
+                        row = row,
+                        onInspect = onInspect?.let { handler -> { handler(index) } },
+                        onInspectFailed = { onInspectFailed(index) }
+                    )
                     SelectionResult(row.isObsolete, { onRepair(index) }) { resultContent(index) }
                 }
             }
@@ -117,7 +121,7 @@ internal fun OtherUserSelectionList(
 }
 
 @Composable
-private fun SelectionLabel(row: SelectionRow, onInspect: () -> Unit, onInspectFailed: () -> Unit) {
+private fun SelectionLabel(row: SelectionRow, onInspect: (() -> Unit)?, onInspectFailed: () -> Unit) {
     val haptic = LocalHapticFeedback.current
     val icon = Modifier.padding(start = 4.dp).size(14.dp)
     val failedImageIcon = @Composable {
@@ -145,9 +149,13 @@ private fun SelectionLabel(row: SelectionRow, onInspect: () -> Unit, onInspectFa
             row.faceIcon?.let {
                 Icon(
                     painterResource(it.resId), null,
-                    modifier = icon.clickable {
-                        haptic.performHapticFeedback(HapticFeedbackType.ContextClick)
-                        onInspect()
+                    modifier = if (onInspect != null) {
+                        icon.clickable {
+                            haptic.performHapticFeedback(HapticFeedbackType.ContextClick)
+                            onInspect()
+                        }
+                    } else {
+                        icon
                     },
                     tint = it.color.takeOrElse { MaterialTheme.colorScheme.primary }
                 )

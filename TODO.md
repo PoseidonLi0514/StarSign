@@ -54,22 +54,22 @@
 
 ## Batch 3：导航恢复与用户管理健壮性（P2 `#3`、`#4`、`#5`、`#6`）
 
-- [ ] **#3 [P2] 多处弹窗向 `dialogSnackbarHost` 报错/提示后立即关闭弹窗**
-  - `OtherUserSessionRepairDialog` / `OtherUserScreen` / `OtherUserSelectorComponent` 修复成功提示改发至外层页面级 `snackbarHost`（或避免立即销毁）
-  - 账密添加与链接导入保存失败时保留提示可见（在弹窗内保留输入重试或外层提示）
-- [ ] **#4 [P2] 标签颜色选择纯白（`#FFFFFFFF`）与 `TAG_COLOR_UNSPECIFIED = -1L` 碰撞**
+- [x] **#3 [P2] 多处弹窗向 `dialogSnackbarHost` 报错/提示后立即关闭弹窗**
+  - `OtherUserSessionRepairDialog` / `OtherUserScreen` / `OtherUserSelectorComponent` 修复成功提示改发至外层页面级 `snackbarHost`
+  - 账密添加与链接导入保存失败时保留弹窗与用户输入，确保 `dialogSnackbarHost` 错误提示可见并可重试
+- [x] **#4 [P2] 标签颜色选择纯白（`#FFFFFFFF`）与 `TAG_COLOR_UNSPECIFIED = -1L` 碰撞**
   - 写入改用无符号 32 位 ARGB（`color.toArgb().toUInt().toLong()`），读取兼容旧负数与新无符号值
   - 补充单元测试覆盖纯白往返、旧负数兼容与 `-1L` 未指定语义
-- [ ] **#5 [P2] 用户管理与代签选择器交互防重、空安全、线程与布局健壮性**
-  - 账密添加“添加”与会话修复“重新登录”增加请求中禁用防连点
+- [x] **#5 [P2] 用户管理与代签选择器交互防重、空安全、线程与布局健壮性**
+  - 账密添加“添加”、链接导入/分享与会话修复“重新登录”增加请求中禁用防连点
   - `OtherUserScreen` 读取剪贴板前校验 `clip.itemCount > 0`
   - 分享链接生成包 `runCatching` 并消除 `ChaoxingHttpClient.instance!!` 强解包
   - `TagEditorDialog` 增加垂直滚动支持多标签场景
   - `OtherUserSelectorComponent` 仅在 `Dispatchers.IO` 做读取与纯计算，UI 状态列表更新切回主线程
-  - `OtherUserSelectionList` 非开发者模式点击人脸图标不触发无效写入与震动（简单守卫，避免状态污染）
-  - `OtherUserSelectorComponent` 重试入口统一 `runCatching` 并重抛 `CancellationException`
-- [ ] **#6 [P2] Activity 重建时可能重复消费已处理的启动 Intent**
-  - `MainActivity` 区分首次启动、状态恢复与 `onNewIntent`，保存已消费标记与待处理状态，确保已完成请求不重放、未处理请求不丢失
+  - `OtherUserSelectionList` 非开发者模式点击人脸图标不触发无效写入与震动
+  - `OtherUserSelectorComponent` 重试入口统一 `runCatching` 并重抛 `CancellationException`（已于 Batch 1 完成）
+- [x] **#6 [P2] Activity 重建时可能重复消费已处理的启动 Intent**
+  - `MainActivity` 区分首次启动、状态恢复与 `onNewIntent`，通过 `onSaveInstanceState` 持久化未消费队列与递增序号，确保已完成请求不重放、未处理请求不丢失
   - 补充 `AppExternalEventTest` 覆盖恢复与去重逻辑
 
 ---

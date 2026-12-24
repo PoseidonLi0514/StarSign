@@ -43,7 +43,6 @@ import io.starsign.app.R
 import io.starsign.app.api.ChaoxingOtherUserHelper
 import io.starsign.app.components.SnackbarAlertDialog
 import io.starsign.app.datastore.ChaoxingOtherUserSession
-import io.starsign.app.utilities.displaySnackbar
 import io.starsign.app.utilities.getThisOrCauseNetworkExceptionMessage
 import io.starsign.app.utilities.logUnexpectedError
 
@@ -70,7 +69,7 @@ internal fun OtherUserSessionRepairDialog(
                 modifier = Modifier.size(40.dp)
             )
         },
-        text = { dialogSnackbarHost ->
+        text = { _ ->
             Column {
                 val retrySession = pendingRetrySession
                 if (retrySession != null) {
@@ -96,6 +95,7 @@ internal fun OtherUserSessionRepairDialog(
                     )
                     var isPasswordVisible by remember { mutableStateOf(false) }
                     var errorMessage by remember { mutableStateOf("") }
+                    var isRepairing by remember { mutableStateOf(false) }
                     OutlinedTextField(
                         value = password,
                         onValueChange = { password = it },
@@ -148,35 +148,39 @@ internal fun OtherUserSessionRepairDialog(
                     }
                     Button(
                         onClick = {
+                            if (isRepairing) return@Button
+                            isRepairing = true
                             coroutineScope.launch {
-                                withContext(Dispatchers.IO) {
-                                    runCatching {
-                                        ChaoxingOtherUserHelper.repairOtherUserSession(
-                                            context,
-                                            session,
-                                            password
-                                        )
+                                try {
+                                    withContext(Dispatchers.IO) {
+                                        runCatching {
+                                            ChaoxingOtherUserHelper.repairOtherUserSession(
+                                                context,
+                                                session,
+                                                password
+                                            )
+                                        }
+                                    }.onSuccess { repairedSession ->
+                                        hapticFeedback.performHapticFeedback(HapticFeedbackType.Confirm)
+                                        // 由外层页面级 SnackbarHost 提示修复结果，避免弹窗关闭后 host 被立即销毁
+                                        onRepairSuccess(sessionIndex, repairedSession)
+                                    }.onFailure {
+                                        if (it is CancellationException) throw it
+                                        hapticFeedback.performHapticFeedback(HapticFeedbackType.Reject)
+                                        it.logUnexpectedError()
+                                        errorMessage = "登录失败：" +
+                                            (it.getThisOrCauseNetworkExceptionMessage()
+                                                ?: it.message
+                                                ?: "未知错误")
                                     }
-                                }.onSuccess { repairedSession ->
-                                    hapticFeedback.performHapticFeedback(HapticFeedbackType.Confirm)
-                                    dialogSnackbarHost.displaySnackbar(
-                                        "用户 ${repairedSession.name} 已成功修复",
-                                        coroutineScope
-                                    )
-                                    onRepairSuccess(sessionIndex, repairedSession)
-                                }.onFailure {
-                                    if (it is CancellationException) throw it
-                                    hapticFeedback.performHapticFeedback(HapticFeedbackType.Reject)
-                                    it.logUnexpectedError()
-                                    errorMessage = "登录失败：" +
-                                        (it.getThisOrCauseNetworkExceptionMessage()
-                                            ?: it.message
-                                            ?: "未知错误")
+                                } finally {
+                                    isRepairing = false
                                 }
                             }
                         },
+                        enabled = !isRepairing,
                         modifier = Modifier.fillMaxWidth()
-                    ) { Text("重新登录") }
+                    ) { Text(if (isRepairing) "登录中..." else "重新登录") }
                 }
             }
         },

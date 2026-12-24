@@ -18,6 +18,7 @@ import io.starsign.app.data.settings.SettingsRepository
 import io.starsign.app.shell.ExternalEventQueue
 import io.starsign.app.shell.StarSignApp
 import io.starsign.app.shell.enqueueIntent
+import io.starsign.app.shell.restoreOrInitializeExternalEventQueue
 import io.starsign.app.utilities.SignRouteDebugLogger
 import io.starsign.app.utilities.UaHeaderDebugLogger
 import io.starsign.app.utilities.chaoxingDataStore
@@ -25,6 +26,7 @@ import io.starsign.app.utilities.chaoxingDataStore
 class MainActivity : ComponentActivity() {
     companion object {
         const val INTENT_EXTRA_EXIT_FLAG = "intent_extra_exit_flag"
+        private const val STATE_EXTERNAL_EVENT_QUEUE = "state_external_event_queue"
     }
 
     private var externalEventQueue by mutableStateOf(ExternalEventQueue())
@@ -39,7 +41,11 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         SignRouteDebugLogger.init(applicationContext)
         UaHeaderDebugLogger.init(applicationContext)
-        enqueueExternalIntent(intent)
+        externalEventQueue = restoreOrInitializeExternalEventQueue(
+            hasSavedState = savedInstanceState != null,
+            savedQueueJson = savedInstanceState?.getString(STATE_EXTERNAL_EVENT_QUEUE),
+            enqueueInitialIntent = { enqueueIntent(intent) }
+        )
         enableEdgeToEdge()
         setContent {
             StarSignApp(
@@ -53,12 +59,19 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putString(STATE_EXTERNAL_EVENT_QUEUE, externalEventQueue.encodeToJson())
+    }
+
     override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
         if (intent.getBooleanExtra(INTENT_EXTRA_EXIT_FLAG, false)) {
             finish()
+            return
         }
         enqueueExternalIntent(intent)
-        super.onNewIntent(intent)
     }
 
     private fun enqueueExternalIntent(intent: Intent?) {

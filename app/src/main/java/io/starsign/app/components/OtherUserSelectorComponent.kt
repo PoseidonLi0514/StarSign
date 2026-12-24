@@ -206,6 +206,10 @@ fun OtherUserSelectorComponent(
                     onRepairSuccess = { repairedIndex, repairedSession ->
                         signUserList[repairedIndex] = repairedSession
                         onClearObsoleteSession(repairedIndex + 1)
+                        snackbarHost.displaySnackbar(
+                            "用户 ${repairedSession.name} 已成功修复",
+                            coroutineScope
+                        )
                         if (hasSignRealtimeParameter) {
                             repairedSessionForRetry = repairedIndex to repairedSession
                         } else {
@@ -360,16 +364,27 @@ fun OtherUserSelectorComponent(
 
         var isDatastoreLoadReady by remember { mutableStateOf(false) }
         LaunchedEffect(Unit) {
-            val datastore = withContext(Dispatchers.IO) {
-                context.chaoxingDataStore.data.first()
+            val clonePhoneNumber = if (isCloneSession) {
+                ChaoxingHttpClient.cloneInstance?.phoneNumber
+            } else {
+                null
+            }
+            val (datastore, data, sortedSessions) = withContext(Dispatchers.IO) {
+                val loaded = context.chaoxingDataStore.data.first()
+                val filtered = loaded.otherUsersList.filter {
+                    it.phoneNumber != loaded.loginSession.phoneNumber
+                }
+                val sorted = if (clonePhoneNumber != null) {
+                    filtered.sortedBy { it.phoneNumber != clonePhoneNumber }
+                } else {
+                    filtered
+                }
+                Triple(loaded, filtered, sorted)
             }
             tagEntities = datastore.tagsLibraryList
             selfPhoneNumber = datastore.loginSession.phoneNumber
             isIgnoreAllConsistentDeviceCodeComponents =
                 datastore.preferences.isIgnoreAllConsistentDeviceCodeComponents
-            val data = datastore.otherUsersList.filter {
-                it.phoneNumber != datastore.loginSession.phoneNumber
-            }
             if (faceRecognitionData?.imageIconList?.value?.isEmpty() == true) {
                 faceRecognitionData.imageIconList.value = buildList {
                     add(
@@ -385,16 +400,6 @@ fun OtherUserSelectorComponent(
                         )
                     }
                 }
-            }
-            val sortedSessions = if (isCloneSession) {
-                val clonePhoneNumber = ChaoxingHttpClient.cloneInstance?.phoneNumber
-                if (clonePhoneNumber != null) {
-                    data.sortedBy { it.phoneNumber != clonePhoneNumber }
-                } else {
-                    data
-                }
-            } else {
-                data
             }
             signUserList.clear()
             signUserList.addAll(sortedSessions)
@@ -607,7 +612,11 @@ fun OtherUserSelectorComponent(
                             onSelectionsChange(UserSelectionChange.Set(i, checked))
                         },
                         onPositioned = { i, coordinates -> userRowCoordinates[i] = coordinates },
-                        onInspect = { inspectingFaceImagePhoneNumber = rows[it].id ?: self.phoneNumber },
+                        onInspect = if (isDevelopedMode) {
+                            { inspectingFaceImagePhoneNumber = rows[it].id ?: self.phoneNumber }
+                        } else {
+                            null
+                        },
                         onInspectFailed = { inspectedFailedFaceImagePhoneNumber = rows[it].id ?: self.phoneNumber },
                         onRepair = { repairSessionIndex = it - 1 },
                         avatarModel = { i ->
