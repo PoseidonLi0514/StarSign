@@ -26,6 +26,11 @@ on:
         required: false
         default: false
         type: boolean
+      manifest_only:
+        description: "仅刷新 stable.json（复用 R2 已有不可变 APK，跳过重新编译与 APK 上传）"
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: write
@@ -101,6 +106,7 @@ jobs:
         shell: bash
         env:
           DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run || false }}
+          MANIFEST_ONLY: ${{ github.event_name == 'workflow_dispatch' && inputs.manifest_only || false }}
           SIGNING_KEYSTORE_BASE64: ${{ secrets.SIGNING_KEYSTORE_BASE64 }}
           SIGNING_STORE_PASSWORD: ${{ secrets.SIGNING_STORE_PASSWORD }}
           SIGNING_KEY_ALIAS: ${{ secrets.SIGNING_KEY_ALIAS }}
@@ -115,12 +121,17 @@ jobs:
         run: |
           set -euo pipefail
           missing=()
-          for key in SIGNING_KEYSTORE_BASE64 SIGNING_STORE_PASSWORD SIGNING_KEY_ALIAS SIGNING_KEY_PASSWORD BAIDU_API_KEY UPDATE_BASE_URL; do
+          if [ "$MANIFEST_ONLY" = "true" ]; then
+            required_common=(UPDATE_BASE_URL)
+          else
+            required_common=(SIGNING_KEYSTORE_BASE64 SIGNING_STORE_PASSWORD SIGNING_KEY_ALIAS SIGNING_KEY_PASSWORD BAIDU_API_KEY UPDATE_BASE_URL)
+          fi
+          for key in "${required_common[@]}"; do
             if [ -z "${!key}" ]; then
               missing+=("$key")
             fi
           done
-          if [ "$DRY_RUN" != "true" ]; then
+          if [ "$DRY_RUN" != "true" ] || [ "$MANIFEST_ONLY" = "true" ]; then
             for key in R2_ACCOUNT_ID R2_ACCESS_KEY_ID R2_SECRET_ACCESS_KEY R2_BUCKET; do
               if [ -z "${!key}" ]; then
                 missing+=("$key")
@@ -145,15 +156,18 @@ jobs:
           echo "r2_prefix=${normalized_prefix}" >> "$GITHUB_OUTPUT"
 
       - name: Set up JDK 21
+        if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.manifest_only) }}
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: "21"
 
       - name: Setup Gradle
+        if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.manifest_only) }}
         uses: gradle/actions/setup-gradle@v4
 
       - name: Decode signing keystore
+        if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.manifest_only) }}
         shell: bash
         env:
           SIGNING_KEYSTORE_BASE64: ${{ secrets.SIGNING_KEYSTORE_BASE64 }}
@@ -163,6 +177,7 @@ jobs:
           chmod 600 "$RUNNER_TEMP/starsign-release.jks"
 
       - name: Build signed Release APK
+        if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.manifest_only) }}
         shell: bash
         env:
           SIGNING_STORE_FILE: ${{ runner.temp }}/starsign-release.jks
@@ -176,6 +191,24 @@ jobs:
           chmod +x ./gradlew
           ./gradlew :app:assembleRelease --no-daemon
 
+      - name: Fetch existing Release APK from Cloudflare R2 (manifest-only)
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.manifest_only }}
+        shell: bash
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          R2_ENDPOINT: https://${{ secrets.R2_ACCOUNT_ID }}.r2.cloudflarestorage.com
+          R2_BUCKET: ${{ steps.config.outputs.r2_bucket }}
+          R2_PREFIX: ${{ steps.config.outputs.r2_prefix }}
+          VERSION_NAME: ${{ steps.version.outputs.version_name }}
+          APK_FILENAME: ${{ steps.version.outputs.apk_filename }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/existing-apk"
+          aws s3 cp "s3://${R2_BUCKET}/${R2_PREFIX}/releases/v${VERSION_NAME}/${APK_FILENAME}" \
+            "$RUNNER_TEMP/existing-apk/${APK_FILENAME}" \
+            --endpoint-url "$R2_ENDPOINT"
+
       - name: Verify APK signature and generate stable.json
         id: artifact
         shell: python3 {0}
@@ -183,6 +216,8 @@ jobs:
           VERSION_NAME: ${{ steps.version.outputs.version_name }}
           VERSION_CODE: ${{ steps.version.outputs.version_code }}
           APK_FILENAME: ${{ steps.version.outputs.apk_filename }}
+          MANIFEST_ONLY: ${{ github.event_name == 'workflow_dispatch' && inputs.manifest_only || false }}
+          EXISTING_APK_PATH: ${{ runner.temp }}/existing-apk/${{ steps.version.outputs.apk_filename }}
           GITHUB_REF_TYPE: ${{ github.ref_type }}
           GITHUB_REF_NAME: ${{ github.ref_name }}
           INPUT_CHANGELOG: ${{ github.event_name == 'workflow_dispatch' && inputs.changelog || '' }}
@@ -197,28 +232,37 @@ jobs:
           import shutil
           import subprocess
 
-          release_dir = pathlib.Path("app/build/outputs/apk/release")
-          apks = sorted(release_dir.glob("*.apk"))
-          if not apks:
-              raise SystemExit(f"未在 {release_dir} 找到 Release APK")
-          unsigned_apks = [p for p in apks if "unsigned" in p.name.lower()]
-          if unsigned_apks and len(unsigned_apks) == len(apks):
-              raise SystemExit(f"检测到未签名的 Release APK: {[p.name for p in unsigned_apks]}")
-
-          source_apk = next((p for p in apks if "unsigned" not in p.name.lower()), apks[0])
           out_dir = pathlib.Path("dist")
           out_dir.mkdir(parents=True, exist_ok=True)
-
           apk_filename = os.environ["APK_FILENAME"]
-          target_apk = out_dir / apk_filename
-          shutil.copy2(source_apk, target_apk)
+          manifest_only = os.environ.get("MANIFEST_ONLY", "false").lower() == "true"
+
+          if manifest_only:
+              hash_source_apk = pathlib.Path(os.environ["EXISTING_APK_PATH"])
+              if not hash_source_apk.is_file():
+                  raise SystemExit(f"manifest_only 模式下未找到已有 APK: {hash_source_apk}")
+              apk_path_output = ""
+          else:
+              release_dir = pathlib.Path("app/build/outputs/apk/release")
+              apks = sorted(release_dir.glob("*.apk"))
+              if not apks:
+                  raise SystemExit(f"未在 {release_dir} 找到 Release APK")
+              unsigned_apks = [p for p in apks if "unsigned" in p.name.lower()]
+              if unsigned_apks and len(unsigned_apks) == len(apks):
+                  raise SystemExit(f"检测到未签名的 Release APK: {[p.name for p in unsigned_apks]}")
+
+              source_apk = next((p for p in apks if "unsigned" not in p.name.lower()), apks[0])
+              target_apk = out_dir / apk_filename
+              shutil.copy2(source_apk, target_apk)
+              hash_source_apk = target_apk
+              apk_path_output = str(target_apk)
 
           h = hashlib.sha256()
-          with target_apk.open("rb") as f:
+          with hash_source_apk.open("rb") as f:
               for chunk in iter(lambda: f.read(65536), b""):
                   h.update(chunk)
           sha256_hex = h.hexdigest()
-          size_bytes = target_apk.stat().st_size
+          size_bytes = hash_source_apk.stat().st_size
 
           (out_dir / f"{apk_filename}.sha256").write_text(
               f"{sha256_hex}  {apk_filename}\n",
@@ -226,24 +270,39 @@ jobs:
           )
 
           changelog = os.environ.get("INPUT_CHANGELOG", "").strip()
-          if not changelog and os.environ.get("GITHUB_REF_TYPE") == "tag":
-              actual_tag = os.environ.get("GITHUB_REF_NAME", "").strip()
-              if actual_tag:
-                  tag_obj_type = subprocess.run(
-                      ["git", "cat-file", "-t", f"refs/tags/{actual_tag}"],
+          if not changelog:
+              target_tag = (
+                  os.environ.get("GITHUB_REF_NAME", "").strip()
+                  if os.environ.get("GITHUB_REF_TYPE") == "tag"
+                  else f"v{os.environ['VERSION_NAME']}"
+              )
+              if target_tag:
+                  # actions/checkout@v4 在 Tag 触发时会用提交 SHA 覆盖本地 refs/tags/<tag>，
+                  # 显式从 origin 拉取原始 Tag 对象到临时引用以保留附注标签正文
+                  temp_tag_ref = f"refs/release-tags/{target_tag}"
+                  subprocess.run(
+                      ["git", "fetch", "--no-tags", "origin", f"+refs/tags/{target_tag}:{temp_tag_ref}"],
                       text=True,
                       encoding="utf-8",
                       capture_output=True,
-                  ).stdout.strip()
-                  if tag_obj_type == "tag":
-                      tag_body = subprocess.run(
-                          ["git", "for-each-ref", "--format=%(contents:body)", f"refs/tags/{actual_tag}"],
+                  )
+                  for lookup_ref in (temp_tag_ref, f"refs/tags/{target_tag}"):
+                      tag_obj_type = subprocess.run(
+                          ["git", "cat-file", "-t", lookup_ref],
                           text=True,
                           encoding="utf-8",
                           capture_output=True,
                       ).stdout.strip()
-                      if tag_body:
-                          changelog = tag_body
+                      if tag_obj_type == "tag":
+                          tag_body = subprocess.run(
+                              ["git", "for-each-ref", "--format=%(contents:body)", lookup_ref],
+                              text=True,
+                              encoding="utf-8",
+                              capture_output=True,
+                          ).stdout.strip()
+                          if tag_body:
+                              changelog = tag_body
+                              break
           if not changelog:
               tags_out = subprocess.check_output(
                   ["git", "tag", "--sort=-creatordate"], text=True
@@ -290,7 +349,7 @@ jobs:
           )
 
           with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
-              out.write(f"apk_path={target_apk}\n")
+              out.write(f"apk_path={apk_path_output}\n")
               out.write(f"apk_relative_path={apk_relative_path}\n")
               out.write(f"sha256={sha256_hex}\n")
               out.write(f"size={size_bytes}\n")
@@ -298,7 +357,7 @@ jobs:
               delimiter = f"EOF_CHANGELOG_{sha256_hex[:16]}"
               out.write(f"changelog<<{delimiter}\n{changelog}\n{delimiter}\n")
 
-          print(f"Prepared {target_apk} ({size_bytes} bytes, sha256={sha256_hex})")
+          print(f"Prepared {hash_source_apk} ({size_bytes} bytes, sha256={sha256_hex}, manifest_only={manifest_only})")
 
       - name: Upload APK and stable.json to Cloudflare R2
         if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.dry_run) }}
@@ -309,16 +368,19 @@ jobs:
           R2_ENDPOINT: https://${{ secrets.R2_ACCOUNT_ID }}.r2.cloudflarestorage.com
           R2_BUCKET: ${{ steps.config.outputs.r2_bucket }}
           R2_PREFIX: ${{ steps.config.outputs.r2_prefix }}
+          MANIFEST_ONLY: ${{ github.event_name == 'workflow_dispatch' && inputs.manifest_only || false }}
           APK_PATH: ${{ steps.artifact.outputs.apk_path }}
           APK_REL_PATH: ${{ steps.artifact.outputs.apk_relative_path }}
           MANIFEST_PATH: ${{ steps.artifact.outputs.manifest_path }}
         run: |
           set -euo pipefail
-          # 1. 先上传不可变 APK，确认成功后再刷新 stable.json，防止客户端读到新清单时 APK 尚未就绪
-          aws s3 cp "$APK_PATH" "s3://${R2_BUCKET}/${R2_PREFIX}/${APK_REL_PATH}" \
-            --endpoint-url "$R2_ENDPOINT" \
-            --content-type "application/vnd.android.package-archive" \
-            --cache-control "public, max-age=31536000, immutable"
+          if [ "$MANIFEST_ONLY" != "true" ]; then
+            # 1. 先上传不可变 APK，确认成功后再刷新 stable.json，防止客户端读到新清单时 APK 尚未就绪
+            aws s3 cp "$APK_PATH" "s3://${R2_BUCKET}/${R2_PREFIX}/${APK_REL_PATH}" \
+              --endpoint-url "$R2_ENDPOINT" \
+              --content-type "application/vnd.android.package-archive" \
+              --cache-control "public, max-age=31536000, immutable"
+          fi
 
           # 2. 上传清单文件（禁止长缓存，保证新版本立即可见）
           aws s3 cp "$MANIFEST_PATH" "s3://${R2_BUCKET}/${R2_PREFIX}/stable.json" \
@@ -378,7 +440,7 @@ jobs:
             dist/${{ steps.version.outputs.apk_filename }}.sha256
             dist/stable.json
 
-      - name: Cleanup temporary keystore
+      - name: Cleanup temporary files
         if: always()
         shell: bash
-        run: rm -f "$RUNNER_TEMP/starsign-release.jks"
+        run: rm -rf "$RUNNER_TEMP/starsign-release.jks" "$RUNNER_TEMP/existing-apk"
