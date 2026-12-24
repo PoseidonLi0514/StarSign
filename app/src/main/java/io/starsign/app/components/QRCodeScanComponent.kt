@@ -78,14 +78,19 @@ import com.google.mlkit.vision.barcode.BarcodeScannerOptions
 import com.google.mlkit.vision.barcode.BarcodeScanning
 import com.google.mlkit.vision.barcode.common.Barcode
 import com.google.mlkit.vision.common.InputImage
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import io.starsign.app.R
 import io.starsign.app.data.settings.AppTooltipKey
 import io.starsign.app.data.settings.TooltipRepository
 import io.starsign.app.utilities.LocalSnackbarHostState
 import io.starsign.app.utilities.chaoxingDataStore
+import io.starsign.app.utilities.decodePhotoBitmap
 import io.starsign.app.utilities.displaySnackbar
+import io.starsign.app.utilities.scaleDownToMaxDimension
 import io.starsign.app.utilities.snackbarReport
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -141,48 +146,97 @@ fun QRCodeScanComponent(
             }
         }
 
-        // 相册选图识别使用独立短生命周期 BarcodeScanner，避免与相机绑定生命周期相互关闭冲突。
+        // 相册选图在 IO 线程降采样解码后再交给短生命周期 BarcodeScanner，避免主线程 ANR/OOM 及与相机分析器关闭冲突。
         val photoPickerLauncher = rememberLauncherForActivityResult(
             contract = ActivityResultContracts.PickVisualMedia()
         ) { uri: Uri? ->
             if (uri == null || !isComponentActive.get()) return@rememberLauncherForActivityResult
-            val galleryScanner = createQrCodeScanner()
-            runCatching {
-                val inputImage = InputImage.fromFilePath(appContext, uri)
-                galleryScanner.process(inputImage)
-                    .addOnSuccessListener { barcodes ->
-                        if (!isComponentActive.get()) return@addOnSuccessListener
-                        if (barcodes.isNotEmpty()) {
-                            latestOnScanResult(barcodes[0])
-                        } else {
-                            hapticFeedback.performHapticFeedback(HapticFeedbackType.Reject)
-                            snackbarHostState.displaySnackbar(
-                                "未能识别出二维码",
-                                coroutineScope
-                            )
+            coroutineScope.launch {
+                val decodeResult = runCatching {
+                    withContext(Dispatchers.IO) {
+                        val decoded = appContext.contentResolver.decodePhotoBitmap(uri)
+                            ?.scaleDownToMaxDimension()
+                        if (decoded != null && (!isActive || !isComponentActive.get())) {
+                            if (!decoded.isRecycled) decoded.recycle()
+                            return@withContext null
                         }
+                        decoded
                     }
-                    .addOnFailureListener {
-                        if (!isComponentActive.get()) return@addOnFailureListener
-                        it.snackbarReport(
+                }
+                val decodedBitmap = decodeResult.getOrElse { throwable ->
+                    if (throwable is CancellationException) throw throwable
+                    if (isComponentActive.get()) {
+                        throwable.snackbarReport(
                             snackbarHostState,
                             coroutineScope,
                             "无法处理选中的图片",
                             hapticFeedback
                         )
                     }
-                    .addOnCompleteListener {
-                        runCatching { galleryScanner.close() }
+                    return@launch
+                }
+                if (decodedBitmap == null) {
+                    if (isComponentActive.get()) {
+                        hapticFeedback.performHapticFeedback(HapticFeedbackType.Reject)
+                        snackbarHostState.displaySnackbar("无法读取选中的图片", coroutineScope)
                     }
-            }.onFailure {
-                runCatching { galleryScanner.close() }
-                if (!isComponentActive.get()) return@onFailure
-                it.snackbarReport(
-                    snackbarHostState,
-                    coroutineScope,
-                    "无法处理选中的图片",
-                    hapticFeedback
-                )
+                    return@launch
+                }
+
+                if (!isComponentActive.get()) {
+                    if (!decodedBitmap.isRecycled) decodedBitmap.recycle()
+                    return@launch
+                }
+
+                val galleryScanner = createQrCodeScanner()
+                val isCleanedUp = AtomicBoolean(false)
+                fun cleanupResources() {
+                    if (isCleanedUp.compareAndSet(false, true)) {
+                        runCatching { galleryScanner.close() }
+                        if (!decodedBitmap.isRecycled) {
+                            decodedBitmap.recycle()
+                        }
+                    }
+                }
+
+                runCatching {
+                    val inputImage = InputImage.fromBitmap(decodedBitmap, 0)
+                    galleryScanner.process(inputImage)
+                        .addOnSuccessListener { barcodes ->
+                            if (!isComponentActive.get()) return@addOnSuccessListener
+                            if (barcodes.isNotEmpty()) {
+                                latestOnScanResult(barcodes[0])
+                            } else {
+                                hapticFeedback.performHapticFeedback(HapticFeedbackType.Reject)
+                                snackbarHostState.displaySnackbar(
+                                    "未能识别出二维码",
+                                    coroutineScope
+                                )
+                            }
+                        }
+                        .addOnFailureListener {
+                            if (!isComponentActive.get()) return@addOnFailureListener
+                            it.snackbarReport(
+                                snackbarHostState,
+                                coroutineScope,
+                                "无法处理选中的图片",
+                                hapticFeedback
+                            )
+                        }
+                        .addOnCompleteListener {
+                            cleanupResources()
+                        }
+                }.onFailure { throwable ->
+                    cleanupResources()
+                    if (throwable is CancellationException) throw throwable
+                    if (!isComponentActive.get()) return@onFailure
+                    throwable.snackbarReport(
+                        snackbarHostState,
+                        coroutineScope,
+                        "无法处理选中的图片",
+                        hapticFeedback
+                    )
+                }
             }
         }
 

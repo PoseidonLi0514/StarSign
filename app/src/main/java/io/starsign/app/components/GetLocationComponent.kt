@@ -170,6 +170,7 @@ fun GetLocationComponent(
                     isUserLocationRequested = false
                     if (!isExplicitLocate && !hasAppliedInitialLocation && !session.hasSelectedMarker) {
                         hasAppliedInitialLocation = true
+                        isNeedLocationDescribe = false
                         val remembered = rememberedSignedLocation
                         val initialPosition = remembered?.let {
                             LatLng(it.latitude, it.longitude)
@@ -177,7 +178,8 @@ fun GetLocationComponent(
                         session.moveCamera(initialPosition)
                         clickedPosition = initialPosition
                         clickedName = remembered?.address
-                            ?: location.addrStr?.removePrefix("中国") ?: ""
+                            ?: location.addrStr?.removePrefix("中国")?.takeIf { it.isNotBlank() }
+                            ?: "自定义位置"
                         clickedLabel = remembered?.label
                     } else {
                         hasAppliedInitialLocation = true
@@ -188,9 +190,23 @@ fun GetLocationComponent(
                         )
                     }
                 },
+                onLocationFailed = { locType ->
+                    val isExplicitLocate = isUserLocationRequested
+                    isUserLocationRequested = false
+                    if (isExplicitLocate) {
+                        hapticFeedback.performHapticFeedback(HapticFeedbackType.Reject)
+                        snackbarHost.displaySnackbar(
+                            "定位失败（错误码：$locType），请检查定位服务后重试",
+                            coroutineScope
+                        )
+                    }
+                },
                 onReverseGeoCodeResult = { result ->
-                    clickedName = result.address
                     val firstPoi = result.poiList?.firstOrNull()?.name?.takeIf { it.isNotBlank() }
+                    clickedName = result.address?.takeIf { it.isNotBlank() }
+                        ?: firstPoi
+                        ?: clickedLabel?.takeIf { it.isNotBlank() }
+                        ?: "自定义位置"
                     if (isNeedLocationDescribe) {
                         clickedLabel = clickedLabel ?: firstPoi ?: "自定义位置"
                         isNeedLocationDescribe = false
@@ -198,8 +214,16 @@ fun GetLocationComponent(
                         clickedLabel = firstPoi ?: "自定义位置"
                     }
                 },
+                onReverseGeoCodeFailed = {
+                    isNeedLocationDescribe = false
+                    if (clickedName == "加载中..." || clickedName == "未指定" || clickedName.isBlank()) {
+                        clickedName = clickedLabel?.takeIf { it.isNotBlank() } ?: "自定义位置"
+                    }
+                    snackbarHost.displaySnackbar("获取位置描述失败，已使用默认名称", coroutineScope)
+                },
                 onMapClick = { position ->
                     hapticFeedback.performHapticFeedback(HapticFeedbackType.ContextClick)
+                    isNeedLocationDescribe = false
                     clickedPosition = position
                     clickedLabel = null
                 },
@@ -217,11 +241,13 @@ fun GetLocationComponent(
                         isNeedLocationDescribe = true
                         clickedName = "加载中..."
                     } else {
+                        isNeedLocationDescribe = false
                         clickedName = address
                     }
                 },
                 onMarkerDragged = { position ->
                     hapticFeedback.performHapticFeedback(HapticFeedbackType.ContextClick)
+                    isNeedLocationDescribe = false
                     clickedPosition = position
                     clickedLabel = null
                 }
@@ -357,6 +383,7 @@ fun GetLocationComponent(
                 onDismiss = { isShowFavoriteLocationDialog = false },
                 onSelectLocation = { target ->
                     val position = LatLng(target.latitude, target.longitude)
+                    isNeedLocationDescribe = false
                     clickedPosition = position
                     clickedName = target.address
                     clickedLabel = target.label

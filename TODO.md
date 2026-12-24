@@ -41,12 +41,12 @@
 
 ## Batch 2：地图定位与扫码解码（P1 `#9`、`#11`）
 
-- [ ] **#9 [P1] `BaiduMapSession` 反地理编码竞态、失败卡死“加载中...”与未校验 `BDLocation.locType`**
+- [x] **#9 [P1] `BaiduMapSession` 反地理编码竞态、失败卡死“加载中...”与未校验 `BDLocation.locType`**
   - 为反地理编码增加递增请求序号守卫与失败回调，避免迟到结果覆盖较新选点或永久卡在 `"加载中..."`
   - 在所有选点入口统一复位 `isNeedLocationDescribe = false`
   - `onReceiveLocation` 校验 `BDLocation.locType` 与合法经纬度范围（排除 `Double.MIN_VALUE` / `(0, 0)` 等无效定位）
   - 提取纯逻辑校验与序号守卫并补充单元测试
-- [ ] **#11 [P1] `QRCodeScanComponent` 相册选图在主线程同步执行 `InputImage.fromFilePath`**
+- [x] **#11 [P1] `QRCodeScanComponent` 相册选图在主线程同步执行 `InputImage.fromFilePath`**
   - 迁至 `Dispatchers.IO` 使用 `decodePhotoBitmap(uri)?.scaleDownToMaxDimension()` 解码并构造 `InputImage.fromBitmap(bitmap, 0)`
   - 在完成、异常与取消路径妥善回收 `Bitmap` 并关闭 `galleryScanner`
 
