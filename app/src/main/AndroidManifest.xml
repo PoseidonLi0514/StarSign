@@ -33,6 +33,7 @@
     </queries>
 
     <application
+        android:name=".StarSignApplication"
         android:allowBackup="true"
         android:appCategory="productivity"
         android:dataExtractionRules="@xml/data_extraction_rules"

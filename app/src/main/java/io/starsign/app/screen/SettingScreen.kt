@@ -40,7 +40,10 @@ import io.starsign.app.feature.settings.AccountSection
 import io.starsign.app.feature.settings.AppearanceAndPreferencesSection
 import io.starsign.app.feature.settings.DebugCommandDialog
 import io.starsign.app.feature.settings.DeveloperSection
+import io.starsign.app.feature.settings.DiagnosticLogSection
 import io.starsign.app.feature.settings.SettingsAccountInfo
+import io.starsign.app.logging.DiagnosticLogSanitizer
+import io.starsign.app.logging.DiagnosticLogger
 import io.starsign.app.feature.settings.SettingsDebugCommand
 import io.starsign.app.feature.settings.SettingsUiState
 import io.starsign.app.feature.settings.SignoffConfirmDialog
@@ -85,6 +88,8 @@ fun SettingScreen(
     val cloneClient by ChaoxingHttpClient.cloneInstanceFlow.collectAsState()
     val displayUserEntity =
         (cloneClient ?: ChaoxingHttpClient.instance)?.userEntity
+    val diagnosticQueueStats by DiagnosticLogger.queueStats.collectAsState()
+    var isUploadingDiagnosticLogs by remember { mutableStateOf(false) }
     var isShowSignoffDialog by remember { mutableStateOf(false) }
     var isCommandDialogVisible by remember { mutableStateOf(false) }
     var isCheckingUpdate by remember { mutableStateOf(false) }
@@ -147,6 +152,7 @@ fun SettingScreen(
                 coroutineScope.launch {
                     runCatching {
                         ChaoxingHttpClient.cloneInstance = null
+                        DiagnosticLogger.clearAccountContext()
                         settingsRepository.clearLoginSession()
                     }.onSuccess {
                         naviToLoginScreen()
@@ -273,6 +279,69 @@ fun SettingScreen(
                 onUseDynamicColorChange = { checked ->
                     launchPreferenceWrite {
                         settingsRepository.setUseDynamicColor(checked)
+                    }
+                }
+            )
+            Spacer(modifier = Modifier.height(2.dp))
+            DiagnosticLogSection(
+                isUploadEnabled = uiState.preferences.isDiagnosticLogUploadEnabled,
+                isEndpointConfigured = DiagnosticLogger.isUploadEndpointConfigured,
+                deviceAlias = uiState.preferences.diagnosticDeviceAlias,
+                fallbackDisplayLabel = DiagnosticLogSanitizer.resolveDeviceDisplayLabel(
+                    deviceAlias = "",
+                    rawAccountName = displayUserEntity?.name,
+                    model = Build.MODEL.orEmpty(),
+                    sdkInt = Build.VERSION.SDK_INT
+                ),
+                queueStats = diagnosticQueueStats,
+                isUploadingNow = isUploadingDiagnosticLogs,
+                onUploadEnabledChange = { checked ->
+                    DiagnosticLogger.updatePreferences(
+                        isEnabled = checked,
+                        alias = uiState.preferences.diagnosticDeviceAlias
+                    )
+                    launchPreferenceWrite {
+                        settingsRepository.setDiagnosticLogUploadEnabled(checked)
+                    }
+                },
+                onDeviceAliasSave = { newAlias ->
+                    DiagnosticLogger.updatePreferences(
+                        isEnabled = uiState.preferences.isDiagnosticLogUploadEnabled,
+                        alias = newAlias
+                    )
+                    launchPreferenceWrite {
+                        settingsRepository.setDiagnosticDeviceAlias(newAlias)
+                    }
+                    snackbarHostState.displaySnackbar(
+                        if (newAlias.isNotBlank()) "已设置日志设备名称：$newAlias" else "已清空备注，将使用脱敏名称",
+                        coroutineScope
+                    )
+                },
+                onUploadNow = {
+                    isUploadingDiagnosticLogs = true
+                    coroutineScope.launch {
+                        runCatching {
+                            DiagnosticLogger.flushNow(isIncludeDebugSnapshots = true)
+                        }.onSuccess { summary ->
+                            isUploadingDiagnosticLogs = false
+                            val msg = when {
+                                !summary.isConfigured -> "当前构建未配置日志上传地址"
+                                summary.failedCount > 0 -> "上传失败：${summary.lastError ?: "网络异常"}"
+                                summary.uploadedBatches == 0 &&
+                                    summary.uploadedCrashes == 0 &&
+                                    summary.uploadedSnapshots == 0 -> "暂无新的待上传日志"
+
+                                else -> "上传完成：批次 ${summary.uploadedBatches}，崩溃 ${summary.uploadedCrashes}，快照 ${summary.uploadedSnapshots}"
+                            }
+                            snackbarHostState.displaySnackbar(msg, coroutineScope)
+                        }.onFailure { throwable ->
+                            isUploadingDiagnosticLogs = false
+                            if (throwable is CancellationException) throw throwable
+                            snackbarHostState.displaySnackbar(
+                                "上传诊断日志失败：${throwable.message ?: throwable.javaClass.simpleName}",
+                                coroutineScope
+                            )
+                        }
                     }
                 }
             )

@@ -21,6 +21,8 @@ import io.starsign.app.entity.ChaoxingCourseActivitiesEntity
 import io.starsign.app.entity.ChaoxingCourseEntity
 import io.starsign.app.entity.ChaoxingSignActivityEntity
 import io.starsign.app.entity.RecommendActivityEntity
+import io.starsign.app.logging.DiagnosticLevel
+import io.starsign.app.logging.DiagnosticLogger
 import io.starsign.app.utilities.ChaoxingParseDataException
 import io.starsign.app.utilities.checkResponseThrowException
 import io.starsign.app.utilities.requirePredictable
@@ -127,6 +129,7 @@ object ChaoxingActivityHelper {
         course: ChaoxingCourseEntity
     ): ChaoxingCourseActivitiesEntity =
         withContext(Dispatchers.IO) {
+            val startMs = System.currentTimeMillis()
             client.newCall(
                 Request.Builder().get().url(
                     URL_ACTIVITY_LOAD.newBuilder()
@@ -139,18 +142,48 @@ object ChaoxingActivityHelper {
                 val responseBody = response.body.string()
                 val fullJson = JSONObject.parseObject(responseBody)
                 val jsonResult = fullJson?.getJSONObject("data")
-                    ?: throw ChaoxingParseDataException(
-                        fullJson?.getString("errorMsg") ?: "解析课程数据失败",
-                        data = responseBody
-                    )
-                val activeList = jsonResult.getJSONArray("activeList")?.map { activity ->
+                    ?: run {
+                        DiagnosticLogger.logFetch(
+                            subCategory = "fetch.activities",
+                            message = "课程活动解析失败（缺少 data）: ${course.courseName}",
+                            level = DiagnosticLevel.WARN,
+                            fields = mapOf(
+                                "courseId" to course.courseId,
+                                "classId" to course.classId,
+                                "courseName" to course.courseName,
+                                "errorMsg" to (fullJson?.getString("errorMsg") ?: ""),
+                                "responseSnippet" to responseBody.take(1024),
+                                "costMs" to (System.currentTimeMillis() - startMs)
+                            )
+                        )
+                        throw ChaoxingParseDataException(
+                            fullJson?.getString("errorMsg") ?: "解析课程数据失败",
+                            data = responseBody
+                        )
+                    }
+                val rawActiveList = jsonResult.getJSONArray("activeList")
+                val activeList = rawActiveList?.map { activity ->
                     activity as JSONObject
                 }?.filter { activity ->
                     activity.getInteger("type") == 2 || activity.getInteger("type") == 74
-                } ?: throw ChaoxingParseDataException(
-                    fullJson.getString("errorMsg") ?: "解析课程数据失败",
-                    data = jsonResult.toJSONString()
-                )
+                } ?: run {
+                    DiagnosticLogger.logFetch(
+                        subCategory = "fetch.activities",
+                        message = "课程活动解析失败（缺少 activeList）: ${course.courseName}",
+                        level = DiagnosticLevel.WARN,
+                        fields = mapOf(
+                            "courseId" to course.courseId,
+                            "classId" to course.classId,
+                            "courseName" to course.courseName,
+                            "errorMsg" to (fullJson.getString("errorMsg") ?: ""),
+                            "costMs" to (System.currentTimeMillis() - startMs)
+                        )
+                    )
+                    throw ChaoxingParseDataException(
+                        fullJson.getString("errorMsg") ?: "解析课程数据失败",
+                        data = jsonResult.toJSONString()
+                    )
+                }
                 val signActivities = List(activeList.size) { i ->
                     val activity = activeList[i]
                     runCatching {
@@ -177,7 +210,7 @@ object ChaoxingActivityHelper {
                         )
                     }
                 }
-                runCatching {
+                val entity = runCatching {
                     ChaoxingCourseActivitiesEntity(
                         jsonResult.getJSONObject("ext").toString(),
                         course,
@@ -190,6 +223,21 @@ object ChaoxingActivityHelper {
                         jsonResult.toJSONString()
                     )
                 }
+                val ongoingCount = signActivities.count { it.status == 1 }
+                DiagnosticLogger.logFetch(
+                    subCategory = "fetch.activities",
+                    message = "拉取课程活动成功: ${course.courseName} (签到活动=${signActivities.size}, 进行中=$ongoingCount)",
+                    fields = mapOf(
+                        "courseId" to course.courseId,
+                        "classId" to course.classId,
+                        "courseName" to course.courseName,
+                        "totalRawActivities" to rawActiveList.size,
+                        "signActivityCount" to signActivities.size,
+                        "ongoingCount" to ongoingCount,
+                        "costMs" to (System.currentTimeMillis() - startMs)
+                    )
+                )
+                entity
             }
         }
 }

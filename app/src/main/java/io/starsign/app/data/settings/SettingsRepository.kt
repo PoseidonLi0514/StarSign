@@ -50,6 +50,45 @@ class SettingsRepository(
         updatePreferences { setAlwaysForceSign(isEnabled) }
     }
 
+    suspend fun setDiagnosticLogUploadEnabled(isEnabled: Boolean) {
+        updatePreferences { setIsDisableDiagnosticLogUpload(!isEnabled) }
+    }
+
+    suspend fun setDiagnosticDeviceAlias(alias: String) {
+        val normalized = alias.trim().take(32)
+        updatePreferences { setDiagnosticDeviceAlias(normalized) }
+    }
+
+    suspend fun ensureDiagnosticInstallId(generator: () -> String): String {
+        var resolved = ""
+        store.updateData { current ->
+            val existing = current.preferences.diagnosticInstallId
+            if (existing.isNotBlank()) {
+                resolved = existing
+                current
+            } else {
+                resolved = generator()
+                val updatedPreferences = current.preferences.toBuilder()
+                    .setDiagnosticInstallId(resolved)
+                    .build()
+                current.toBuilder().setPreferences(updatedPreferences).build()
+            }
+        }
+        return resolved
+    }
+
+    suspend fun incrementDiagnosticAliasPromptCount(): Int {
+        var nextCount = 0
+        store.updateData { current ->
+            nextCount = current.preferences.diagnosticAliasPromptCount + 1
+            val updatedPreferences = current.preferences.toBuilder()
+                .setDiagnosticAliasPromptCount(nextCount)
+                .build()
+            current.toBuilder().setPreferences(updatedPreferences).build()
+        }
+        return nextCount
+    }
+
     suspend fun setCustomizedClient(
         userAgentPreference: String,
         packageNamePreference: String

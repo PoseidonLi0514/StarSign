@@ -6,6 +6,7 @@
 
 package io.starsign.app.shell
 
+import android.os.Build
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
@@ -59,14 +60,20 @@ import coil3.disk.DiskCache
 import coil3.disk.directory
 import coil3.network.okhttp.OkHttpNetworkFetcherFactory
 import coil3.request.crossfade
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import okhttp3.OkHttpClient
 import io.starsign.app.R
 import io.starsign.app.api.ChaoxingHttpClient
 import io.starsign.app.components.AppUpdateDialog
 import io.starsign.app.components.CenterCircularProgressIndicator
 import io.starsign.app.components.CloneSessionTips
+import io.starsign.app.components.DiagnosticAliasPromptDialog
 import io.starsign.app.data.settings.AppPreferences
 import io.starsign.app.data.settings.SettingsRepository
+import io.starsign.app.logging.DiagnosticLogSanitizer
+import io.starsign.app.logging.DiagnosticLogger
 import io.starsign.app.navigation.AppNavHost
 import io.starsign.app.screen.CourseListDestination
 import io.starsign.app.screen.LoginDestination
@@ -106,8 +113,48 @@ fun StarSignApp(
         mutableStateOf(StartupAutoUpdateState())
     }
     var pendingExternalQueryTipsEventId by rememberSaveable { mutableStateOf<Long?>(null) }
+    var hasHandledAliasPromptThisLaunch by rememberSaveable { mutableStateOf(false) }
+    var activeAliasPromptNumber by rememberSaveable { mutableStateOf<Int?>(null) }
 
     val startDestination = startupOutcome?.startDestination
+    val appCoroutineScope = rememberCoroutineScope()
+
+    LaunchedEffect(
+        appPreferences.diagnosticInstallId,
+        appPreferences.isDiagnosticLogUploadEnabled,
+        appPreferences.diagnosticDeviceAlias
+    ) {
+        if (appPreferences.diagnosticInstallId.isBlank()) return@LaunchedEffect
+        DiagnosticLogger.updatePreferences(
+            isEnabled = appPreferences.isDiagnosticLogUploadEnabled,
+            alias = appPreferences.diagnosticDeviceAlias
+        )
+    }
+
+    // 仅以 startupOutcome 为 key，避免在协程内更新 hasHandledAliasPromptThisLaunch 触发自取消；
+    // 不阻塞等待远端更新检查，进入主界面即判定并在无更新弹窗遮挡时立即展示。
+    LaunchedEffect(startupOutcome) {
+        if (hasHandledAliasPromptThisLaunch) return@LaunchedEffect
+        if (startupOutcome !is AppStartupOutcome.Ready) return@LaunchedEffect
+        runCatching {
+            val snapshot = settingsRepository.readSnapshot()
+            val prefs = snapshot.preferences
+            if (DiagnosticLogSanitizer.shouldPromptDeviceAlias(
+                    deviceAlias = prefs.diagnosticDeviceAlias,
+                    promptCount = prefs.diagnosticAliasPromptCount
+                )
+            ) {
+                val nextCount = settingsRepository.incrementDiagnosticAliasPromptCount()
+                hasHandledAliasPromptThisLaunch = true
+                activeAliasPromptNumber = nextCount
+            } else {
+                hasHandledAliasPromptThisLaunch = true
+            }
+        }.onFailure { throwable ->
+            if (throwable is CancellationException) throw throwable
+            throwable.logUnexpectedError("StarSignAliasPrompt")
+        }
+    }
 
     LaunchedEffect(Unit) {
         ChaoxingHttpClient.warningMessages.collect { message ->
@@ -182,6 +229,39 @@ fun StarSignApp(
                         autoUpdateState = autoUpdateState.copy(pendingUpdate = null)
                     }
                 )
+            }
+            if (autoUpdateState.pendingUpdate == null) {
+                activeAliasPromptNumber?.let { promptNumber ->
+                    val fallbackLabel = DiagnosticLogSanitizer.resolveDeviceDisplayLabel(
+                        deviceAlias = "",
+                        rawAccountName = ChaoxingHttpClient.instance?.name,
+                        model = Build.MODEL.orEmpty(),
+                        sdkInt = Build.VERSION.SDK_INT
+                    )
+                    DiagnosticAliasPromptDialog(
+                        fallbackDisplayLabel = fallbackLabel,
+                        currentPromptNumber = promptNumber,
+                        onSaveAlias = { newAlias ->
+                            activeAliasPromptNumber = null
+                            DiagnosticLogger.updatePreferences(
+                                isEnabled = appPreferences.isDiagnosticLogUploadEnabled,
+                                alias = newAlias
+                            )
+                            appCoroutineScope.launch(Dispatchers.IO) {
+                                runCatching {
+                                    settingsRepository.setDiagnosticDeviceAlias(newAlias)
+                                }.onFailure { throwable ->
+                                    if (throwable is CancellationException) throw throwable
+                                    throwable.logUnexpectedError("StarSignAliasPrompt")
+                                }
+                            }
+                            snackbarHostState.displaySnackbar("已保存设备名称：$newAlias", appCoroutineScope)
+                        },
+                        onSkip = {
+                            activeAliasPromptNumber = null
+                        }
+                    )
+                }
             }
             Scaffold(
                 snackbarHost = {

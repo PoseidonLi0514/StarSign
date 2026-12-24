@@ -17,6 +17,8 @@ import okhttp3.Request
 import io.starsign.app.datastore.ChaoxingLesson
 import io.starsign.app.entity.ChaoxingCourseEntity
 import io.starsign.app.entity.RecommendActivityEntity
+import io.starsign.app.logging.DiagnosticLevel
+import io.starsign.app.logging.DiagnosticLogger
 import io.starsign.app.utilities.ChaoxingParseDataException
 import io.starsign.app.utilities.chaoxingDataStore
 import io.starsign.app.utilities.checkResponseThrowException
@@ -38,6 +40,7 @@ object ChaoxingLessonHelper {
         context: Context
     ): Result<List<ChaoxingLesson>> = runCatching {
         withContext(Dispatchers.IO) {
+            val startMs = System.currentTimeMillis()
             val responseBody = client.newCall(
                 Request.Builder().get().url(
                     URL_MY_LESSONS.newBuilder()
@@ -94,8 +97,24 @@ object ChaoxingLessonHelper {
                         .build()
                 ).build()
             }
+            DiagnosticLogger.logFetch(
+                subCategory = "fetch.lessons",
+                message = "刷新课表成功，共 ${parsedLessons.size} 节排课",
+                fields = mapOf(
+                    "lessonCount" to parsedLessons.size,
+                    "costMs" to (System.currentTimeMillis() - startMs)
+                )
+            )
             return@withContext parsedLessons
         }
+    }.onFailure { throwable ->
+        if (throwable is kotlinx.coroutines.CancellationException) throw throwable
+        DiagnosticLogger.logFetch(
+            subCategory = "fetch.lessons",
+            message = "刷新课表失败: ${throwable.message ?: throwable.javaClass.simpleName}",
+            level = DiagnosticLevel.WARN,
+            fields = mapOf("exceptionType" to throwable.javaClass.name)
+        )
     }
 
     private fun md5Hex(raw: String): String =

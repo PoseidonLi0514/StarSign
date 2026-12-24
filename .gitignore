@@ -23,6 +23,7 @@ build/
 .cxx/
 .externalNativeBuild/
 local.properties
+local-secrets/
 *.apk
 *.aab
 *.ap_

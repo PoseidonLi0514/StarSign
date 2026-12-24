@@ -16,6 +16,8 @@ import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.Request
 import okhttp3.Response
 import io.starsign.app.entity.ChaoxingCourseEntity
+import io.starsign.app.logging.DiagnosticLevel
+import io.starsign.app.logging.DiagnosticLogger
 import io.starsign.app.utilities.ChaoxingParseDataException
 import io.starsign.app.utilities.OnlyAppDevelopedMode
 import io.starsign.app.utilities.checkResponseThrowException
@@ -191,9 +193,23 @@ object ChaoxingCourseHelper {
         isCloneSession: Boolean
     ): CourseListFetchResult =
         withContext(Dispatchers.IO) {
+            val traceId = DiagnosticLogger.newTraceId("course")
+            val startMs = System.currentTimeMillis()
+            var isReloginTriggered = false
             client.newCall(Request.Builder().get().url(URL_COURSE_LIST).build()).execute()
                 .use { rawResponse ->
                     rawResponse.httpFailureMessageOrNull()?.let { errorMessage ->
+                        DiagnosticLogger.logFetch(
+                            subCategory = "fetch.courses",
+                            message = "拉取课程列表 HTTP 失败: $errorMessage",
+                            level = DiagnosticLevel.WARN,
+                            traceId = traceId,
+                            fields = mapOf(
+                                "status" to rawResponse.code,
+                                "isCloneSession" to isCloneSession,
+                                "costMs" to (System.currentTimeMillis() - startMs)
+                            )
+                        )
                         return@withContext CourseListFetchResult.SessionExpired(
                             message = errorMessage,
                             isLongNotice = true
@@ -202,7 +218,25 @@ object ChaoxingCourseHelper {
                     var jsonResult = JSONObject.parseObject(rawResponse.body.string())
                     var channelList = jsonResult.getJSONArray("channelList")
                     if (jsonResult.getInteger("result") == 0 || channelList == null) {
+                        isReloginTriggered = true
+                        DiagnosticLogger.logFetch(
+                            subCategory = "fetch.courses",
+                            message = "课程列表返回空或会话失效，尝试自动重登",
+                            level = DiagnosticLevel.WARN,
+                            traceId = traceId,
+                            fields = mapOf(
+                                "result" to jsonResult.getInteger("result"),
+                                "isCloneSession" to isCloneSession
+                            )
+                        )
                         if (client.reLogin(context).not()) {
+                            DiagnosticLogger.logFetch(
+                                subCategory = "fetch.courses",
+                                message = "自动重登失败，提示登录已过期",
+                                level = DiagnosticLevel.ERROR,
+                                traceId = traceId,
+                                fields = mapOf("costMs" to (System.currentTimeMillis() - startMs))
+                            )
                             return@withContext CourseListFetchResult.SessionExpired(
                                 message = "登录信息已过期，请重新登录"
                             )
@@ -210,6 +244,16 @@ object ChaoxingCourseHelper {
                         client.newCall(Request.Builder().get().url(URL_COURSE_LIST).build())
                             .execute().use { retryResponse ->
                                 retryResponse.httpFailureMessageOrNull()?.let { errorMessage ->
+                                    DiagnosticLogger.logFetch(
+                                        subCategory = "fetch.courses",
+                                        message = "重登后拉取课程列表 HTTP 失败: $errorMessage",
+                                        level = DiagnosticLevel.WARN,
+                                        traceId = traceId,
+                                        fields = mapOf(
+                                            "status" to retryResponse.code,
+                                            "costMs" to (System.currentTimeMillis() - startMs)
+                                        )
+                                    )
                                     return@withContext CourseListFetchResult.SessionExpired(
                                         message = errorMessage,
                                         isLongNotice = true
@@ -218,17 +262,37 @@ object ChaoxingCourseHelper {
                                 jsonResult = JSONObject.parseObject(retryResponse.body.string())
                                 channelList = jsonResult.getJSONArray("channelList")
                                 if (jsonResult.getInteger("result") == 0 || channelList == null) {
+                                    DiagnosticLogger.logFetch(
+                                        subCategory = "fetch.courses",
+                                        message = "重登后课程列表依然无效，判定会话过期",
+                                        level = DiagnosticLevel.ERROR,
+                                        traceId = traceId,
+                                        fields = mapOf(
+                                            "result" to jsonResult.getInteger("result"),
+                                            "costMs" to (System.currentTimeMillis() - startMs)
+                                        )
+                                    )
                                     return@withContext CourseListFetchResult.SessionExpired(
                                         message = "登录信息已过期，请重新登录"
                                     )
                                 }
                             }
                     }
-                    CourseListFetchResult.Success(
-                        buildList {
-                            parseCourseListData(channelList, isCloneSession)
-                        }
+                    val courses = buildList {
+                        parseCourseListData(channelList, isCloneSession)
+                    }
+                    DiagnosticLogger.logFetch(
+                        subCategory = "fetch.courses",
+                        message = "拉取课程列表成功，共 ${courses.size} 门课程",
+                        traceId = traceId,
+                        fields = mapOf(
+                            "courseCount" to courses.size,
+                            "isCloneSession" to isCloneSession,
+                            "isReloginTriggered" to isReloginTriggered,
+                            "costMs" to (System.currentTimeMillis() - startMs)
+                        )
                     )
+                    CourseListFetchResult.Success(courses)
                 }
         }
 }

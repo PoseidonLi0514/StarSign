@@ -15,6 +15,9 @@ import io.starsign.app.api.ChaoxingHttpClient
 import io.starsign.app.api.ChaoxingOtherUserHelper
 import io.starsign.app.datastore.ChaoxingOtherUserSession
 import io.starsign.app.entity.ChaoxingSignResult
+import io.starsign.app.logging.DiagnosticLevel
+import io.starsign.app.logging.DiagnosticLogSanitizer
+import io.starsign.app.logging.DiagnosticLogger
 import io.starsign.app.signer.ChaoxingQRCodeSigner.QRCodeExpiredException
 import io.starsign.app.utilities.ChaoxingCaptchaCancelledException
 import io.starsign.app.utilities.ChaoxingDeviceCodeDuplicatedSignException
@@ -252,6 +255,11 @@ class ChaoxingSignHandler<in T>(
             return Result.failure(throwable)
         }
         if (result.exceptionOrNull() !is ChaoxingDeviceCodeDuplicatedSignException) return result
+        DiagnosticLogger.logSign(
+            subCategory = "sign.retry_device_code",
+            message = "本人签到命中重复设备码，重置设备码后自动重试",
+            level = DiagnosticLevel.WARN
+        )
         runCatching { onResetSelfDeviceCode() }.exceptionOrNull()?.let { throwable ->
             if (throwable is CancellationException) throw throwable
             return Result.failure(throwable)
@@ -275,6 +283,12 @@ class ChaoxingSignHandler<in T>(
             return Result.failure(throwable)
         }
         if (result.exceptionOrNull() !is ChaoxingDeviceCodeDuplicatedSignException) return result
+        DiagnosticLogger.logSign(
+            subCategory = "sign.retry_device_code",
+            message = "代签命中重复设备码，重置设备码后自动重试",
+            level = DiagnosticLevel.WARN,
+            account = DiagnosticLogSanitizer.formatAccountSummary("other", session.name, session.phoneNumber)
+        )
         runCatching { onResetOtherDeviceCode(session) }.exceptionOrNull()?.let { throwable ->
             if (throwable is CancellationException) throw throwable
             return Result.failure(throwable)
@@ -303,11 +317,25 @@ class ChaoxingSignHandler<in T>(
         val realtimeParameterProvider = getSignRealtimeParameter
         val fallbackValue = storedValue
         val statusIndex = 1 + index
+        val retryTraceId = DiagnosticLogger.newTraceId("retry_sign")
+        val targetAccount = DiagnosticLogSanitizer.formatAccountSummary("other", session.name, session.phoneNumber)
         return runCatching {
             val value = realtimeParameterProvider?.invoke() ?: fallbackValue
                 ?: throw ChaoxingShouldSignOnceBeforeException()
             signOtherUserWithDeviceCodeReset(value, session, bypassChecking, index).getOrThrow()
                 .also { signResult ->
+                    DiagnosticLogger.logSign(
+                        subCategory = "sign.retry_other",
+                        message = "代签单人重试成功 (captcha=${signResult.isCaptchaSigning})",
+                        traceId = retryTraceId,
+                        account = targetAccount,
+                        fields = mapOf(
+                            "bypassChecking" to bypassChecking,
+                            "isLate" to isLateNow(),
+                            "isCaptchaSigning" to signResult.isCaptchaSigning
+                        )
+                    )
+                    DiagnosticLogger.onSignFlowCompleted()
                     onEvent(
                         ChaoxingSignEvent.StatusSucceeded(
                             statusIndex = statusIndex,
@@ -324,6 +352,19 @@ class ChaoxingSignHandler<in T>(
                 onEvent(ChaoxingSignEvent.StatusLoadingCleared(statusIndex))
             } else {
                 val isObsolete = throwable.isSessionObsoletedCausing
+                DiagnosticLogger.logSign(
+                    subCategory = "sign.retry_other",
+                    message = "代签单人重试失败: ${throwable.javaClass.simpleName}: ${throwable.message.orEmpty()}",
+                    level = DiagnosticLevel.WARN,
+                    traceId = retryTraceId,
+                    account = targetAccount,
+                    fields = mapOf(
+                        "bypassChecking" to bypassChecking,
+                        "isSessionObsolete" to isObsolete,
+                        "exceptionType" to throwable.javaClass.name
+                    )
+                )
+                DiagnosticLogger.onSignFlowCompleted()
                 if (isObsolete) {
                     markSessionObsoletedSafely(session)
                 }
@@ -348,10 +389,24 @@ class ChaoxingSignHandler<in T>(
         retryOnQRCodeExpired: Boolean = true
     ): Job {
         val plan = executionPlan ?: prepareExecutionPlan(isSelf, otherUserSessionList)
+        val batchTraceId = DiagnosticLogger.newTraceId("cont_sign")
         return coroutineScope.launch {
             var hasEmittedAllFinished = false
             var isCancelled = false
             var activeStatusIndex: Int? = null
+            var succeededCount = 0
+            var failedCount = 0
+            DiagnosticLogger.logSign(
+                subCategory = "sign.batch",
+                message = "开始连续扫码签到流程 (目标数=${plan.targets.size}, 含本人=$isSelf)",
+                traceId = batchTraceId,
+                fields = mapOf(
+                    "mode" to "continuous",
+                    "targetCount" to plan.targets.size,
+                    "isSelfIncluded" to isSelf,
+                    "retryOnQRCodeExpired" to retryOnQRCodeExpired
+                )
+            )
             try {
                 runCatching {
                     var isCaptchaSigning = false
@@ -393,6 +448,23 @@ class ChaoxingSignHandler<in T>(
                                 isCaptchaResolvedByModel =
                                     signResult.isCaptchaSigning && signResult.isCaptchaResolvedByModel
                                 activeStatusIndex = null
+                                succeededCount += 1
+                                DiagnosticLogger.logSign(
+                                    subCategory = "sign.batch",
+                                    message = "连续签到目标成功 (isOther=${session != null}, captcha=${signResult.isCaptchaSigning}, model=${isCaptchaResolvedByModel})",
+                                    traceId = batchTraceId,
+                                    account = DiagnosticLogSanitizer.formatAccountSummary(
+                                        role = if (session == null) "self" else "other",
+                                        rawName = targetName,
+                                        phoneNumber = targetPhoneNumber
+                                    ),
+                                    fields = mapOf(
+                                        "isOtherUser" to (session != null),
+                                        "isLate" to isLateNow(),
+                                        "isCaptchaSigning" to signResult.isCaptchaSigning,
+                                        "isCaptchaResolvedByModel" to isCaptchaResolvedByModel
+                                    )
+                                )
                                 onEvent(
                                     ChaoxingSignEvent.StatusSucceeded(
                                         statusIndex = statusIndex,
@@ -418,6 +490,24 @@ class ChaoxingSignHandler<in T>(
                                     continue
                                 }
                                 val isObsolete = session != null && throwable.isSessionObsoletedCausing
+                                failedCount += 1
+                                DiagnosticLogger.logSign(
+                                    subCategory = "sign.batch",
+                                    message = "连续签到目标失败: ${throwable.javaClass.simpleName}: ${throwable.message.orEmpty()}",
+                                    level = DiagnosticLevel.WARN,
+                                    traceId = batchTraceId,
+                                    account = DiagnosticLogSanitizer.formatAccountSummary(
+                                        role = if (session == null) "self" else "other",
+                                        rawName = targetName,
+                                        phoneNumber = targetPhoneNumber
+                                    ),
+                                    fields = mapOf(
+                                        "isOtherUser" to (session != null),
+                                        "isSessionObsolete" to isObsolete,
+                                        "isFaceException" to (throwable is ChaoxingFaceSignException),
+                                        "exceptionType" to throwable.javaClass.name
+                                    )
+                                )
                                 if (session != null && isObsolete) {
                                     markSessionObsoletedSafely(session)
                                 }
@@ -508,6 +598,18 @@ class ChaoxingSignHandler<in T>(
                     onEvent(ChaoxingSignEvent.ErrorReport(throwable, "签到流程异常中断"))
                 }
             } finally {
+                DiagnosticLogger.logSign(
+                    subCategory = "sign.batch",
+                    message = "连续扫码签到结束 (成功=$succeededCount, 失败=$failedCount, 取消=$isCancelled)",
+                    traceId = batchTraceId,
+                    fields = mapOf(
+                        "mode" to "continuous",
+                        "succeededCount" to succeededCount,
+                        "failedCount" to failedCount,
+                        "isCancelled" to isCancelled
+                    )
+                )
+                DiagnosticLogger.onSignFlowCompleted()
                 if (!isCancelled && !hasEmittedAllFinished) {
                     activeStatusIndex?.let { index ->
                         onEvent(ChaoxingSignEvent.StatusLoadingCleared(index))
@@ -527,11 +629,24 @@ class ChaoxingSignHandler<in T>(
         executionPlan: SigningExecutionPlan? = null
     ): Job {
         val plan = executionPlan ?: prepareExecutionPlan(isSelf, otherUserSessionList)
+        val batchTraceId = DiagnosticLogger.newTraceId("batch_sign")
         storedValue = value
         return coroutineScope.launch {
             var hasEmittedAllFinished = false
             var isCancelled = false
             var activeStatusIndex: Int? = null
+            var succeededCount = 0
+            var failedCount = 0
+            DiagnosticLogger.logSign(
+                subCategory = "sign.batch",
+                message = "开始批量签到流程 (目标数=${plan.targets.size}, 含本人=$isSelf)",
+                traceId = batchTraceId,
+                fields = mapOf(
+                    "mode" to "standard",
+                    "targetCount" to plan.targets.size,
+                    "isSelfIncluded" to isSelf
+                )
+            )
             try {
                 runCatching {
                     val selfPhoneNumber = selfPhoneNumberProvider()
@@ -566,6 +681,23 @@ class ChaoxingSignHandler<in T>(
                             isCaptchaResolvedByModel =
                                 signResult.isCaptchaSigning && signResult.isCaptchaResolvedByModel
                             activeStatusIndex = null
+                            succeededCount += 1
+                            DiagnosticLogger.logSign(
+                                subCategory = "sign.batch",
+                                message = "批量签到目标成功 (isOther=${session != null}, captcha=${signResult.isCaptchaSigning}, model=${isCaptchaResolvedByModel})",
+                                traceId = batchTraceId,
+                                account = DiagnosticLogSanitizer.formatAccountSummary(
+                                    role = if (session == null) "self" else "other",
+                                    rawName = targetName,
+                                    phoneNumber = targetPhoneNumber
+                                ),
+                                fields = mapOf(
+                                    "isOtherUser" to (session != null),
+                                    "isLate" to isLateNow(),
+                                    "isCaptchaSigning" to signResult.isCaptchaSigning,
+                                    "isCaptchaResolvedByModel" to isCaptchaResolvedByModel
+                                )
+                            )
                             onEvent(
                                 ChaoxingSignEvent.StatusSucceeded(
                                     statusIndex = statusIndex,
@@ -586,6 +718,24 @@ class ChaoxingSignHandler<in T>(
                         }.onFailure { throwable ->
                             if (throwable is CancellationException) throw throwable
                             val isObsolete = session != null && throwable.isSessionObsoletedCausing
+                            failedCount += 1
+                            DiagnosticLogger.logSign(
+                                subCategory = "sign.batch",
+                                message = "批量签到目标失败: ${throwable.javaClass.simpleName}: ${throwable.message.orEmpty()}",
+                                level = DiagnosticLevel.WARN,
+                                traceId = batchTraceId,
+                                account = DiagnosticLogSanitizer.formatAccountSummary(
+                                    role = if (session == null) "self" else "other",
+                                    rawName = targetName,
+                                    phoneNumber = targetPhoneNumber
+                                ),
+                                fields = mapOf(
+                                    "isOtherUser" to (session != null),
+                                    "isSessionObsolete" to isObsolete,
+                                    "isFaceException" to (throwable is ChaoxingFaceSignException),
+                                    "exceptionType" to throwable.javaClass.name
+                                )
+                            )
                             if (session != null && isObsolete) {
                                 markSessionObsoletedSafely(session)
                             }
@@ -662,6 +812,18 @@ class ChaoxingSignHandler<in T>(
                     onEvent(ChaoxingSignEvent.ErrorReport(throwable, "签到流程异常中断"))
                 }
             } finally {
+                DiagnosticLogger.logSign(
+                    subCategory = "sign.batch",
+                    message = "批量签到流程结束 (成功=$succeededCount, 失败=$failedCount, 取消=$isCancelled)",
+                    traceId = batchTraceId,
+                    fields = mapOf(
+                        "mode" to "standard",
+                        "succeededCount" to succeededCount,
+                        "failedCount" to failedCount,
+                        "isCancelled" to isCancelled
+                    )
+                )
+                DiagnosticLogger.onSignFlowCompleted()
                 if (!isCancelled && !hasEmittedAllFinished) {
                     activeStatusIndex?.let { index ->
                         onEvent(ChaoxingSignEvent.StatusLoadingCleared(index))

@@ -22,6 +22,8 @@ import io.starsign.app.api.ChaoxingFaceHelper
 import io.starsign.app.api.ChaoxingHttpClient
 import io.starsign.app.api.ChaoxingHttpRequesterPool
 import io.starsign.app.data.settings.SettingsRepository
+import io.starsign.app.logging.DiagnosticLevel
+import io.starsign.app.logging.DiagnosticLogger
 import io.starsign.app.screen.LoginDestination
 import io.starsign.app.screen.SignGraphDestination
 import io.starsign.app.screen.WelcomeDestination
@@ -181,6 +183,10 @@ internal suspend fun initializeAppStartup(
         datastore.faceRecognitionConfiguresMap.mapValues { it.value.imagesList }
     )
     AppClientConfig.bindFromPreferences(datastore.preferences)
+    DiagnosticLogger.updatePreferences(
+        isEnabled = !datastore.preferences.isDisableDiagnosticLogUpload,
+        alias = datastore.preferences.diagnosticDeviceAlias
+    )
     resolveAppStartup(
         isTermsAgreed = datastore.agreeTerms,
         hasLoginSession = datastore.hasLoginSession(),
@@ -197,8 +203,29 @@ internal suspend fun initializeAppStartup(
         },
         onLoadFailure = { throwable ->
             throwable.printStackTrace()
+            DiagnosticLogger.logError(
+                subCategory = "error.startup_client",
+                message = "启动加载超星会话失败: ${throwable.message ?: throwable.javaClass.simpleName}",
+                throwable = throwable
+            )
         }
-    )
+    ).also { outcome ->
+        DiagnosticLogger.logLifecycle(
+            subCategory = "lifecycle.startup",
+            message = "应用冷启动分支完成 -> ${outcome.javaClass.simpleName}",
+            level = if (outcome is AppStartupOutcome.NeedLogin && outcome.errorToastMessage != null) {
+                DiagnosticLevel.WARN
+            } else {
+                DiagnosticLevel.INFO
+            },
+            fields = mapOf(
+                "outcome" to outcome.javaClass.simpleName,
+                "isTermsAgreed" to datastore.agreeTerms,
+                "hasLoginSession" to datastore.hasLoginSession(),
+                "otherUserCount" to datastore.otherUsersCount
+            )
+        )
+    }
 }
 
 /**

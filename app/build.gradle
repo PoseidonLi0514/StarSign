@@ -60,6 +60,17 @@ def baiduApiKey = readConfigValue("baidu.apiKey", ["BAIDU_API_KEY"]) ?: ""
 def updateBaseUrl = (readConfigValue("update.baseUrl", ["UPDATE_BASE_URL"]) ?: "").replaceAll("/+\$", "")
 def escapedUpdateBaseUrl = updateBaseUrl.replace("\\", "\\\\").replace("\"", "\\\"")
 
+// 诊断日志服务端配置仅从 local.properties / 环境变量读取并以 Base64 注入 BuildConfig，避免源码明文暴露服务器 IP、Token 与证书
+def logUploadEndpoint = (readConfigValue("log.uploadEndpoint", ["LOG_UPLOAD_ENDPOINT"]) ?: "").replaceAll("/+\$", "")
+def logUploadToken = readConfigValue("log.uploadToken", ["LOG_UPLOAD_TOKEN"]) ?: ""
+def logCertPemBase64Env = (readConfigValue("log.certPemBase64", ["LOG_CERT_PEM_BASE64"]) ?: "").replaceAll("\\s+", "")
+def logCertFilePath = readConfigValue("log.certFile", ["LOG_CERT_FILE"])
+def logCertFile = logCertFilePath ? rootProject.file(logCertFilePath) : null
+def logCertPem = (logCertFile != null && logCertFile.exists()) ? logCertFile.getText("UTF-8").trim() : ""
+def logUploadEndpointB64 = Base64.encoder.encodeToString(logUploadEndpoint.getBytes("UTF-8"))
+def logUploadTokenB64 = Base64.encoder.encodeToString(logUploadToken.getBytes("UTF-8"))
+def logUploadCertPemB64 = logCertPemBase64Env ?: Base64.encoder.encodeToString(logCertPem.getBytes("UTF-8"))
+
 base {
     archivesName = "StarSign-v${appVersionName}-arm64-v8a"
 }
@@ -79,6 +90,9 @@ android {
         versionCode = appVersionCode
         versionName = appVersionName
         buildConfigField("String", "UPDATE_BASE_URL", "\"${escapedUpdateBaseUrl}\"")
+        buildConfigField("String", "LOG_UPLOAD_ENDPOINT_B64", "\"${logUploadEndpointB64}\"")
+        buildConfigField("String", "LOG_UPLOAD_TOKEN_B64", "\"${logUploadTokenB64}\"")
+        buildConfigField("String", "LOG_UPLOAD_CERT_PEM_B64", "\"${logUploadCertPemB64}\"")
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         manifestPlaceholders = [
