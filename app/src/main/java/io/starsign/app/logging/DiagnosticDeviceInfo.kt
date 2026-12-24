@@ -113,11 +113,14 @@ object DiagnosticDeviceInfo {
                 ?: return emptyList()
             am.getHistoricalProcessExitReasons(context.packageName, 0, maxCount)
                 .filter { info ->
+                    val isMainProcess = info.processName == context.packageName
                     info.reason == ApplicationExitInfo.REASON_CRASH ||
                         info.reason == ApplicationExitInfo.REASON_CRASH_NATIVE ||
                         info.reason == ApplicationExitInfo.REASON_ANR ||
-                        info.reason == ApplicationExitInfo.REASON_LOW_MEMORY ||
-                        info.reason == ApplicationExitInfo.REASON_EXCESSIVE_RESOURCE_USAGE
+                        (isMainProcess && (
+                            info.reason == ApplicationExitInfo.REASON_LOW_MEMORY ||
+                                info.reason == ApplicationExitInfo.REASON_EXCESSIVE_RESOURCE_USAGE
+                            ))
                 }
                 .map { info ->
                     DiagnosticExitReasonRecord(

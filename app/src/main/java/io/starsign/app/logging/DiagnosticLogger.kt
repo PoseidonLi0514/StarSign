@@ -516,6 +516,17 @@ object DiagnosticLogger {
                 lastError = "未配置日志上传地址"
             )
         }
+        // 等待冷启动异步读取 DataStore 拿到稳定 installId 后再发起首次上传，避免产生 [pending] 幽灵设备条目
+        if (installId == "pending") {
+            return@withLock DiagnosticUploadSummary(
+                isConfigured = true,
+                isEnabled = isUploadEnabled,
+                uploadedBatches = 0,
+                uploadedCrashes = 0,
+                uploadedSnapshots = 0,
+                failedCount = 0
+            )
+        }
         if (!isUploadEnabled && !isForce) {
             return@withLock DiagnosticUploadSummary(
                 isConfigured = true,
