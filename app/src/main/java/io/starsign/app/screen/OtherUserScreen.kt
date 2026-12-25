@@ -326,15 +326,19 @@ fun OtherUserScreen(
                     SchoolChoices(loaded.userEntity.fidList, loaded.configuredFid)
                 },
                 onLoadPreview = {
-                    ChaoxingOtherUserHelper.generateQRCode(
-                        context,
-                        ChaoxingOtherUserSharedEntity(
-                            session.phoneNumber,
-                            session.password,
-                            session.name
-                        ),
-                        emptyList()
-                    )
+                    if (session.isFromDorm) {
+                        null
+                    } else {
+                        ChaoxingOtherUserHelper.generateQRCode(
+                            context,
+                            ChaoxingOtherUserSharedEntity(
+                                session.phoneNumber,
+                                session.password,
+                                session.name
+                            ),
+                            emptyList()
+                        )
+                    }
                 },
                 onSaveSchool = { fidToSave ->
                     val client = settingsClient

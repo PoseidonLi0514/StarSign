@@ -63,6 +63,7 @@ fun AppNavHost(
     ) {
         signGraph(navController)
         otherUserGraph(navController)
+        dormGraph(navController)
         settingGraph(
             navController = navController,
             isExternalQueryTipsPending = isExternalQueryTipsPending,

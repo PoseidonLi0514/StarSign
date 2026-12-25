@@ -15,3 +15,8 @@ baidu.apiKey=your-baidu-map-ak
 # Cloudflare R2 自动更新基础地址（指向独立子目录且不带末尾斜杠，留空则禁用应用内更新检查）
 # 例如：https://dl.example.com/starsign（客户端会请求 ${update.baseUrl}/stable.json）
 update.baseUrl=https://your-r2-domain.example.com/starsign
+
+# 寝室端到端加密同步服务端配置（留空则寝室页提示未配置；若使用纯 IP 自签证书，需配置 dorm.certFile）
+# dorm.endpoint=https://<SERVER_IP>:52236
+# dorm.appToken=your-dorm-app-token
+# dorm.certFile=local-secrets/log-collector.crt
