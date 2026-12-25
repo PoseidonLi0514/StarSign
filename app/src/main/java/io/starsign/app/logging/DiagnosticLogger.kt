@@ -148,7 +148,7 @@ object DiagnosticLogger {
             logDeviceEnvironmentSnapshot(applicationContext)
             collectAndEnqueueHistoricalExitReasons(applicationContext, localStore)
             refreshQueueStats()
-            triggerUploadAsync(isForce = true)
+            triggerUploadAsync(isBypassBackoff = true)
         }
     }
 
@@ -203,7 +203,7 @@ object DiagnosticLogger {
             message = "应用进入前台"
         )
         startForegroundPolling()
-        triggerUploadAsync(isForce = false)
+        triggerUploadAsync(isBypassBackoff = false)
     }
 
     fun onAppBackground() {
@@ -214,7 +214,11 @@ object DiagnosticLogger {
         foregroundPollJob?.cancel()
         foregroundPollJob = null
         ioScope.launch {
-            sealAndUploadLocked(isForce = true, isIncludeSnapshots = false)
+            sealAndUploadLocked(
+                isManual = false,
+                isBypassBackoff = true,
+                isIncludeSnapshots = false
+            )
         }
     }
 
@@ -333,7 +337,11 @@ object DiagnosticLogger {
      * 设置页“立即上传诊断日志”手动入口：封口当前所有日志并可选附带路由与 UA 调试日志快照。
      */
     suspend fun flushNow(isIncludeDebugSnapshots: Boolean = true): DiagnosticUploadSummary =
-        sealAndUploadLocked(isForce = true, isIncludeSnapshots = isIncludeDebugSnapshots)
+        sealAndUploadLocked(
+            isManual = true,
+            isBypassBackoff = true,
+            isIncludeSnapshots = isIncludeDebugSnapshots
+        )
 
     fun refreshQueueStats() {
         val localStore = store ?: return
@@ -368,7 +376,7 @@ object DiagnosticLogger {
             val isSealed = localStore.appendEvent(event)
             refreshQueueStats()
             if (isSealed) {
-                triggerUploadAsync(isForce = false)
+                triggerUploadAsync(isBypassBackoff = false)
             }
         }
     }
@@ -473,7 +481,11 @@ object DiagnosticLogger {
         foregroundPollJob = ioScope.launch {
             while (isActive) {
                 delay(FOREGROUND_POLL_MS)
-                sealAndUploadLocked(isForce = false, isIncludeSnapshots = false)
+                sealAndUploadLocked(
+                    isManual = false,
+                    isBypassBackoff = false,
+                    isIncludeSnapshots = false
+                )
             }
         }
     }
@@ -482,18 +494,27 @@ object DiagnosticLogger {
         debounceFlushJob?.cancel()
         debounceFlushJob = ioScope.launch {
             delay(DEBOUNCE_FLUSH_MS)
-            sealAndUploadLocked(isForce = false, isIncludeSnapshots = false)
+            sealAndUploadLocked(
+                isManual = false,
+                isBypassBackoff = false,
+                isIncludeSnapshots = false
+            )
         }
     }
 
-    private fun triggerUploadAsync(isForce: Boolean) {
+    private fun triggerUploadAsync(isBypassBackoff: Boolean) {
         ioScope.launch {
-            sealAndUploadLocked(isForce = isForce, isIncludeSnapshots = false)
+            sealAndUploadLocked(
+                isManual = false,
+                isBypassBackoff = isBypassBackoff,
+                isIncludeSnapshots = false
+            )
         }
     }
 
     private suspend fun sealAndUploadLocked(
-        isForce: Boolean,
+        isManual: Boolean,
+        isBypassBackoff: Boolean,
         isIncludeSnapshots: Boolean
     ): DiagnosticUploadSummary = uploadMutex.withLock {
         val localStore = store ?: return@withLock DiagnosticUploadSummary(
@@ -527,7 +548,8 @@ object DiagnosticLogger {
                 failedCount = 0
             )
         }
-        if (!isUploadEnabled && !isForce) {
+        // 自动上传链路严格尊重“自动上传诊断日志”开关，仅手动点击“立即上传”时允许忽略该开关
+        if (!isUploadEnabled && !isManual) {
             return@withLock DiagnosticUploadSummary(
                 isConfigured = true,
                 isEnabled = false,
@@ -538,7 +560,7 @@ object DiagnosticLogger {
             )
         }
         val now = System.currentTimeMillis()
-        if (!isForce && now < nextAllowedUploadAtMs) {
+        if (!isManual && !isBypassBackoff && now < nextAllowedUploadAtMs) {
             return@withLock DiagnosticUploadSummary(
                 isConfigured = true,
                 isEnabled = isUploadEnabled,
@@ -595,7 +617,7 @@ object DiagnosticLogger {
                 uploadedCrashes += 1
             } else {
                 failedCount += 1
-                latestFailure = result.exceptionOrNull()?.message ?: "崩溃上传失败"
+                latestFailure = formatUploadError(result.exceptionOrNull(), "崩溃上传失败")
                 break
             }
         }
@@ -620,7 +642,7 @@ object DiagnosticLogger {
                     uploadedBatches += 1
                 } else {
                     failedCount += 1
-                    latestFailure = result.exceptionOrNull()?.message ?: "日志批次上传失败"
+                    latestFailure = formatUploadError(result.exceptionOrNull(), "日志批次上传失败")
                     break
                 }
             }
@@ -650,7 +672,7 @@ object DiagnosticLogger {
                         uploadedSnapshots += 1
                     } else {
                         failedCount += 1
-                        latestFailure = result.exceptionOrNull()?.message ?: "快照上传失败"
+                        latestFailure = formatUploadError(result.exceptionOrNull(), "快照上传失败")
                         break
                     }
                 }
@@ -702,6 +724,19 @@ object DiagnosticLogger {
     }.getOrDefault("")
 
     private fun formatTimestamp(tsMs: Long): String = timeFormatter.format(Instant.ofEpochMilli(tsMs))
+
+    private fun formatUploadError(throwable: Throwable?, fallback: String): String {
+        if (throwable == null) return fallback
+        val message = throwable.message?.trim().orEmpty()
+        val isTrustAnchorFailure = message.contains("Trust anchor", ignoreCase = true) ||
+            generateSequence(throwable) { it.cause }.any {
+                it.javaClass.name == "java.security.cert.CertPathValidatorException"
+            }
+        if (isTrustAnchorFailure) {
+            return "证书校验失败（可能被抓包/VPN中间人拦截）：${message.ifBlank { throwable.javaClass.simpleName }}"
+        }
+        return message.ifBlank { throwable.javaClass.simpleName }
+    }
 
     private fun formatStacktrace(throwable: Throwable): String {
         val sw = StringWriter()
