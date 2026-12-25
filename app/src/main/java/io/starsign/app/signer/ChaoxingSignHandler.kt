@@ -839,4 +839,5 @@ private val Throwable.isSkippableInContinuousSigning: Boolean
     get() = this is ChaoxingSigner.AlreadySignedException ||
         this is ChaoxingSigner.PredictedAlreadySignedException ||
         this is ChaoxingSigner.SignActivityNoPermissionException ||
+        this is ChaoxingSigner.SignNotEligibleException ||
         this is ChaoxingUserSessionOutdatedException

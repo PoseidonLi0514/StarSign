@@ -212,7 +212,9 @@ fun PasswordSignScreen(
         val signStateHolder = remember { SignExecutionStateHolder() }
         val signExecutionState by signStateHolder.uiState.collectAsState()
         SignExecutionEffectHost(signStateHolder)
-        val userSelections = remember { mutableStateListOf(isSignForOther.not()) }
+        val userSelections = remember {
+            mutableStateListOf(!destination.isCloneSession && !isSignForOther)
+        }
 
         val signHandler = remember {
             ChaoxingSignHandler.createWithAndroidContext<String>(

@@ -189,7 +189,9 @@ fun LocationSignScreen(
         var otherUserSessionForSignList by remember {
             mutableStateOf<List<ChaoxingOtherUserSession?>>(emptyList())
         }
-        val userSelections = remember { mutableStateListOf(isSignForOther.not()) }
+        val userSelections = remember {
+            mutableStateListOf(!destination.isCloneSession && !isSignForOther)
+        }
         var isFaceImageCaptured by remember { mutableStateOf(false) }
         var showFaceSaveDialog by remember { mutableStateOf(false) }
         var signedLocation by remember { mutableStateOf<ChaoxingLocationSignEntity?>(null) }

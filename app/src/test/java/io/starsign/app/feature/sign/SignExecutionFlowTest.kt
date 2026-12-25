@@ -596,4 +596,97 @@ class SignExecutionFlowTest {
         assertEquals(listOf(false), crashFinishedFlags)
         assertTrue(crashStateHolder.uiState.value.pendingEffects.any { it is SignUiEffect.ErrorReport })
     }
+
+    @Test
+    fun continuousSigningSkipsSignNotEligibleAndCompletesRemainingTargets() = runBlocking {
+        val stateHolder = SignExecutionStateHolder()
+        stateHolder.initializeStatuses(otherUserCount = 2, isCurrentAlreadySigned = false)
+        val deselectedIndices = mutableListOf<Int>()
+        val finishedFlags = mutableListOf<Boolean>()
+        val executedTargets = mutableListOf<String>()
+
+        val handler = ChaoxingSignHandler<String>(
+            onSelfSigning = {
+                executedTargets.add("self")
+                Result.failure(ChaoxingSigner.SignNotEligibleException("老师不能参与签到"))
+            },
+            onOtherUserSigning = { _, session, _, _ ->
+                executedTargets.add(session.phoneNumber)
+                Result.success(ChaoxingSignResult(false, false))
+            },
+            signEndTime = null,
+            onSigningFinished = { _, _, _ -> },
+            isTargetSucceeded = stateHolder::isTargetSucceeded,
+            hasAnySucceeded = stateHolder::hasAnySucceeded,
+            onEvent = { event ->
+                stateHolder.applyEvent(event)
+                when (event) {
+                    is ChaoxingSignEvent.DeselectTarget -> deselectedIndices.add(event.statusIndex)
+                    is ChaoxingSignEvent.AllFinished -> finishedFlags.add(event.isSuccessful)
+                    else -> Unit
+                }
+            },
+            selfPhoneNumberProvider = { "13800000000" },
+            selfNameProvider = { "本人" },
+            delayProvider = {}
+        )
+
+        val users = listOf(fakeOtherUser("13900000001", "甲"), fakeOtherUser("13900000002", "乙"))
+        val plan = SigningExecutionPlan(
+            targets = listOf(0, -1, 1),
+            standardDelays = listOf(0.milliseconds, 0.milliseconds, 0.milliseconds),
+            shortDelays = listOf(0.milliseconds, 0.milliseconds, 0.milliseconds)
+        )
+        handler.startContinuousSigning(
+            isSelf = true,
+            otherUserSessionList = users,
+            coroutineScope = this,
+            getFreshEnc = { "ENC" },
+            executionPlan = plan
+        ).join()
+
+        assertEquals(listOf("13900000001", "self", "13900000002"), executedTargets)
+        assertEquals(false, stateHolder.statuses[0].isSuccess)
+        assertEquals("老师不能参与签到", stateHolder.statuses[0].error)
+        assertFalse(stateHolder.statuses[0].isBypassCheckingRequired)
+        assertEquals(true, stateHolder.statuses[1].isSuccess)
+        assertEquals(true, stateHolder.statuses[2].isSuccess)
+        assertTrue(0 in deselectedIndices)
+        assertEquals(listOf(false), finishedFlags)
+    }
+
+    @Test
+    fun isNotEligibleSignResponseRecognizesTeacherAndOutOfClassMessages() {
+        assertTrue(ChaoxingSigner.isNotEligibleSignResponse("老师不能参与签到"))
+        assertTrue(ChaoxingSigner.isNotEligibleSignResponse("教师不能参与签到"))
+        assertTrue(ChaoxingSigner.isNotEligibleSignResponse("您不在该班级中"))
+        assertFalse(ChaoxingSigner.isNotEligibleSignResponse("签到失败，请重新扫描。"))
+        assertFalse(ChaoxingSigner.isNotEligibleSignResponse("签到已结束"))
+        assertFalse(ChaoxingSigner.isNotEligibleSignResponse("success"))
+    }
+
+    @Test
+    fun cloneModePreMarkedAlreadySignedMarksClonedRowAndDoesNotSuppressWrongPositionAbort() =
+        runBlocking {
+            val stateHolder = SignExecutionStateHolder()
+            stateHolder.initializeStatuses(
+                otherUserCount = 2,
+                isCurrentAlreadySigned = true,
+                preMarkedSignedIndex = 1
+            )
+
+            assertNull(stateHolder.statuses[0].isSuccess)
+            assertEquals(true, stateHolder.statuses[1].isSuccess)
+            assertNull(stateHolder.statuses[2].isSuccess)
+            assertFalse(stateHolder.hasAnySucceeded())
+
+            stateHolder.applyEvent(
+                ChaoxingSignEvent.StatusSucceeded(
+                    statusIndex = 2,
+                    isLate = false,
+                    isCaptchaResolvedByModel = false
+                )
+            )
+            assertTrue(stateHolder.hasAnySucceeded())
+        }
 }

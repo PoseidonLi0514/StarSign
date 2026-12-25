@@ -90,6 +90,20 @@ abstract class ChaoxingSigner(
             """"primaryAttend"\s*:\s*\{[^{}]*?"status"\s*:\s*(\d+)""".toRegex()
         private val SIGN_STATUS_PATTERN = """signstatus\s*=\s*(\d+)""".toRegex()
 
+        /**
+         * 识别超星提交签到时返回的“账号身份/归属不允许参与本次签到”文案，
+         * 这类错误仅针对当前账号且不可通过重试或绕过本地校验解决。
+         */
+        internal fun isNotEligibleSignResponse(result: String): Boolean {
+            val trimmed = result.trim()
+            return trimmed.contains("老师不能参与签到") ||
+                trimmed.contains("教师不能参与签到") ||
+                trimmed.contains("助教不能参与签到") ||
+                trimmed.contains("不在该班级") ||
+                trimmed.contains("不在班级") ||
+                trimmed.contains("不是该班")
+        }
+
         fun buildOldPreSignUrl(
             activeId: Long,
             chatId: Long?,
@@ -186,6 +200,13 @@ abstract class ChaoxingSigner(
 
     class SignActivityNoPermissionException(throwable: Throwable? = null) :
         ChaoxingParseDataException("此用户不在班级", throwable)
+
+    /** 服务端明确拒绝该账号参与本次签到（如老师/助教或非本班身份），在连续队列中应直接跳过。 */
+    class SignNotEligibleException(
+        message: String,
+        throwable: Throwable? = null,
+        data: String? = null
+    ) : ChaoxingParseDataException(message, throwable, data)
 
     class AlreadySignedException(throwable: Throwable? = null) :
         ChaoxingParseDataException("已经签到过了", throwable)
@@ -550,6 +571,9 @@ abstract class ChaoxingSigner(
             val failCode = result.removePrefix("faceFail_").toIntOrNull()
                 ?: throw ChaoxingFaceSignException(getFaceFailReason(null))
             return retrySignWithFaceFailConfirmed(request, failCode, position)
+        }
+        if (isNotEligibleSignResponse(result)) {
+            throw SignNotEligibleException(result.trim(), data = result)
         }
         if (result != "success") {
             throw ChaoxingParseDataException(result, data = result)
