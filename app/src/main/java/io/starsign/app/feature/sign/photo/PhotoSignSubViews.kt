@@ -120,7 +120,9 @@ fun PhotoClickSignContent(
     val signStateHolder = remember { SignExecutionStateHolder() }
     val signExecutionState by signStateHolder.uiState.collectAsState()
     SignExecutionEffectHost(signStateHolder)
-    val userSelections = remember { mutableStateListOf(isCurrentAlreadySigned.not()) }
+    val userSelections = remember {
+        mutableStateListOf(!destination.isCloneSession && !isCurrentAlreadySigned)
+    }
 
     val signHandler = remember {
         ChaoxingSignHandler.createWithAndroidContext<Unit>(
@@ -246,7 +248,9 @@ fun MultiUserPhotoSignContent(
     val hapticFeedback = LocalHapticFeedback.current
     val latestAlwaysForceSign by rememberUpdatedState(LocalAppPreferences.current.isAlwaysForceSign)
 
-    val userSelections = remember { mutableStateListOf(isCurrentAlreadySigned.not()) }
+    val userSelections = remember {
+        mutableStateListOf(!destination.isCloneSession && !isCurrentAlreadySigned)
+    }
     val signStateHolder = remember { SignExecutionStateHolder() }
     val signExecutionState by signStateHolder.uiState.collectAsState()
     SignExecutionEffectHost(signStateHolder)
@@ -567,6 +571,7 @@ fun SingleSelfPhotoSignContent(
     val coroutineScope = rememberCoroutineScope()
     val snackbarHost = LocalSnackbarHostState.current
     val hapticFeedback = LocalHapticFeedback.current
+    val latestAlwaysForceSign by rememberUpdatedState(LocalAppPreferences.current.isAlwaysForceSign)
     var isSignSuccess by remember { mutableStateOf(false) }
     var isShowPhotoPicker by remember { mutableStateOf(false) }
     var isUploadingOrSigning by remember { mutableStateOf(false) }
@@ -615,6 +620,12 @@ fun SingleSelfPhotoSignContent(
                     runCatching {
                         val currentHttpClient = ChaoxingHttpClient.instance
                             ?: throw ChaoxingPredictableException("当前未登录")
+                        verifySelfBeforeCloneSignIfNeeded(
+                            signer = signer,
+                            context = context,
+                            isCloneSession = destination.isCloneSession,
+                            isAlwaysForceSign = latestAlwaysForceSign
+                        )
                         val bitmap = withContext(Dispatchers.IO) {
                             context.contentResolver.decodePhotoBitmap(uri)
                                 ?.scaleDownToMaxDimension()

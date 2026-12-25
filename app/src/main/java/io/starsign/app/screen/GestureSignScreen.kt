@@ -215,7 +215,9 @@ fun GestureSignScreen(
         val signStateHolder = remember { SignExecutionStateHolder() }
         val signExecutionState by signStateHolder.uiState.collectAsState()
         SignExecutionEffectHost(signStateHolder)
-        val userSelections = remember { mutableStateListOf(isSignForOther.not()) }
+        val userSelections = remember {
+            mutableStateListOf(!destination.isCloneSession && !isSignForOther)
+        }
         val isSigning = remember { mutableStateOf(false) }
 
         GesturePatternInputOverlay(

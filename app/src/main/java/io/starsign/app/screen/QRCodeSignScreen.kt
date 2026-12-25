@@ -235,7 +235,9 @@ fun QRCodeSignScreen(
             locationData = locationRepository.readClassSelectedLocation(destination.classId)
         }
         var illegalPromptResetJob by remember { mutableStateOf<Job?>(null) }
-        val userSelections = remember { mutableStateListOf(true) }
+        val userSelections = remember {
+            mutableStateListOf(!destination.isCloneSession && !isCurrentAlreadySigned)
+        }
         val signStateHolder = remember { SignExecutionStateHolder() }
         val signExecutionState by signStateHolder.uiState.collectAsState()
         SignExecutionEffectHost(signStateHolder)

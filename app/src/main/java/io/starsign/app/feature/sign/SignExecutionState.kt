@@ -13,6 +13,7 @@ import kotlinx.coroutines.flow.update
 import io.starsign.app.entity.ChaoxingSignStatus
 import io.starsign.app.signer.ChaoxingSignEvent
 import io.starsign.app.signer.SignHapticType
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
 
 /**
@@ -53,10 +54,9 @@ class SignExecutionStateHolder(
     initialSelfStatus: ChaoxingSignStatus = ChaoxingSignStatus()
 ) {
     private val nextEffectId = AtomicLong(1L)
+    private val succeededIndicesInSession = ConcurrentHashMap.newKeySet<Int>()
     @Volatile
-    private var isSelfSucceededInSession = false
-    @Volatile
-    private var isSelfPreMarkedAlreadySigned = false
+    private var preMarkedAlreadySignedIndex: Int? = null
     private val _uiState = MutableStateFlow(
         SignExecutionUiState(statuses = listOf(initialSelfStatus))
     )
@@ -65,26 +65,33 @@ class SignExecutionStateHolder(
     val statuses: List<ChaoxingSignStatus>
         get() = _uiState.value.statuses
 
-    fun initializeStatuses(otherUserCount: Int, isCurrentAlreadySigned: Boolean) {
+    fun initializeStatuses(
+        otherUserCount: Int,
+        isCurrentAlreadySigned: Boolean,
+        preMarkedSignedIndex: Int? = if (isCurrentAlreadySigned) 0 else null
+    ) {
         _uiState.update { state ->
-            val currentSelf = state.statuses.firstOrNull() ?: ChaoxingSignStatus()
-            val hasSelfProgressed =
-                currentSelf.isLoading || currentSelf.isSuccess != null || currentSelf.error.isNotEmpty()
-            val selfStatus = when {
-                isCurrentAlreadySigned -> {
-                    if (!isSelfSucceededInSession) {
-                        isSelfPreMarkedAlreadySigned = true
-                    }
-                    currentSelf.copy(isSuccess = true)
-                }
-                hasSelfProgressed -> currentSelf
-                else -> {
-                    isSelfPreMarkedAlreadySigned = false
-                    currentSelf.copy(isSuccess = null)
-                }
+            val totalCount = 1 + otherUserCount.coerceAtLeast(0)
+            val effectivePreMarkedIndex = if (isCurrentAlreadySigned) {
+                preMarkedSignedIndex?.takeIf { it in 0 until totalCount }
+            } else {
+                null
             }
-            val resized = List(1 + otherUserCount.coerceAtLeast(0)) { index ->
-                if (index == 0) selfStatus else ChaoxingSignStatus()
+            preMarkedAlreadySignedIndex = effectivePreMarkedIndex?.takeIf {
+                it !in succeededIndicesInSession
+            }
+            val resized = List(totalCount) { index ->
+                val existing = state.statuses.getOrNull(index)
+                val hasProgressed = existing != null &&
+                    (existing.isLoading || existing.isSuccess != null || existing.error.isNotEmpty())
+                when {
+                    index == effectivePreMarkedIndex -> {
+                        (existing ?: ChaoxingSignStatus()).copy(isSuccess = true)
+                    }
+                    index == 0 && existing != null && hasProgressed -> existing
+                    index == 0 -> (existing ?: ChaoxingSignStatus()).copy(isSuccess = null)
+                    else -> ChaoxingSignStatus()
+                }
             }
             state.copy(statuses = resized)
         }
@@ -111,12 +118,14 @@ class SignExecutionStateHolder(
         _uiState.value.statuses.getOrNull(statusIndex)?.isSuccess == true
 
     /**
-     * 排除主账号进入页面时预置的“已签到”标记，仅统计本轮实际签到成功的目标。
+     * 排除进入页面时预置的“已签到”标记（常规模式为主账号，克隆模式为被克隆账号），仅统计本轮实际签到成功的目标。
      */
-    fun hasAnySucceeded(): Boolean =
-        _uiState.value.statuses.withIndex().any { (index, status) ->
-            status.isSuccess == true && !(index == 0 && isSelfPreMarkedAlreadySigned)
+    fun hasAnySucceeded(): Boolean {
+        val preMarkedIndex = preMarkedAlreadySignedIndex
+        return _uiState.value.statuses.withIndex().any { (index, status) ->
+            status.isSuccess == true && index != preMarkedIndex
         }
+    }
 
     fun applyEvent(event: ChaoxingSignEvent) {
         when (event) {
@@ -129,9 +138,11 @@ class SignExecutionStateHolder(
             }
 
             is ChaoxingSignEvent.StatusSucceeded -> {
-                if (event.statusIndex == 0 && !event.isLate) {
-                    isSelfSucceededInSession = true
-                    isSelfPreMarkedAlreadySigned = false
+                if (!event.isLate) {
+                    succeededIndicesInSession.add(event.statusIndex)
+                    if (preMarkedAlreadySignedIndex == event.statusIndex) {
+                        preMarkedAlreadySignedIndex = null
+                    }
                 }
                 val hapticType = if (event.isLate) SignHapticType.REJECT else SignHapticType.CONFIRM
                 val effect = SignUiEffect.Haptic(nextEffectId.getAndIncrement(), hapticType)

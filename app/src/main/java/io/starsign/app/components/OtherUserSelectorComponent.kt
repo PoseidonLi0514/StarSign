@@ -95,6 +95,7 @@ import io.starsign.app.feature.otheruser.selector.OtherUserInspectedFaceImageDia
 import io.starsign.app.feature.otheruser.selector.OtherUserSelectionList
 import io.starsign.app.feature.otheruser.selector.OtherUserTagFilterBar
 import io.starsign.app.feature.otheruser.selector.SelectionRow
+import io.starsign.app.feature.otheruser.selector.SelectorSelectionPolicy
 import io.starsign.app.feature.otheruser.selector.tagFilters
 import io.starsign.app.feature.sign.SignResultCard
 import io.starsign.app.shell.LocalAppPreferences
@@ -118,7 +119,7 @@ sealed interface UserSelectionChange {
 fun OtherUserSelectorComponent(
     navToOtherUser: () -> Unit,
     signStatuses: List<ChaoxingSignStatus>,
-    onInitializeSignStatuses: (otherUserCount: Int, isCurrentAlreadySigned: Boolean) -> Unit,
+    onInitializeSignStatuses: (otherUserCount: Int, isCurrentAlreadySigned: Boolean, preMarkedSignedIndex: Int?) -> Unit,
     onMarkRetrying: (statusIndex: Int) -> Unit,
     onClearObsoleteSession: (statusIndex: Int) -> Unit,
     isCloneSession: Boolean,
@@ -188,8 +189,26 @@ fun OtherUserSelectorComponent(
         var inspectedFaceImage by remember { mutableStateOf<Any?>(null) }
 
         val imageLoader = LocalImageLoader.current
-        val allSelected = userSelections.drop(1).all { it } &&
-            (isCurrentAlreadySigned || userSelections.firstOrNull() == true)
+        var preMarkedSignedIndex by remember {
+            mutableStateOf(
+                SelectorSelectionPolicy.resolvePreMarkedSignedIndex(
+                    isCloneSession = isCloneSession,
+                    isCurrentAlreadySigned = isCurrentAlreadySigned,
+                    cloneRowIndex = null
+                )
+            )
+        }
+        val selectAllTargetIndices = SelectorSelectionPolicy.resolveSelectAllTargetIndices(
+            totalRows = userSelections.size,
+            isCloneSession = isCloneSession,
+            isCurrentAlreadySigned = isCurrentAlreadySigned,
+            preMarkedSignedIndex = preMarkedSignedIndex,
+            signStatuses = signStatuses
+        )
+        val allSelected = SelectorSelectionPolicy.isAllSelected(
+            userSelections = userSelections,
+            selectAllTargetIndices = selectAllTargetIndices
+        )
         repairSessionIndex?.let { sessionIndex ->
             val session = signUserList.getOrNull(sessionIndex)
             if (session != null) {
@@ -414,13 +433,33 @@ fun OtherUserSelectorComponent(
                     }
                 }
             }
+            val cloneRowIndex = SelectorSelectionPolicy.resolveCloneRowIndex(
+                sortedOtherPhoneNumbers = sortedSessions.map { it.phoneNumber },
+                isCloneSession = isCloneSession,
+                clonePhoneNumber = clonePhoneNumber
+            )
+            val resolvedPreMarkedSignedIndex = SelectorSelectionPolicy.resolvePreMarkedSignedIndex(
+                isCloneSession = isCloneSession,
+                isCurrentAlreadySigned = isCurrentAlreadySigned,
+                cloneRowIndex = cloneRowIndex
+            )
+            preMarkedSignedIndex = resolvedPreMarkedSignedIndex
             signUserList.clear()
             signUserList.addAll(sortedSessions)
-            onInitializeSignStatuses(sortedSessions.size, isCurrentAlreadySigned)
+            onInitializeSignStatuses(
+                sortedSessions.size,
+                isCurrentAlreadySigned,
+                resolvedPreMarkedSignedIndex
+            )
             isDatastoreLoadReady = true
             onSelectionsChange(
                 UserSelectionChange.Reset(
-                    List(signUserList.size + 1) { it == 0 && !isCurrentAlreadySigned }
+                    SelectorSelectionPolicy.buildInitialSelections(
+                        otherUserCount = signUserList.size,
+                        isCloneSession = isCloneSession,
+                        isCurrentAlreadySigned = isCurrentAlreadySigned,
+                        cloneRowIndex = cloneRowIndex
+                    )
                 )
             )
         }
@@ -437,14 +476,17 @@ fun OtherUserSelectorComponent(
 
         fun performSign() {
             if (isSignBusy) return
-            if (!userSelections.any { it }) {
-                hapticFeedback.performHapticFeedback(HapticFeedbackType.Reject)
-                snackbarHost.displaySnackbar("请选择要签到的用户", coroutineScope)
-                return
-            }
-            if (signStatuses.all { it.isSuccess == true }) {
+            if (signStatuses.isNotEmpty() && signStatuses.all { it.isSuccess == true }) {
                 hapticFeedback.performHapticFeedback(HapticFeedbackType.Reject)
                 snackbarHost.displaySnackbar("所有用户均已签到", coroutineScope)
+                return
+            }
+            val hasPendingSelection = userSelections.withIndex().any { (index, isSelected) ->
+                isSelected && signStatuses.getOrNull(index)?.isSuccess != true
+            }
+            if (!hasPendingSelection) {
+                hapticFeedback.performHapticFeedback(HapticFeedbackType.Reject)
+                snackbarHost.displaySnackbar("请选择要签到的用户", coroutineScope)
                 return
             }
             val indexList = mutableListOf<Int>()
@@ -572,11 +614,11 @@ fun OtherUserSelectorComponent(
                             isAllSelected = allSelected,
                             isEnabled = !isSigning.value,
                             onSelectAll = {
-                                if (isSigning.value) return@OtherUserTagFilterBar
+                                if (isSigning.value || selectAllTargetIndices.isEmpty()) return@OtherUserTagFilterBar
                                 hapticFeedback.performHapticFeedback(HapticFeedbackType.ContextClick)
-                                val startIndex = if (isCurrentAlreadySigned) 1 else 0
-                                val targetIndices = (startIndex until userSelections.size).toList()
-                                onSelectionsChange(UserSelectionChange.SetMany(targetIndices, !allSelected))
+                                onSelectionsChange(
+                                    UserSelectionChange.SetMany(selectAllTargetIndices, !allSelected)
+                                )
                             },
                             onToggleTag = { filter, isSelected ->
                                 if (isSigning.value) return@OtherUserTagFilterBar

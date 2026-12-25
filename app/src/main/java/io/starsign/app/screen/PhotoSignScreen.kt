@@ -168,7 +168,7 @@ fun PhotoSignScreen(
                                         )
                                         isSignForOther = false
                                     },
-                                    enabled = !isCurrentAlreadySigned,
+                                    enabled = destination.isCloneSession || !isCurrentAlreadySigned,
                                     modifier = Modifier.fillMaxWidth()
                                 ) {
                                     Text("为自己签到（从图库读取图片）")
