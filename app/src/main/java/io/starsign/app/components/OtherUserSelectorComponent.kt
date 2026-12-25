@@ -85,6 +85,7 @@ import io.starsign.app.api.ChaoxingAccountHelper
 import io.starsign.app.api.ChaoxingFaceHelper
 import io.starsign.app.api.ChaoxingHttpClient
 import io.starsign.app.api.ChaoxingOtherUserHelper.getSessionPuid
+import io.starsign.app.data.dorm.DormCrypto
 import io.starsign.app.datastore.ChaoxingOtherUserSession
 import io.starsign.app.datastore.OtherUserTagType
 import io.starsign.app.entity.ChaoxingSignResult
@@ -642,7 +643,9 @@ fun OtherUserSelectorComponent(
                         SelectionRow(
                             id = session?.phoneNumber,
                             title = session?.name ?: "给自己签到",
-                            subtitle = session?.phoneNumber ?: "${self.name} ($selfPhoneNumber)",
+                            subtitle = session?.let {
+                                if (it.isFromDorm) DormCrypto.maskPhoneNumber(it.phoneNumber) else it.phoneNumber
+                            } ?: "${self.name} ($selfPhoneNumber)",
                             isSelected = selected,
                             isSuccessful = status.isSuccess == true,
                             isObsolete = session != null && (session.isObsoleteSession || status.isObsoleteSession),

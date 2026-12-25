@@ -97,25 +97,25 @@
 ## Batch 3：Android UI、ViewModel 状态管理、已有“代签”模块脱敏与体验打磨
 
 ### 3.1 `DormViewModel` 托管状态、消除竞态与切 Tab 中断（P1 #11 / P1 #12 / P1 #13）
-- [ ] **新增 `DormViewModel`（或导航作用域状态控制器）与 `Mutex` 串行化**（`screen/DormScreen.kt`、`navigation/DormNavGraph.kt`、新建 `feature/dorm/DormViewModel.kt`）
+- [x] **新增 `DormViewModel`（或导航作用域状态控制器）与 `Mutex` 串行化**（`screen/DormScreen.kt`、`navigation/DormNavGraph.kt`、新建 `feature/dorm/DormViewModel.kt`）
   - 托管 `DormUiState`、服务器时钟偏移（`serverTimeMs` + `SystemClock.elapsedRealtime()`）、写操作 `Mutex` 与轮询代际版本号，彻底消除：轮询/错误刷新/生成邀请破坏 `isActionBusy`、切 Tab 销毁状态闪现落地页与中断退寝清理、弹窗草稿丢失。
   - 修复所有协程 `runCatching` 吞 `CancellationException`（`DormScreen.kt:191, 342, 415, 435, 625`、`DormDialogs.kt:337`）。
   - 反转 `applyOutcome` 通知优先级为 `outcome.noticeMessage ?: syncReportSummary ?: toastMessage`，被移出寝室时弹出明确提示避免被“刷新完成”覆盖。
   - 新增 `Throwable.toDormDisplayMessage()` 过滤底层异常（防止暴露服务端 IP/端口），初始加载非预期异常调用 `logUnexpectedError()`。
 
 ### 3.2 性能、倒计时、状态展示与交互边界（P1 #13 / P2 #17 / P3）
-- [ ] **生命周期约束与消除每秒全页重组**（`DormScreen.kt:211-239`、`DormUiState.kt:54-86`、`DormDashboardSection.kt`、`DormLobbySection.kt`、`DormDialogs.kt:336-372`）
+- [x] **生命周期约束与消除每秒全页重组**（`DormScreen.kt:211-239`、`DormUiState.kt:54-86`、`DormDashboardSection.kt`、`DormLobbySection.kt`、`DormDialogs.kt:336-372`）
   - 轮询包裹在 `repeatOnLifecycle(Lifecycle.State.STARTED)` 中，失败增加退避；倒计时拆分为独立 `DormCountdownText`（使用校准后的服务器时间，到期自动退出），彻底移除顶层 `nowMs` 每秒重组。
   - `formatDormTimestamp` 改用 `DateTimeFormatter` 单例；`generateDormQrBitmap` 改用 `IntArray` + `setPixels`；`ShowDormInviteQrDialog` 缓存 `ImageBitmap`，加载中/失败/过期均有明确 UI 且过期后禁用复制分享。
   - 精简 `DormScreen.kt:100-125` 的 DataStore 流投影，移除冗余 `dormStateSnapshot` 订阅；为成员/申请/投票/事件动态列表加 `key(...)`。
-- [ ] **准确状态展示与交互防误触**（`DormDashboardSection.kt`、`DormLobbySection.kt`、`DormDialogs.kt`、`DormLandingSection.kt`、`DormScreen.kt`）
+- [x] **准确状态展示与交互防误触**（`DormDashboardSection.kt`、`DormLobbySection.kt`、`DormDialogs.kt`、`DormLandingSection.kt`、`DormScreen.kt`）
   - 正确渲染 `KEY_UNAVAILABLE`、`DECRYPT_FAILED`、`LOGIN_FAILED` 状态与 `needsKeyRotation` 横幅；`isAccountMismatch == true` 时禁用人脸修改；修复人脸总开关与单图勾选状态矛盾；`ensureLocalIdentity` 后保证 `myMemberId` 始终回填。
   - “不认识 / 拦截”与“取消本次建寝”增加二次确认弹窗；2 人寝室隐藏/禁用移出投票并引导直接退出；已有待处理移出提案的成员禁用“投票移出”；针对本人的移出提案增加不可投票说明；满员锁定时说明先调高上限；冲突错误码（`REQUEST_RESOLVED`/`PROPOSAL_RESOLVED`/`NOT_ACTIVE_MEMBER`）自动刷新。
   - 扫码无效二维码时提示并延后恢复扫描（不直接关相机），顶部提示文字增加半透明黑底白字；分享 `Intent` 包 `runCatching`；剪贴板判空并在 API 33+ 标记 `ClipDescription.EXTRA_IS_SENSITIVE`；粘贴框限制长度、改用 `coerceToText(context)` 并在校验成功后再关窗。
   - 统一引用 `DormRules` 常量（支持 2 人寝室与一致的邀请时长选项）、补齐长弹窗 `verticalScroll` / `FlowRow` / `Ellipsis` / ASCII 数字过滤 / `ShowDormInviteQrDialog` 关闭按钮忙态控制；Release 包隐藏 `local.properties` 与 `README.md` 路径；拆分 `DormScreen` 与 `DormDashboardSection` 超大函数，修正布尔变量命名与 `AppNavHost.kt:27` 注释。
 
 ### 3.3 已有“代签”模块隐私脱敏与一致性（P1 #13 / P3）
-- [ ] **补全 `isFromDorm` 室友手机号脱敏与删除提示**
+- [x] **补全 `isFromDorm` 室友手机号脱敏与删除提示**
   - `app/src/main/java/io/starsign/app/components/OtherUserSelectorComponent.kt:645`：对 `session.isFromDorm` 使用 `DormCrypto.maskPhoneNumber(session.phoneNumber)`。
   - `app/src/main/java/io/starsign/app/feature/otheruser/OtherUserSessionRepairDialog.kt:89`：对 `session.isFromDorm` 脱敏展示手机号。
   - `app/src/main/java/io/starsign/app/feature/otheruser/UserSettingsDialog.kt:183-192, 375`：删除 `isFromDorm` 室友时给出提示（下次寝室同步会恢复，彻底解除请前往“寝室”页退出）。
