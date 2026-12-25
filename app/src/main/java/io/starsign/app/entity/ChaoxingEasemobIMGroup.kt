@@ -19,7 +19,10 @@ import kotlinx.serialization.json.Json
 data class ChaoxingEasemobIMGroup(
     val chatName: String,
     val id: String,
-    val imageUrl: String?
+    val imageUrl: String?,
+    val groupType: Int? = null,
+    val classId: Int? = null,
+    val courseId: Long? = null
 ) {
     object ChaoxingEasemobIMGroupListNavType : NavType<List<ChaoxingEasemobIMGroup>>(false) {
         private val listSerializer = ListSerializer(serializer())

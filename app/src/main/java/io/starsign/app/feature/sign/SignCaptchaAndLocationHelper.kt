@@ -6,6 +6,7 @@
 
 package io.starsign.app.feature.sign
 
+import android.content.Context
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
@@ -64,6 +65,21 @@ suspend fun resolveOtherUserSignInput(
         signInput.courseId
     ).getOrNull() ?: signInput.classId
     return signInput.copy(classId = resolvedClassId)
+}
+
+/**
+ * 克隆模式下预加载使用的是被克隆账号，本人（主账号）在发起签到前需补跑状态与班级归属校验，
+ * 避免主账号不在该班级或已签到时误提交或中断连续批量队列。
+ */
+suspend fun verifySelfBeforeCloneSignIfNeeded(
+    signer: ChaoxingSigner,
+    context: Context,
+    isCloneSession: Boolean,
+    isAlwaysForceSign: Boolean
+) {
+    if (isCloneSession && !isAlwaysForceSign) {
+        signer.checkSignStatusThrowException(context)
+    }
 }
 
 const val MAX_CAPTCHA_RETRY_ATTEMPTS = 3

@@ -81,6 +81,7 @@ import io.starsign.app.feature.sign.qrcode.QRCodeSignLocationSuffix
 import io.starsign.app.feature.sign.qrcode.QRCodeSignScanOverlay
 import io.starsign.app.feature.sign.resolveOrUploadFaceImageObjectId
 import io.starsign.app.feature.sign.resolveOtherUserSignInput
+import io.starsign.app.feature.sign.verifySelfBeforeCloneSignIfNeeded
 import io.starsign.app.navigation.toSignInput
 import io.starsign.app.shell.LocalAppPreferences
 import io.starsign.app.signer.ChaoxingQRCodeSigner
@@ -347,6 +348,12 @@ fun QRCodeSignScreen(
                             }
                         }
                     ) { locationSnapshot ->
+                        verifySelfBeforeCloneSignIfNeeded(
+                            signer = signer,
+                            context = context,
+                            isCloneSession = destination.isCloneSession,
+                            isAlwaysForceSign = latestAlwaysForceSign
+                        )
                         val faceImageObjectId = if (isFaceRequired) {
                             resolveOrUploadFaceImageObjectId(
                                 client = selfClient,

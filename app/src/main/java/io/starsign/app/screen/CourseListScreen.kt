@@ -160,7 +160,15 @@ fun CourseListScreen(
                         isClone
                     )
                 ) {
-                    is CourseListFetchResult.Success -> result.courses
+                    is CourseListFetchResult.Success -> {
+                        val existingClassIds = result.courses.map { it.classId }.toSet()
+                        val customClasses = ChaoxingIMHelper.fetchCustomClassCourses(
+                            httpClient = httpClient,
+                            existingClassIds = existingClassIds,
+                            isCloneSession = isClone
+                        )
+                        result.courses + customClasses
+                    }
                     is CourseListFetchResult.SessionExpired -> {
                         withContext(Dispatchers.Main) {
                             if (isClone) {
@@ -197,7 +205,14 @@ fun CourseListScreen(
             }
 
             override suspend fun refreshIMGroupClassIds(courses: List<ChaoxingCourseEntity>) {
-                ChaoxingIMHelper.refreshIMGroupClassIds(appContext, courses)
+                val isClone = latestIsCloneSession
+                val httpClient = ChaoxingHttpClient.getClientInstanceOrClone(isClone) ?: return
+                ChaoxingIMHelper.refreshIMGroupClassIds(
+                    context = appContext,
+                    courses = courses,
+                    httpClient = httpClient,
+                    isCloneSession = isClone
+                )
             }
 
             override suspend fun checkLessonSignActivities(

@@ -111,7 +111,8 @@ fun CourseDetailScreen(
         runCatching {
             ChaoxingIMHelper.getEasemobIMGroupsByClassIds(
                 context,
-                courses.map { it.classId.toLong() }
+                courses.map { it.classId.toLong() },
+                isCloneSession = isCloneSession
             )
         }.onSuccess {
             imGroupsForCourse = it

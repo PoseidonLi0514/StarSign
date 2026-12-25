@@ -243,7 +243,8 @@ abstract class ChaoxingSigner(
             else -> {
                 if (!isOldSignVersion && ChaoxingCourseHelper.checkClassValid(
                         client,
-                        classId
+                        classId,
+                        courseId
                     ) == false
                 )
                     throw SignActivityNoPermissionException()

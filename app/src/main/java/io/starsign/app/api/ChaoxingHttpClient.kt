@@ -129,10 +129,13 @@ class ChaoxingHttpClient internal constructor(
     ) :
         ChaoxingParseDataException(message ?: "网络错误", throwable)
 
+    @Volatile
     private var storageIMConfig: ChaoxingEasemobIMConfig? = null
 
-    suspend fun getIMConfig(): ChaoxingEasemobIMConfig {
-        if (storageIMConfig != null) return storageIMConfig!!
+    suspend fun getIMConfig(isForceRefresh: Boolean = false): ChaoxingEasemobIMConfig {
+        if (!isForceRefresh) {
+            storageIMConfig?.let { return it }
+        }
         return ChaoxingIMHelper.getEasemobConfig(this).also {
             storageIMConfig = it
         }

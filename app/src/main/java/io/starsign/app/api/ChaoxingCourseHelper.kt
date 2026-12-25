@@ -41,6 +41,195 @@ object ChaoxingCourseHelper {
     private val URL_COURSE_QUERY_NAME =
         "https://mooc1-api.chaoxing.com/gas/clazz?fields=name&view=json".toHttpUrl()
 
+    private val URL_CLASS_METADATA =
+        "https://mooc1-api.chaoxing.com/gas/clazz?fields=id,name,courseid,chatid&view=json".toHttpUrl()
+
+    private val URL_SQUARE_COURSE_INFO =
+        "https://mooc1-api.chaoxing.com/course/phone/square-course-info?clazzNameFlag=true".toHttpUrl()
+
+    data class ClassClazzMetadata(
+        val classId: Int,
+        val courseId: Long?,
+        val chatId: Long?,
+        val name: String?
+    )
+
+    internal fun parseClassMetadataResponse(
+        responseBody: String,
+        expectedClassId: Int
+    ): ClassClazzMetadata? {
+        val root = runCatching { JSONObject.parseObject(responseBody) }.getOrNull() ?: return null
+        val item = runCatching { root.getJSONArray("data")?.getJSONObject(0) }.getOrNull()
+            ?: return null
+        val returnedId = runCatching { item.getInteger("id") }.getOrNull()
+        if (returnedId != null && returnedId > 0 && returnedId != expectedClassId) return null
+        val courseId = (runCatching { item.getLong("courseid") }.getOrNull()
+            ?: runCatching { item.getLong("courseId") }.getOrNull()
+            ?: item.getString("courseid")?.trim()?.toLongOrNull())
+            ?.takeIf { it > 0L }
+        val chatId = (item.getString("chatid")?.trim()?.toLongOrNull()
+            ?: runCatching { item.getLong("chatid") }.getOrNull()
+            ?: item.getString("chatId")?.trim()?.toLongOrNull())
+            ?.takeIf { it > 0L }
+        val name = item.getString("name")?.takeUnless { it.isBlank() }
+        if (courseId == null && chatId == null && name == null) return null
+        return ClassClazzMetadata(
+            classId = expectedClassId,
+            courseId = courseId,
+            chatId = chatId,
+            name = name
+        )
+    }
+
+    /**
+     * 按 classId 反查班级元数据（含 courseid / chatid）：仅需超星 Cookie，且对普通课程、自定义班级及非本班扫码账号均可用。
+     */
+    suspend fun queryClassMetadata(
+        client: ChaoxingHttpRequester,
+        classId: Int
+    ): ClassClazzMetadata? = withContext(Dispatchers.IO) {
+        if (classId <= 0) return@withContext null
+        val startMs = System.currentTimeMillis()
+        runCatching {
+            client.newCall(
+                Request.Builder().get().url(
+                    URL_CLASS_METADATA.newBuilder()
+                        .addQueryParameter("id", classId.toString())
+                        .build()
+                ).build()
+            ).execute().use { response ->
+                val body = response.body.string()
+                if (!response.isSuccessful) {
+                    DiagnosticLogger.logFetch(
+                        subCategory = "fetch.class_metadata",
+                        message = "gas/clazz 反查失败: code=${response.code}",
+                        level = DiagnosticLevel.WARN,
+                        fields = mapOf(
+                            "classId" to classId,
+                            "httpCode" to response.code,
+                            "costMs" to (System.currentTimeMillis() - startMs)
+                        )
+                    )
+                    return@use null
+                }
+                val metadata = parseClassMetadataResponse(body, classId)
+                DiagnosticLogger.logFetch(
+                    subCategory = "fetch.class_metadata",
+                    message = "gas/clazz 反查完成 (classId=$classId, courseId=${metadata?.courseId})",
+                    fields = mapOf(
+                        "classId" to classId,
+                        "courseId" to (metadata?.courseId ?: 0L),
+                        "chatId" to (metadata?.chatId ?: 0L),
+                        "costMs" to (System.currentTimeMillis() - startMs)
+                    )
+                )
+                metadata
+            }
+        }.onFailure { throwable ->
+            if (throwable is CancellationException) throw throwable
+            DiagnosticLogger.logFetch(
+                subCategory = "fetch.class_metadata",
+                message = "gas/clazz 反查异常: ${throwable.message}",
+                level = DiagnosticLevel.WARN,
+                fields = mapOf(
+                    "classId" to classId,
+                    "costMs" to (System.currentTimeMillis() - startMs)
+                )
+            )
+        }.getOrNull()
+    }
+
+    internal fun parseSquareCourseMembershipResult(
+        responseBody: String,
+        expectedClassId: Int
+    ): Boolean? {
+        val jsonResult = runCatching { JSONObject.parseObject(responseBody) }.getOrNull()
+            ?: return null
+        return when (jsonResult.getInteger("result")) {
+            1 -> {
+                val data = jsonResult.getJSONObject("data") ?: return null
+                val returnedClassId = data.getInteger("classId") ?: data.getInteger("clazzId")
+                returnedClassId == null || returnedClassId == expectedClassId
+            }
+
+            0 -> {
+                val message = jsonResult.getString("msg").orEmpty()
+                // 参数缺失或未登录时无法确定是否在班，返回 null 避免误拦截
+                if (message.contains("课程为空") || message.contains("登录")) {
+                    null
+                } else {
+                    false
+                }
+            }
+
+            else -> null
+        }
+    }
+
+    /**
+     * 只读成员资格校验：用于覆盖不在 backclazzdata 中的自定义班级（groupType=104）。
+     * 仅依赖当前账号的超星 Cookie，无写入副作用。
+     */
+    suspend fun checkSquareCourseMembership(
+        client: ChaoxingHttpRequester,
+        courseId: Long,
+        classId: Int
+    ): Boolean? = withContext(Dispatchers.IO) {
+        if (courseId <= 0L || classId <= 0) return@withContext null
+        val startMs = System.currentTimeMillis()
+        runCatching {
+            client.newCall(
+                Request.Builder().get().url(
+                    URL_SQUARE_COURSE_INFO.newBuilder()
+                        .addQueryParameter("courseId", courseId.toString())
+                        .addQueryParameter("classId", classId.toString())
+                        .build()
+                ).build()
+            ).execute().use { response ->
+                val body = response.body.string()
+                if (!response.isSuccessful) {
+                    DiagnosticLogger.logFetch(
+                        subCategory = "fetch.custom_class_check",
+                        message = "square-course-info 校验 HTTP 失败: code=${response.code}",
+                        level = DiagnosticLevel.WARN,
+                        fields = mapOf(
+                            "courseId" to courseId,
+                            "classId" to classId,
+                            "httpCode" to response.code,
+                            "costMs" to (System.currentTimeMillis() - startMs)
+                        )
+                    )
+                    return@use null
+                }
+                val isMember = parseSquareCourseMembershipResult(body, classId)
+                DiagnosticLogger.logFetch(
+                    subCategory = "fetch.custom_class_check",
+                    message = "square-course-info 校验完成 -> $isMember (courseId=$courseId, classId=$classId)",
+                    level = if (isMember == null) DiagnosticLevel.WARN else DiagnosticLevel.INFO,
+                    fields = mapOf(
+                        "courseId" to courseId,
+                        "classId" to classId,
+                        "isMember" to (isMember?.toString() ?: "unknown"),
+                        "costMs" to (System.currentTimeMillis() - startMs)
+                    )
+                )
+                isMember
+            }
+        }.onFailure { throwable ->
+            if (throwable is CancellationException) throw throwable
+            DiagnosticLogger.logFetch(
+                subCategory = "fetch.custom_class_check",
+                message = "square-course-info 校验异常: ${throwable.message}",
+                level = DiagnosticLevel.WARN,
+                fields = mapOf(
+                    "courseId" to courseId,
+                    "classId" to classId,
+                    "costMs" to (System.currentTimeMillis() - startMs)
+                )
+            )
+        }.getOrNull()
+    }
+
     suspend fun queryClassName(client: ChaoxingHttpRequester, classId: Int): String = withContext(
         Dispatchers.IO
     ) {
@@ -58,21 +247,29 @@ object ChaoxingCourseHelper {
     suspend fun checkClassValid(
         client: ChaoxingHttpRequester,
         classId: Int,
+        courseId: Long = 0L,
     ): Boolean? = withContext(Dispatchers.IO) {
-        client.newCall(Request.Builder().get().url(URL_COURSE_LIST).build()).execute().use {
-            val jsonResult = JSONObject.parseObject(it.body.string())
-            val channelList = jsonResult.getJSONArray("channelList")
-            if (jsonResult.getInteger("result") == 0 || channelList == null) {
-                return@use null
+        val isInCourseList = client.newCall(Request.Builder().get().url(URL_COURSE_LIST).build())
+            .execute().use {
+                val jsonResult = JSONObject.parseObject(it.body.string())
+                val channelList = jsonResult.getJSONArray("channelList")
+                if (jsonResult.getInteger("result") == 0 || channelList == null) {
+                    return@use null
+                }
+                for (i in channelList.indices) {
+                    if (channelList.getJSONObject(i).getJSONObject("content")
+                            .getInteger("id") == classId
+                    )
+                        return@use true
+                }
+                return@use false
             }
-            for (i in channelList.indices) {
-                if (channelList.getJSONObject(i).getJSONObject("content")
-                        .getInteger("id") == classId
-                )
-                    return@use true
-            }
-            return@use false
+        if (isInCourseList != false) return@withContext isInCourseList
+        // 普通课程列表不包含自定义班级（groupType=104），已知 courseId 时改走只读兜底校验
+        if (courseId > 0L && classId > 0) {
+            return@withContext checkSquareCourseMembership(client, courseId, classId)
         }
+        return@withContext false
     }
 
     suspend fun getClassIdFromCourseId(
