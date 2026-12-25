@@ -6,6 +6,7 @@
 
 package io.starsign.app.api
 
+import android.content.Context
 import com.alibaba.fastjson2.JSONObject
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -146,15 +147,20 @@ object ChaoxingSignHelper {
                 if (it is CancellationException) throw it
             }.getOrNull()
             val classId = activityInfo?.getIntValue("clazzid") ?: 0
-            val courseId = activityInfo?.getLong("courseId")?.takeIf { it != 0L }
-                ?: classId.takeIf { it > 0 }?.let {
-                    ChaoxingCourseHelper.getCourseIdFromClassId(client, it).getOrNull()
-                } ?: 0L
+            val resolvedChatId = chatId ?: extractChatIdFromActivityInfo(activityInfo)
+            val courseId = resolveCourseIdForActivity(
+                client = client,
+                context = null,
+                rawCourseId = activityInfo?.getLong("courseId"),
+                classId = classId,
+                chatId = resolvedChatId,
+                isCloneSession = isCloneSession
+            )
             val pageBody = client.newCall(
                 Request.Builder().get().url(
                     ChaoxingSigner.buildOldPreSignUrl(
                         activeId,
-                        chatId,
+                        resolvedChatId,
                         client.puid,
                         classId,
                         courseId
@@ -178,7 +184,7 @@ object ChaoxingSignHelper {
                     courseId = courseId,
                     isCloneSession = isCloneSession,
                     isOldSignVersion = true,
-                    chatId = chatId
+                    chatId = resolvedChatId
                 )
             )
         }
@@ -233,18 +239,66 @@ object ChaoxingSignHelper {
         }
     }
 
+    internal fun extractChatIdFromActivityInfo(activityInfo: JSONObject?): Long? {
+        if (activityInfo == null) return null
+        // 超星 getPPTActiveInfo / signDetail 返回的群聊 ID 字段拼写为 chartid / chartId
+        val keys = arrayOf("chartid", "chartId", "chatid", "chatId")
+        for (key in keys) {
+            val raw = activityInfo.getString(key)?.trim()?.toLongOrNull()
+                ?: runCatching { activityInfo.getLong(key) }.getOrNull()
+            if (raw != null && raw > 0L) return raw
+        }
+        return null
+    }
+
+    private suspend fun resolveCourseIdForActivity(
+        client: ChaoxingHttpRequester,
+        context: Context?,
+        rawCourseId: Long?,
+        classId: Int,
+        chatId: Long?,
+        isCloneSession: Boolean
+    ): Long {
+        if (rawCourseId != null && rawCourseId > 0L) return rawCourseId
+        if (classId > 0) {
+            ChaoxingCourseHelper.getCourseIdFromClassId(client, classId)
+                .getOrNull()
+                ?.takeIf { it > 0L }
+                ?.let { return it }
+        }
+        // 自定义班级（groupType=104）不在 backclazzdata 中，借助当前账号（含克隆账号）的环信群元数据补齐 courseId
+        if (client is ChaoxingHttpClient && (classId > 0 || (chatId != null && chatId > 0L))) {
+            ChaoxingIMHelper.resolveCourseIdFromIM(
+                httpClient = client,
+                context = context,
+                classId = classId,
+                chatId = chatId,
+                isCloneSession = isCloneSession
+            )?.takeIf { it > 0L }?.let { return it }
+        }
+        return 0L
+    }
+
     suspend fun resolveScannedQRCodeTarget(
         client: ChaoxingHttpRequester,
         parseResult: ChaoxingQRCodeParseResult,
-        isCloneSession: Boolean
+        isCloneSession: Boolean,
+        context: Context? = null
     ): ChaoxingSignTarget = withContext(Dispatchers.IO) {
         val activeId = parseResult.aid
         requirePredictable(activeId != null) { "二维码中未包含签到活动 ID" }
         val result = fetchScannedSignActivityInfo(client, activeId)
             ?: throw ChaoxingPredictableException("获取签到活动信息失败，请确认二维码是否为有效的签到二维码")
         val classId = result.getIntValue("clazzid")
-        val courseId = result.getLong("courseId")?.takeIf { it != 0L }
-            ?: ChaoxingCourseHelper.getCourseIdFromClassId(client, classId).getOrNull() ?: 0L
+        val chatId = extractChatIdFromActivityInfo(result)
+        val courseId = resolveCourseIdForActivity(
+            client = client,
+            context = context,
+            rawCourseId = result.getLong("courseId"),
+            classId = classId,
+            chatId = chatId,
+            isCloneSession = isCloneSession
+        )
         val startTime = result.getLong("starttime")
         val endTime = result.getLong("endtime")
         val isLate = endTime != null && System.currentTimeMillis() > endTime
@@ -259,6 +313,7 @@ object ChaoxingSignHelper {
                     endTime = endTime,
                     isLate = isLate,
                     isCloneSession = isCloneSession,
+                    chatId = chatId,
                     staticQRCode = parseResult.code
                 )
             )
@@ -274,7 +329,8 @@ object ChaoxingSignHelper {
                 startTime = startTime,
                 endTime = endTime,
                 isLate = isLate,
-                isCloneSession = isCloneSession
+                isCloneSession = isCloneSession,
+                chatId = chatId
             )
         )
     }

@@ -21,6 +21,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
@@ -50,6 +51,7 @@ internal fun CourseQRCodeScanOverlay(
     onClose: () -> Unit,
     onNavigateToSignActivity: (SignDestination) -> Unit
 ) {
+    val context = LocalContext.current.applicationContext
     val hapticFeedback = LocalHapticFeedback.current
     val snackbarHost = LocalSnackbarHostState.current
     val coroutineScope = rememberCoroutineScope()
@@ -109,7 +111,8 @@ internal fun CourseQRCodeScanOverlay(
                         ChaoxingSignHelper.resolveScannedQRCodeTarget(
                             httpClient,
                             parseResult,
-                            isCloneSession
+                            isCloneSession,
+                            context
                         ).toSignDestination()
                     }.onSuccess { scannedDestination ->
                         if (!latestIsVisible || scanSessionId != activeSessionId) return@onSuccess

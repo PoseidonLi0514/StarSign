@@ -10,6 +10,7 @@ import android.content.Context
 import android.util.Base64
 import com.alibaba.fastjson2.JSON
 import com.alibaba.fastjson2.JSONObject
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
@@ -32,11 +33,13 @@ import io.starsign.app.entity.ChaoxingEasemobIMGroup
 import io.starsign.app.entity.ChaoxingGroupSignActivityEntity
 import io.starsign.app.entity.ChaoxingIMConfig
 import io.starsign.app.entity.ChaoxingIMGroup
+import io.starsign.app.logging.DiagnosticLevel
 import io.starsign.app.logging.DiagnosticLogger
 import io.starsign.app.utilities.ChaoxingParseDataException
 import io.starsign.app.utilities.chaoxingDataStore
 import io.starsign.app.utilities.checkResponseThrowException
 import io.starsign.app.utilities.requirePredictable
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import javax.crypto.Cipher
 import javax.crypto.spec.SecretKeySpec
@@ -65,12 +68,25 @@ object ChaoxingIMHelper {
     val URL_EASEMOB_IM_TOKEN = "https://a1-vip6.easemob.com/cx-dev/cxstudy/token".toHttpUrl()
     const val URL_EASEMOB_IM_JOINED_GROUPS =
         "https://a1-vip6.easemob.com/cx-dev/cxstudy/users/%s/joined_chatgroups?detail=true&version=v3&pagenum=1&pagesize=200"
+    const val URL_EASEMOB_IM_GROUP_DETAIL =
+        "https://a1-vip6.easemob.com/cx-dev/cxstudy/chatgroups/%s?version=v3"
 
     const val URL_MESSAGE_ROAMING =
         "https://a1-vip6.easecdn.com/cx-dev/cxstudy/users/%s/messageroaming"
     const val USER_AGENT_EASEMOB = "Easemob-SDK(Android) 4.9.0.1"
+    const val GROUP_TYPE_CUSTOM_CLASS = 104
 
     val IM_GROUP_CLASS_CACHE_INTERVAL = TimeUnit.DAYS.toMillis(1)
+    private val IM_GROUP_FALLBACK_REFRESH_COOLDOWN_MS = TimeUnit.SECONDS.toMillis(60)
+    private const val HTTP_CODE_UNAUTHORIZED = 401
+
+    private data class AccountIMGroupCache(
+        val groups: List<ChaoxingEasemobIMGroup>,
+        val updatedAtMs: Long
+    )
+
+    // 按手机号隔离内存群聊缓存，兼顾主账号快速命中与克隆模式隔离（不污染主账号 DataStore）
+    private val accountIMGroupsCache = ConcurrentHashMap<String, AccountIMGroupCache>()
 
     val IM_ENCRYPTED_KEY = "SL2(M/eD".toByteArray(Charsets.UTF_8)
 
@@ -111,6 +127,200 @@ object ChaoxingIMHelper {
         }
     }
 
+    internal fun extractCourseIdFromCourseInfo(courseInfo: JSONObject?): Long? {
+        if (courseInfo == null) return null
+        // 抓包实测环信群元数据中课程 ID 键名普遍带尾部空格（"courseid "），同时兼容标准键名
+        val keys = arrayOf("courseid ", "courseid", "courseId")
+        for (key in keys) {
+            val raw = runCatching { courseInfo.getLong(key) }.getOrNull()
+                ?: courseInfo.getString(key)?.trim()?.toLongOrNull()
+            if (raw != null && raw > 0L) return raw
+        }
+        return null
+    }
+
+    internal fun extractClassIdFromCourseInfo(courseInfo: JSONObject?): Int? {
+        if (courseInfo == null) return null
+        val keys = arrayOf("classid", "classId", "clazzid", "clazzId")
+        for (key in keys) {
+            val raw = runCatching { courseInfo.getInteger(key) }.getOrNull()
+                ?: courseInfo.getString(key)?.trim()?.toIntOrNull()
+            if (raw != null && raw > 0) return raw
+        }
+        return null
+    }
+
+    internal fun parseEasemobIMGroup(groupJson: JSONObject): ChaoxingEasemobIMGroup? {
+        val groupId = groupJson.getString("id")?.takeUnless { it.isBlank() } ?: return null
+        val rawDescription = groupJson.getString("description")
+        val jsonDescription = rawDescription?.takeUnless { it.isBlank() }?.let { desc ->
+            runCatching { JSONObject.parseObject(desc) }.getOrNull()
+        }
+        val courseInfo = jsonDescription?.getJSONObject("courseInfo")
+        val chatName = groupJson.getString("name")?.takeUnless { it.isBlank() }
+            ?: courseInfo?.getString("coursename")?.takeUnless { it.isBlank() }
+            ?: return null
+        return ChaoxingEasemobIMGroup(
+            chatName = chatName,
+            id = groupId,
+            imageUrl = courseInfo?.getString("imageUrl"),
+            groupType = jsonDescription?.getInteger("groupType"),
+            classId = extractClassIdFromCourseInfo(courseInfo),
+            courseId = extractCourseIdFromCourseInfo(courseInfo)
+        )
+    }
+
+    internal fun parseEasemobIMGroupDetailResponse(responseBody: String): ChaoxingEasemobIMGroup? {
+        val root = runCatching { JSONObject.parseObject(responseBody) }.getOrNull() ?: return null
+        val dataArray = runCatching { root.getJSONArray("data") }.getOrNull()
+        val groupObject = dataArray?.firstOrNull() as? JSONObject
+            ?: runCatching { root.getJSONObject("data") }.getOrNull()
+            ?: root
+        return parseEasemobIMGroup(groupObject)
+    }
+
+    internal fun buildIMGroupClassMappings(
+        courses: List<ChaoxingCourseEntity>,
+        imGroups: List<ChaoxingEasemobIMGroup>
+    ): List<ChaoxingIMGroupClass> {
+        val groupsByChatName = imGroups.groupBy { it.chatName }
+        val groupsByClassId = imGroups.filter { it.classId != null }.groupBy { it.classId!! }
+        val coveredClassIds = mutableSetOf<Int>()
+
+        val courseMappings = courses.groupBy { it.courseName }.mapNotNull { (courseName, matchedCourses) ->
+            val classIds = matchedCourses.map { it.classId }.distinct()
+            val matchedByClassId = classIds.flatMap { groupsByClassId[it].orEmpty() }
+            val matchedGroups = (matchedByClassId + groupsByChatName[courseName].orEmpty())
+                .distinctBy { it.id }
+            val chatIds = matchedGroups.mapNotNull { it.id.toLongOrNull() }.distinct()
+            if (chatIds.isEmpty()) return@mapNotNull null
+            coveredClassIds.addAll(classIds)
+            ChaoxingIMGroupClass.newBuilder()
+                .addAllClassId(classIds.map { it.toLong() })
+                .setCourseId(matchedCourses.first().courseId)
+                .addAllChatId(chatIds)
+                .setChatName(courseName)
+                .build()
+        }
+
+        // 保留未出现在常规课程列表中的自定义班级（groupType=104 等），按 (classId, courseId) 隔离避免同名群覆盖
+        val customClassMappings = imGroups
+            .filter { group ->
+                val classId = group.classId
+                val courseId = group.courseId
+                classId != null && classId > 0 && courseId != null && courseId > 0L &&
+                    classId !in coveredClassIds
+            }
+            .groupBy { it.classId!! to it.courseId!! }
+            .mapNotNull { (key, grouped) ->
+                val (classId, courseId) = key
+                val chatIds = grouped.mapNotNull { it.id.toLongOrNull() }.distinct()
+                if (chatIds.isEmpty()) return@mapNotNull null
+                ChaoxingIMGroupClass.newBuilder()
+                    .addClassId(classId.toLong())
+                    .setCourseId(courseId)
+                    .addAllChatId(chatIds)
+                    .setChatName(grouped.first().chatName)
+                    .build()
+            }
+
+        return courseMappings + customClassMappings
+    }
+
+    internal fun findCourseIdInIMGroups(
+        groups: List<ChaoxingEasemobIMGroup>,
+        classId: Int,
+        chatId: Long?
+    ): Long? {
+        if (classId > 0) {
+            groups.firstOrNull { it.classId == classId && (it.courseId ?: 0L) > 0L }
+                ?.courseId
+                ?.let { return it }
+        }
+        val chatIdStr = chatId?.takeIf { it > 0L }?.toString() ?: return null
+        return groups.firstOrNull { group ->
+            group.id == chatIdStr &&
+                (group.courseId ?: 0L) > 0L &&
+                (classId <= 0 || group.classId == null || group.classId == classId)
+        }?.courseId
+    }
+
+    internal fun findCourseIdInStoredMappings(
+        mappings: List<ChaoxingIMGroupClass>,
+        classId: Int,
+        chatId: Long?
+    ): Long? {
+        if (classId > 0) {
+            val targetClassId = classId.toLong()
+            val matched = mappings.filter {
+                it.courseId > 0L && it.classIdList.contains(targetClassId)
+            }
+            // 优先匹配单班级精确记录（如自定义班级），再退回合并记录
+            (matched.firstOrNull { it.classIdCount == 1 } ?: matched.firstOrNull())
+                ?.courseId
+                ?.let { return it }
+        }
+        if (chatId != null && chatId > 0L) {
+            return mappings.firstOrNull { mapping ->
+                mapping.courseId > 0L &&
+                    mapping.chatIdList.contains(chatId) &&
+                    (classId <= 0 || mapping.classIdCount == 0 ||
+                        mapping.classIdList.contains(classId.toLong()))
+            }?.courseId
+        }
+        return null
+    }
+
+    private fun mergeGroupIntoAccountCache(
+        phoneNumber: String,
+        group: ChaoxingEasemobIMGroup
+    ) {
+        accountIMGroupsCache.compute(phoneNumber) { _, existing ->
+            val updatedList = buildList {
+                existing?.groups?.forEach { cached ->
+                    if (cached.id != group.id) add(cached)
+                }
+                add(group)
+            }
+            // 单群插入不重置全量列表更新时间，避免阻止后续全量刷新
+            AccountIMGroupCache(updatedList, existing?.updatedAtMs ?: 0L)
+        }
+    }
+
+    private suspend fun upsertGroupMappingInDataStore(
+        context: Context,
+        expectedPhoneNumber: String,
+        group: ChaoxingEasemobIMGroup
+    ) {
+        val classId = group.classId?.takeIf { it > 0 } ?: return
+        val courseId = group.courseId?.takeIf { it > 0L } ?: return
+        val chatId = group.id.toLongOrNull()?.takeIf { it > 0L } ?: return
+        val newMapping = ChaoxingIMGroupClass.newBuilder()
+            .addClassId(classId.toLong())
+            .setCourseId(courseId)
+            .addChatId(chatId)
+            .setChatName(group.chatName)
+            .build()
+        runCatching {
+            context.chaoxingDataStore.updateData { dataStore ->
+                if (dataStore.loginSession.phoneNumber != expectedPhoneNumber) {
+                    return@updateData dataStore
+                }
+                val retained = dataStore.imGroupClassIdsList.filterNot { existing ->
+                    existing.classIdCount == 1 &&
+                        existing.classIdList.firstOrNull() == classId.toLong()
+                }
+                dataStore.toBuilder()
+                    .clearImGroupClassIds()
+                    .addAllImGroupClassIds(retained)
+                    .addImGroupClassIds(newMapping)
+                    .build()
+            }
+        }.onFailure {
+            if (it is CancellationException) throw it
+        }
+    }
+
     suspend fun getEasemobIMGroups(
         httpClient: ChaoxingHttpClient,
         imConfig: ChaoxingEasemobIMConfig
@@ -125,33 +335,25 @@ object ChaoxingIMHelper {
                     .build()
             ).execute().use { response ->
                 response.checkResponseThrowException()
-                val jsonObject = JSONObject.parseObject(response.body.string()).getJSONArray("data")
+                val jsonArray = JSONObject.parseObject(response.body.string()).getJSONArray("data")
                 val groups = buildList {
-                    for (index in jsonObject.indices) {
-                        runCatching {
-                            jsonObject.getJSONObject(index).run {
-                                val jsonDescription =
-                                    JSONObject.parseObject(getString("description"))
-                                ChaoxingEasemobIMGroup(
-                                    getString("name").takeUnless { it.isNullOrBlank() }
-                                        ?: jsonDescription.getJSONObject("courseInfo")
-                                            .getString("coursename"),
-                                    getString("id"),
-                                    jsonDescription.getJSONObject("courseInfo")
-                                        ?.getString("imageUrl")
-                                )
-                            }
-                        }.onSuccess {
-                            add(it)
+                    if (jsonArray != null) {
+                        for (index in jsonArray.indices) {
+                            runCatching {
+                                parseEasemobIMGroup(jsonArray.getJSONObject(index))
+                            }.getOrNull()?.let { add(it) }
                         }
                     }
                 }
+                accountIMGroupsCache[httpClient.phoneNumber] =
+                    AccountIMGroupCache(groups, System.currentTimeMillis())
                 DiagnosticLogger.logFetch(
                     subCategory = "fetch.im_groups",
                     message = "拉取环信群聊列表成功，共 ${groups.size} 个群聊",
                     fields = mapOf(
                         "groupCount" to groups.size,
-                        "rawCount" to jsonObject.size,
+                        "customClassCount" to groups.count { it.groupType == GROUP_TYPE_CUSTOM_CLASS },
+                        "rawCount" to (jsonArray?.size ?: 0),
                         "costMs" to (System.currentTimeMillis() - startMs)
                     )
                 )
@@ -160,35 +362,205 @@ object ChaoxingIMHelper {
         }
     }
 
-    suspend fun updateIMGroupClassId(courses: List<ChaoxingCourseEntity>): List<ChaoxingIMGroupClass> {
-        val httpClient = ChaoxingHttpClient.instance
+    /**
+     * 按群聊 chatId 查询环信单群详情，用于本地缓存未命中时快速反查自定义班级的 courseId。
+     */
+    suspend fun getEasemobIMGroupDetail(
+        httpClient: ChaoxingHttpClient,
+        chatId: String
+    ): ChaoxingEasemobIMGroup? = withContext(Dispatchers.IO) {
+        if (chatId.isBlank()) return@withContext null
+        fun executeRequest(accessToken: String) = httpClient.newCall(
+            Request.Builder()
+                .url(URL_EASEMOB_IM_GROUP_DETAIL.format(chatId))
+                .addHeader("Authorization", "Bearer $accessToken")
+                .header("User-Agent", USER_AGENT_EASEMOB)
+                .build()
+        ).execute()
+
+        val initialToken = httpClient.getIMConfig().accessToken
+        val group = executeRequest(initialToken).use { response ->
+            if (response.code == HTTP_CODE_UNAUTHORIZED) {
+                null to true
+            } else if (!response.isSuccessful) {
+                null to false
+            } else {
+                parseEasemobIMGroupDetailResponse(response.body.string()) to false
+            }
+        }.let { (parsed, isTokenExpired) ->
+            if (!isTokenExpired) {
+                parsed
+            } else {
+                val refreshedToken = httpClient.getIMConfig(isForceRefresh = true).accessToken
+                executeRequest(refreshedToken).use { retryResponse ->
+                    if (!retryResponse.isSuccessful) null
+                    else parseEasemobIMGroupDetailResponse(retryResponse.body.string())
+                }
+            }
+        }
+        if (group != null) {
+            mergeGroupIntoAccountCache(httpClient.phoneNumber, group)
+        }
+        group
+    }
+
+    /**
+     * 在常规课程列表未命中时，按「内存缓存 -> 主账号 DataStore -> 单群详情 -> 全量群聊刷新」顺序反查 courseId。
+     * 主账号与克隆账号按手机号隔离，克隆账号不会污染主账号的 DataStore 缓存。
+     */
+    suspend fun resolveCourseIdFromIM(
+        httpClient: ChaoxingHttpClient,
+        context: Context?,
+        classId: Int,
+        chatId: Long?,
+        isCloneSession: Boolean
+    ): Long? = withContext(Dispatchers.IO) {
+        if (classId <= 0 && (chatId == null || chatId <= 0L)) return@withContext null
+        val cached = accountIMGroupsCache[httpClient.phoneNumber]
+        cached?.let {
+            findCourseIdInIMGroups(it.groups, classId, chatId)?.let { resolved ->
+                return@withContext resolved
+            }
+        }
+
+        if (!isCloneSession && context != null) {
+            val storedResolved = runCatching {
+                val dataStore = context.chaoxingDataStore.data.first()
+                if (dataStore.loginSession.phoneNumber != httpClient.phoneNumber) return@runCatching null
+                findCourseIdInStoredMappings(dataStore.imGroupClassIdsList, classId, chatId)
+            }.onFailure {
+                if (it is CancellationException) throw it
+            }.getOrNull()
+            if (storedResolved != null) return@withContext storedResolved
+        }
+
+        if (chatId != null && chatId > 0L) {
+            val detailGroup = runCatching {
+                getEasemobIMGroupDetail(httpClient, chatId.toString())
+            }.onFailure {
+                if (it is CancellationException) throw it
+                DiagnosticLogger.logFetch(
+                    subCategory = "fetch.im_course_resolve",
+                    message = "按 chatId 查环信单群详情失败: ${it.message}",
+                    level = DiagnosticLevel.WARN,
+                    fields = mapOf(
+                        "classId" to classId,
+                        "chatId" to chatId,
+                        "isCloneSession" to isCloneSession
+                    )
+                )
+            }.getOrNull()
+            val detailCourseId = detailGroup?.takeIf {
+                classId <= 0 || it.classId == null || it.classId == classId
+            }?.courseId?.takeIf { it > 0L }
+            if (detailCourseId != null) {
+                if (!isCloneSession && context != null) {
+                    upsertGroupMappingInDataStore(context, httpClient.phoneNumber, detailGroup)
+                }
+                DiagnosticLogger.logFetch(
+                    subCategory = "fetch.im_course_resolve",
+                    message = "通过环信单群详情补齐 courseId=$detailCourseId",
+                    fields = mapOf(
+                        "classId" to classId,
+                        "chatId" to chatId,
+                        "courseId" to detailCourseId,
+                        "groupType" to (detailGroup.groupType ?: -1),
+                        "isCloneSession" to isCloneSession
+                    )
+                )
+                return@withContext detailCourseId
+            }
+        }
+
+        val now = System.currentTimeMillis()
+        val shouldRefreshAllGroups =
+            cached == null || cached.updatedAtMs == 0L ||
+                now - cached.updatedAtMs > IM_GROUP_FALLBACK_REFRESH_COOLDOWN_MS
+        if (!shouldRefreshAllGroups) return@withContext null
+
+        val refreshedGroups = runCatching {
+            getEasemobIMGroups(httpClient, httpClient.getIMConfig())
+        }.onFailure {
+            if (it is CancellationException) throw it
+        }.getOrElse {
+            runCatching {
+                getEasemobIMGroups(httpClient, httpClient.getIMConfig(isForceRefresh = true))
+            }.onFailure { retryError ->
+                if (retryError is CancellationException) throw retryError
+                DiagnosticLogger.logFetch(
+                    subCategory = "fetch.im_course_resolve",
+                    message = "刷新环信群聊列表补齐 courseId 失败: ${retryError.message}",
+                    level = DiagnosticLevel.WARN,
+                    fields = mapOf(
+                        "classId" to classId,
+                        "chatId" to (chatId ?: 0L),
+                        "isCloneSession" to isCloneSession
+                    )
+                )
+            }.getOrNull()
+        } ?: return@withContext null
+
+        val resolvedCourseId = findCourseIdInIMGroups(refreshedGroups, classId, chatId)
+        if (resolvedCourseId != null) {
+            val matchedGroup = refreshedGroups.firstOrNull { group ->
+                group.courseId == resolvedCourseId &&
+                    (classId <= 0 || group.classId == classId ||
+                        (chatId != null && group.id == chatId.toString()))
+            }
+            if (!isCloneSession && context != null && matchedGroup != null) {
+                upsertGroupMappingInDataStore(context, httpClient.phoneNumber, matchedGroup)
+            }
+            DiagnosticLogger.logFetch(
+                subCategory = "fetch.im_course_resolve",
+                message = "通过环信群聊列表补齐 courseId=$resolvedCourseId",
+                fields = mapOf(
+                    "classId" to classId,
+                    "chatId" to (chatId ?: 0L),
+                    "courseId" to resolvedCourseId,
+                    "groupType" to (matchedGroup?.groupType ?: -1),
+                    "isCloneSession" to isCloneSession
+                )
+            )
+        }
+        resolvedCourseId
+    }
+
+    suspend fun updateIMGroupClassId(
+        courses: List<ChaoxingCourseEntity>,
+        httpClient: ChaoxingHttpClient? = ChaoxingHttpClient.instance
+    ): List<ChaoxingIMGroupClass> {
         requirePredictable(httpClient != null) { "客户端未初始化，无法获取群聊列表" }
         val imGroups = getEasemobIMGroups(httpClient, httpClient.getIMConfig())
-        val groupsByChatName = imGroups.groupBy { it.chatName }
-        return courses.groupBy { it.courseName }.mapNotNull { (courseName, matchedCourses) ->
-            val matchedGroups = groupsByChatName[courseName] ?: return@mapNotNull null
-            val chatIds = matchedGroups.mapNotNull { it.id.toLongOrNull() }.distinct()
-            if (chatIds.isEmpty()) return@mapNotNull null
-            ChaoxingIMGroupClass.newBuilder()
-                .addAllClassId(matchedCourses.map { it.classId.toLong() }.distinct())
-                .setCourseId(matchedCourses.first().courseId)
-                .addAllChatId(chatIds)
-                .setChatName(courseName)
-                .build()
-        }
+        return buildIMGroupClassMappings(courses, imGroups)
     }
 
     suspend fun refreshIMGroupClassIds(
         context: Context,
-        courses: List<ChaoxingCourseEntity>
+        courses: List<ChaoxingCourseEntity>,
+        httpClient: ChaoxingHttpClient? = ChaoxingHttpClient.instance,
+        isCloneSession: Boolean = false
     ): List<ChaoxingIMGroupClass>? {
-        if (courses.isEmpty()) return null
+        val targetClient = httpClient ?: return null
+        val now = System.currentTimeMillis()
+        if (isCloneSession) {
+            val cached = accountIMGroupsCache[targetClient.phoneNumber]
+            if (cached != null && cached.updatedAtMs > 0L &&
+                cached.updatedAtMs + IM_GROUP_CLASS_CACHE_INTERVAL > now
+            ) {
+                return null
+            }
+            val imGroups = getEasemobIMGroups(targetClient, targetClient.getIMConfig())
+            return buildIMGroupClassMappings(courses, imGroups)
+        }
         val dataStoreData = context.chaoxingDataStore.data.first()
         val lastUpdateTimestamp = dataStoreData.lastUpdateIMGroupClassTimestamp
-        if (lastUpdateTimestamp + IM_GROUP_CLASS_CACHE_INTERVAL > System.currentTimeMillis())
+        if (lastUpdateTimestamp + IM_GROUP_CLASS_CACHE_INTERVAL > now)
             return null
-        val imGroupClassIds = updateIMGroupClassId(courses)
+        val imGroupClassIds = updateIMGroupClassId(courses, targetClient)
         context.chaoxingDataStore.updateData { dataStore ->
+            if (dataStore.loginSession.phoneNumber != targetClient.phoneNumber) {
+                return@updateData dataStore
+            }
             dataStore.toBuilder()
                 .clearImGroupClassIds()
                 .addAllImGroupClassIds(imGroupClassIds)
@@ -203,17 +575,31 @@ object ChaoxingIMHelper {
     ): List<ChaoxingEasemobIMGroup> {
         return imGroupClasses.filter { it.chatIdCount > 0 }.flatMap { imGroupClass ->
             imGroupClass.chatIdList.map { chatId ->
-                ChaoxingEasemobIMGroup(imGroupClass.chatName, chatId.toString(), null)
+                ChaoxingEasemobIMGroup(
+                    chatName = imGroupClass.chatName,
+                    id = chatId.toString(),
+                    imageUrl = null,
+                    classId = imGroupClass.classIdList.singleOrNull()?.toInt(),
+                    courseId = imGroupClass.courseId.takeIf { it > 0L }
+                )
             }
         }.distinctBy { it.id }
     }
 
     suspend fun getEasemobIMGroupsByClassIds(
         context: Context,
-        classIds: List<Long>
+        classIds: List<Long>,
+        isCloneSession: Boolean = false
     ): List<ChaoxingEasemobIMGroup> {
         if (classIds.isEmpty()) return emptyList()
         val targetClassIds = classIds.toSet()
+        if (isCloneSession) {
+            val clonePhone = ChaoxingHttpClient.cloneInstance?.phoneNumber ?: return emptyList()
+            val cachedGroups = accountIMGroupsCache[clonePhone]?.groups.orEmpty()
+            return cachedGroups
+                .filter { group -> group.classId?.toLong() in targetClassIds }
+                .distinctBy { it.id }
+        }
         val imGroupClasses = context.chaoxingDataStore.data.first().imGroupClassIdsList.filter {
             it.classIdList.any { classId -> targetClassIds.contains(classId) }
         }
@@ -312,8 +698,8 @@ object ChaoxingIMHelper {
         return IMSignActivityInfo(
             activeId,
             signInfo.getString("title") ?: "",
-            courseInfo?.getInteger("classid") ?: 0,
-            courseInfo?.getLongValue("courseid") ?: 0L,
+            extractClassIdFromCourseInfo(courseInfo) ?: 0,
+            extractCourseIdFromCourseInfo(courseInfo) ?: 0L,
             courseInfo?.getString("coursename") ?: "",
             signInfo.getString("subTitle") ?: "",
             signInfo.getString("atypeName") ?: "",
@@ -361,14 +747,26 @@ object ChaoxingIMHelper {
     fun parseIMMessageBody(
         scope: CoroutineScope,
         imMessages: List<Pair<Meta, MessageBody>>,
-        isCloneSession: Boolean = false
+        isCloneSession: Boolean = false,
+        fallbackGroup: ChaoxingEasemobIMGroup? = null
     ): List<ChaoxingGroupSignActivityEntity> =
         imMessages.mapNotNull { (meta, messageBody) ->
             val chatId = messageBody.to?.name?.substringBefore("@")?.toLongOrNull()
+                ?: fallbackGroup?.id?.toLongOrNull()
             messageBody.extList?.firstOrNull { it.key == "attachment" }?.let { ext ->
                 runCatching {
                     parseIMSignActivityInfo(JSONObject.parseObject(ext.stringValue))
-                }.getOrNull()?.let { activity ->
+                }.getOrNull()?.let { parsedActivity ->
+                    val activity = if (!parsedActivity.isUnsupportedLegacySign && fallbackGroup != null) {
+                        parsedActivity.copy(
+                            classId = parsedActivity.classId.takeIf { it > 0 }
+                                ?: fallbackGroup.classId ?: 0,
+                            courseId = parsedActivity.courseId.takeIf { it > 0L }
+                                ?: fallbackGroup.courseId ?: 0L
+                        )
+                    } else {
+                        parsedActivity
+                    }
                     buildSignActivityEntity(scope, activity, meta.field4, chatId, isCloneSession)
                 }
             }
@@ -411,7 +809,12 @@ object ChaoxingIMHelper {
                     val messageBody = MessageBody.parseFrom(meta.field6)
                     resultList.add(meta to messageBody)
                 }
-                return@use parseIMMessageBody(scope, resultList, isCloneSession).distinctBy { it.activeId }
+                return@use parseIMMessageBody(
+                    scope,
+                    resultList,
+                    isCloneSession,
+                    fallbackGroup = imGroup
+                ).distinctBy { it.activeId }
             }
         }
     }
