@@ -128,3 +128,20 @@
 - **陈旧 `isAlwaysForceSign` 捕获**：5 个签到页均改用 `rememberUpdatedState`。
 - **相机拍照方向与权限体验**：`Bitmap.kt` / `CameraComponent.kt` 校正 EXIF Orientation 与 `ImageProxy.imageInfo.rotationDegrees`（已补 `BitmapOrientationTest` 单测）；修复 `QRCodeScanComponent` 首次未授权文案，并为相机、扫码、定位永久拒绝提供跳转系统应用设置页入口。
 - **协程取消传播与杂项**：补齐 `ChaoxingSignHelper`、`ChaoxingCourseHelper`、`QRCodeSignScreen`（含主线程快照与单飞取消）、`GroupListScreen`、`PhotoSignSubViews` 的 `CancellationException` 传播；`resolveRedirectTarget` 兼容 `"endtime"`，`SignOutRedirectTips` 透传 `isCloneSession`；克隆模式下 `CourseListScreen` 会话过期退出克隆模式并清理 `cloneInstance`。
+
+---
+
+## 四、签到协议对齐与排查新增待修复项（2026-12-25）
+
+### 15. [P0] `preSign` 仍无条件调用已废弃的 `/pptSign/analysis` 与 `/pptSign/analysis2`（待修复）
+
+- **发现时间与来源**：`2026-12-25`，结合诊断日志与正版「学在西电」`6.5.1` 实抓文档复核。
+- **涉及位置**：
+  - `app/src/main/java/io/starsign/app/signer/ChaoxingSigner.kt`（`handlePreSignResponse` 第 361 行调用 `if (!isOldSignVersion) postAnalysis()`；`URL_ANALYSIS` / `URL_AFTER_ANALYSIS2` 第 68–70 行；`postAnalysis` / `postAfterAnalysis` 第 386–410 行）
+  - `app/src/main/java/io/starsign/app/api/ChaoxingHttpRequester.kt`（第 199–200 行 WebView AJAX 路径表，清理时可同步复核）
+- **问题描述与证据**：
+  1. **与正版客户端行为不符**：正版「学在西电」实抓（[docs/qrcode_sign_capture.md](./qrcode_sign_capture.md) 第六部分 `#1359`–`#1380`、[docs/qrcode_location_sign_capture.md](./qrcode_location_sign_capture.md) `#774`–`#852`、[docs/captured_sign_fields.md](./captured_sign_fields.md)）均证实，**无论首次签到还是已签到重复扫码，正版客户端全程不请求 `/pptSign/analysis` 与 `/pptSign/analysis2`**；当前代码甚至在已签到账号重新进入 `preSign` 时也会先发完这两条请求再判定 `ALREADY_SIGNED`。
+  2. **存在阻断全部新版签到的高危风险**：`ChaoxingSigner.kt:397` 存在强校验 `requirePredictable(code != null) { "无法解析签到分析数据" }`，一旦超星下线或变更该废弃接口，所有新版签到均会在 `preSign` 阶段直接报错中止（另见 [docs/UPSTREAM_1_21_SIGNING_DIFF.md](./UPSTREAM_1_21_SIGNING_DIFF.md) 第三节第 1 项）。
+- **修复建议**：
+  1. 移除 `handlePreSignResponse` 中 `if (!isOldSignVersion) postAnalysis()` 调用，并清理或标 `@Deprecated` 处理 `postAnalysis` / `postAfterAnalysis`。
+  2. 顺带评估已签到短路提示优化：官方在已签到重复扫码时于 `preSign` 直接返回结果页（`var signstatus = 1;`）且绝不发二次 `POST /pptSign/stuSignajax`；当前 `PredictedAlreadySignedException` 提示「重复签到」易与设备码风控「同一设备不允许重复签到」混淆，且 `ChaoxingSignStatus.isBypassCheckingRequired` 允许绕过预检强行提交，后续可同步优化文案并收紧绕过入口。
