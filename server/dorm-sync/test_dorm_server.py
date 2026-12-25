@@ -3,6 +3,8 @@
 
 from __future__ import annotations
 
+import base64
+import hashlib
 import json
 import sqlite3
 import tempfile
@@ -14,19 +16,70 @@ from pathlib import Path
 
 import dorm_server
 
+_P256_P = dorm_server.P256_P
+_P256_GX = 0x6B17D1F2E12C4247F8BCE6E563A440F277037D812DEB33A0F4A13945D898C296
+_P256_GY = 0x4FE342E2FE1A7F9B8EE7EB4A7C0F9E162BCE33576B315ECECBB6406837BF51F5
+
+
+def _p256_add(
+    p1: tuple[int, int] | None,
+    p2: tuple[int, int] | None,
+) -> tuple[int, int] | None:
+    if p1 is None:
+        return p2
+    if p2 is None:
+        return p1
+    x1, y1 = p1
+    x2, y2 = p2
+    if x1 == x2:
+        if (y1 + y2) % _P256_P == 0:
+            return None
+        lam = (3 * x1 * x1 - 3) * pow((2 * y1) % _P256_P, -1, _P256_P) % _P256_P
+    else:
+        lam = (y2 - y1) * pow((x2 - x1) % _P256_P, -1, _P256_P) % _P256_P
+    x3 = (lam * lam - x1 - x2) % _P256_P
+    y3 = (lam * (x1 - x3) - y1) % _P256_P
+    return (x3, y3)
+
+
+def make_p256_public_key_b64(seed: int) -> str:
+    """用纯标准库椭圆曲线标量乘 k*G 生成合法的 91 字节 P-256 SPKI 公钥。"""
+    k = max(1, seed)
+    acc: tuple[int, int] | None = None
+    addend: tuple[int, int] | None = (_P256_GX, _P256_GY)
+    while k > 0:
+        if k & 1:
+            acc = _p256_add(acc, addend)
+        addend = _p256_add(addend, addend)
+        k >>= 1
+    assert acc is not None
+    x, y = acc
+    der = dorm_server.P256_SPKI_PREFIX + x.to_bytes(32, "big") + y.to_bytes(32, "big")
+    return base64.b64encode(der).decode("ascii")
+
+
+def _tag_bytes(tag: str, length: int) -> bytes:
+    out = bytearray()
+    counter = 0
+    while len(out) < length:
+        out.extend(hashlib.sha256(f"{tag}:{counter}".encode("utf-8")).digest())
+        counter += 1
+    return bytes(out[:length])
+
 
 def dummy_envelope(tag: str) -> dict[str, str]:
+    seed = int.from_bytes(hashlib.sha256(tag.encode("utf-8")).digest()[:4], "big") % 100_000 + 1
     return {
-        "ephemeralPublicKeyB64": f"eph_pub_{tag}",
-        "ivB64": f"iv_{tag}",
-        "ciphertextB64": f"wrapped_key_{tag}",
+        "ephemeralPublicKeyB64": make_p256_public_key_b64(seed),
+        "ivB64": base64.b64encode(_tag_bytes(f"iv_{tag}", 12)).decode("ascii"),
+        "ciphertextB64": base64.b64encode(_tag_bytes(f"wrapped_{tag}", 48)).decode("ascii"),
     }
 
 
 def dummy_payload(tag: str, has_face: bool = True) -> dict[str, object]:
     return {
-        "ivB64": f"piv_{tag}",
-        "ciphertextB64": f"enc_account_blob_{tag}",
+        "ivB64": base64.b64encode(_tag_bytes(f"piv_{tag}", 12)).decode("ascii"),
+        "ciphertextB64": base64.b64encode(_tag_bytes(f"enc_account_{tag}", 64)).decode("ascii"),
         "hasFacePhotos": has_face,
     }
 
@@ -44,9 +97,9 @@ class DormStoreTests(unittest.TestCase):
     def _register(self, idx: int) -> sqlite3.Row:
         return self.store.authenticate(
             f"mem_{idx}",
-            f"secret_{idx}",
+            f"secret_token_{idx:08d}",
             allow_register=True,
-            public_key_b64=f"pub_key_{idx}",
+            public_key_b64=make_p256_public_key_b64(idx + 10),
             display_name=f"室友{idx}",
             masked_phone=f"138****{idx:04d}",
         )
@@ -118,7 +171,7 @@ class DormStoreTests(unittest.TestCase):
         # 室友 u2 拉取状态能拿到自己的信封并上传加密账号
         u2_state = self.store.get_my_state(u2)
         self.assertEqual(u2_state["status"], "ACTIVE")
-        self.assertEqual(u2_state["dorm"]["myKeyEnvelope"]["ciphertextB64"], "wrapped_key_2")
+        self.assertEqual(u2_state["dorm"]["myKeyEnvelope"]["ciphertextB64"], dummy_envelope("2")["ciphertextB64"])
         self.store.upsert_payload(u2, dorm_id, 1, dummy_payload("2"), is_manual_update=False)
 
         # 确认旧建寝码立即失效
@@ -183,7 +236,10 @@ class DormStoreTests(unittest.TestCase):
 
         u5_active = self.store.get_my_state(users[4])
         self.assertEqual(u5_active["status"], "ACTIVE")
-        self.assertEqual(u5_active["dorm"]["myKeyEnvelope"]["ciphertextB64"], "wrapped_key_5_from_3")
+        self.assertEqual(
+            u5_active["dorm"]["myKeyEnvelope"]["ciphertextB64"],
+            dummy_envelope("5_from_3")["ciphertextB64"],
+        )
 
         # 满员锁定后旧邀请码失效
         with self.assertRaises(dorm_server.ApiError) as ctx:
@@ -215,7 +271,7 @@ class DormStoreTests(unittest.TestCase):
         self.assertTrue(u2_state["dorm"]["needsKeyRotation"])
         self.assertEqual([m["memberId"] for m in u2_state["dorm"]["members"]], ["mem_2", "mem_3", "mem_4"])
 
-        # u2 轮换密钥至 v2
+        # u2 轮换密钥至 v2（仅允许重传本人密文，不能代写其他室友密文）
         rotated = self.store.rotate_room_key(
             users[1],
             dorm_id,
@@ -228,8 +284,6 @@ class DormStoreTests(unittest.TestCase):
             },
             reencrypted_payloads={
                 "mem_2": dummy_payload("2_v2"),
-                "mem_3": dummy_payload("3_v2"),
-                "mem_4": dummy_payload("4_v2"),
             },
         )
         self.assertEqual(rotated["dorm"]["keyVersion"], 2)
@@ -304,7 +358,8 @@ class DormHttpIntegrationTests(unittest.TestCase):
         self.assertEqual(status, 401)
         self.assertEqual(err["error"], "INVALID_APP_TOKEN")
 
-        h = {"X-Member-Id": "m1", "X-Member-Secret": "s1"}
+        h = {"X-Member-Id": "m1", "X-Member-Secret": "secret_member_token_001"}
+        valid_pk = make_p256_public_key_b64(101)
         # 连续 3 次无效建寝码触发 429 限流
         for _ in range(3):
             code, body = self._request(
@@ -314,7 +369,7 @@ class DormHttpIntegrationTests(unittest.TestCase):
                     "lobbyCode": "999999",
                     "displayName": "测试",
                     "maskedPhone": "138****0001",
-                    "publicKeyB64": "pk1",
+                    "publicKeyB64": valid_pk,
                 },
                 headers=h,
             )
@@ -326,7 +381,7 @@ class DormHttpIntegrationTests(unittest.TestCase):
                 "lobbyCode": "999999",
                 "displayName": "测试",
                 "maskedPhone": "138****0001",
-                "publicKeyB64": "pk1",
+                "publicKeyB64": valid_pk,
             },
             headers=h,
         )
