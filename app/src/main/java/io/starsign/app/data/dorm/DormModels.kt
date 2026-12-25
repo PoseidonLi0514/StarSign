@@ -11,8 +11,41 @@ internal object DormRules {
     const val MIN_MAX_MEMBERS = 2
     const val MAX_MAX_MEMBERS = 20
     const val DEFAULT_MAX_MEMBERS = 12
+    const val DEFAULT_INVITE_TTL_MINUTES = 15
+
+    const val STATUS_NONE = "NONE"
+    const val STATUS_LOBBY = "LOBBY"
+    const val STATUS_PENDING = "PENDING"
+    const val STATUS_ACTIVE = "ACTIVE"
+
+    const val ROLE_OWNER = "OWNER"
+    const val ROLE_MEMBER = "MEMBER"
+
+    const val DECISION_APPROVE = "APPROVE"
+    const val DECISION_REJECT = "REJECT"
+
+    const val ERROR_UNAUTHORIZED = "UNAUTHORIZED"
+    const val ERROR_INVALID_APP_TOKEN = "INVALID_APP_TOKEN"
+    const val ERROR_REQUEST_RESOLVED = "REQUEST_RESOLVED"
+    const val ERROR_PROPOSAL_RESOLVED = "PROPOSAL_RESOLVED"
+    const val ERROR_NOT_ACTIVE_MEMBER = "NOT_ACTIVE_MEMBER"
+    const val ERROR_LOBBY_MEMBERS_CHANGED = "LOBBY_MEMBERS_CHANGED"
+    const val ERROR_STALE_KEY_VERSION = "STALE_KEY_VERSION"
+    const val ERROR_TWO_MEMBER_DORM_USE_LEAVE = "TWO_MEMBER_DORM_USE_LEAVE"
+
+    val MEMBER_PRESETS = listOf(2, 4, 6, 8, 10, 12, 16, 20)
     val LOBBY_TTL_OPTIONS = listOf(1, 3, 5)
-    val INVITE_TTL_OPTIONS = listOf(10, 30, 60)
+    val INVITE_TTL_OPTIONS = listOf(10, 15, 30, 60)
+    val CONFLICT_AUTO_REFRESH_ERRORS = setOf(
+        ERROR_REQUEST_RESOLVED,
+        ERROR_PROPOSAL_RESOLVED,
+        ERROR_NOT_ACTIVE_MEMBER,
+        ERROR_LOBBY_MEMBERS_CHANGED,
+        ERROR_STALE_KEY_VERSION
+    )
+
+    // 仅匹配合法查询字符集，避免被分享文本中的中文/英文标点（如 ）」】!）截断或污染 token
+    private val INVITE_URL_REGEX = Regex("""starsign://dorm-join\?([A-Za-z0-9_~%+&=-]+)""")
 
     /** 严格过半数审批门槛（>50%），2 人及以上时自动满足至少 2 票。 */
     fun approvalThreshold(voterCount: Int): Int =
@@ -26,17 +59,13 @@ internal object DormRules {
     /**
      * 解析扫描或粘贴的寝室邀请文本，支持：
      * - 完整深链：`starsign://dorm-join?dormId=xxx&token=yyy`
-     * - 夹带中文提示语的分享文本（自动提取其中的 `starsign://dorm-join?...`）
+     * - 夹带中文提示语与各类标点符号的分享文本（按严格查询字符集提取）
      */
     fun parseInviteInput(raw: String): ParsedDormInvite? {
         val text = raw.trim()
         if (text.isEmpty()) return null
-        val startIndex = text.indexOf("starsign://dorm-join?")
-        if (startIndex < 0) return null
-        val tail = text.substring(startIndex)
-        val endIndex = tail.indexOfFirst { it.isWhitespace() || it == '，' || it == '。' || it == ',' }
-        val url = if (endIndex >= 0) tail.substring(0, endIndex) else tail
-        val query = url.substringAfter('?', "")
+        val match = INVITE_URL_REGEX.find(text) ?: return null
+        val query = match.groupValues.getOrNull(1).orEmpty()
         if (query.isEmpty()) return null
         val params = LinkedHashMap<String, String>()
         query.split('&').forEach { pair ->
@@ -253,6 +282,7 @@ internal data class TargetMemberRequest(
 @Serializable
 internal data class SealLobbyRequest(
     val expectedMemberIds: List<String>,
+    val expectedMemberPublicKeys: Map<String, String> = emptyMap(),
     val keyEnvelopes: Map<String, DormKeyEnvelopeUpload>,
     val creatorPayload: DormPayloadUpload
 )

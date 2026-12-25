@@ -60,19 +60,19 @@
 ## Batch 2：Android 加密原语、网络客户端、账号池同步引擎与核心仓库修复（`data/dorm/` & `ChaoxingOtherUserHelper`）
 
 ### 2.1 网络安全、协议常量与加密校验（P1 #7 / P1 #11 / P2 #17 / P3）
-- [ ] **加固 `DormApiClient.kt`**（`app/src/main/java/io/starsign/app/data/dorm/DormApiClient.kt:62-65, 226-306`）
+- [x] **加固 `DormApiClient.kt`**（`app/src/main/java/io/starsign/app/data/dorm/DormApiClient.kt:62-65, 226-306`）
   - 显式 `.followRedirects(false).followSslRedirects(false)` 防止 3xx 重定向泄漏 `X-App-Token` / `X-Member-Secret`。
   - 校验端点必须为 HTTPS（单元测试可通过构造参数放行本地环回 HTTP）；区分“未配置服务端”与“证书/地址配置非法”错误；使用 `HttpUrl.Builder().addPathSegment(...)` 组装路径防路径注入。
   - 引入应用级共享单例（如 `DormRepositoryProvider`），避免切换 Tab 重建泄漏 `OkHttpClient`，避免主线程组合阶段同步解析 X.509 证书。
-- [ ] **完善 `DormCrypto.kt` 与 `DormModels.kt`**（`DormCrypto.kt:65-70, 195-210`、`DormModels.kt:10-57, 254-258`）
+- [x] **完善 `DormCrypto.kt` 与 `DormModels.kt`**（`DormCrypto.kt:65-70, 195-210`、`DormModels.kt:10-57, 254-258`）
   - `DormCrypto` 校验解码公钥确为 `ECPublicKey` 且属于 `secp256r1` 曲线，`decodeRoomKey` 改用 `checkPredictable`/`requirePredictable`。
   - `DormModels.kt` 收敛协议状态/角色/投票/错误码常量；统一 `INVITE_TTL_OPTIONS = listOf(10, 15, 30, 60)` 与含 `2` 人的 `MEMBER_PRESETS`；`SealLobbyRequest` 增加 `expectedMemberPublicKeys: Map<String, String>`；`DormRules.parseInviteInput` 改为严格 URL 字符集正则匹配，不再受 `）`/`」`/`!` 等中文标点截断干扰。
 
 ### 2.2 修复室友同步引擎三大 Bug 与防劫持/误删（P0 #2 / P0 #4 / P1 #7）
-- [ ] **修复 `ChaoxingOtherUserHelper.saveOtherUser`**（`app/src/main/java/io/starsign/app/api/ChaoxingOtherUserHelper.kt:329-362, 466-516`）
+- [x] **修复 `ChaoxingOtherUserHelper.saveOtherUser`**（`app/src/main/java/io/starsign/app/api/ChaoxingOtherUserHelper.kt:329-362, 466-516`）
   - 重登更新 `existedSession` 时显式调用 `.setIsObsoleteSession(false)`。
   - 当 `existedSession.isObsoleteSession || existedSession.cookiesCount == 0` 时，即使密码一致也不走短路抛 `AlreadyExistedOtherUserException`，而是继续走重登刷新 cookies。
-- [ ] **修复 `DormAccountSyncEngine.kt` 与 `datastore.proto`**（`DormAccountSyncEngine.kt:49-212, 264-338`、`app/src/main/proto/datastore.proto`）
+- [x] **修复 `DormAccountSyncEngine.kt` 与 `datastore.proto`**（`DormAccountSyncEngine.kt:49-212, 264-338`、`app/src/main/proto/datastore.proto`）
   - `DormLocalState` 新增 `map<string, string> syncedMemberPhones = 26;` 精确记录 `memberId -> phoneNumber`。
   - `removeDepartedDormMembers` 改为仅按**已不在服务端当前 `dorm.members` 中的 `memberId`** 精准清理，绝不误删因单次解密失败或旧 `keyVersion` 尚未重传的在群室友。
   - 同步前校验 `DormCrypto.maskPhoneNumber(payload.phoneNumber) == roommate.maskedPhone`（防止恶意成员填报他人手机号劫持本地已有手动账号）。
@@ -80,14 +80,14 @@
   - `markUserAsDormSynced` 在确认重登/本地有效后确保 `isObsoleteSession = false`。
 
 ### 2.3 修复 `DormRepository.kt` 核心状态机、轮换与隐私边界（P0 #1 / P0 #4 / P1 #11 / P1 #12 / P1 #13 / P2 #14）
-- [ ] **修复 `finalKey == null` 污染本地 `keyVersion` 的 Critical Bug**（`DormRepository.kt:540-560, 632-642`）
+- [x] **修复 `finalKey == null` 污染本地 `keyVersion` 的 Critical Bug**（`DormRepository.kt:540-560, 632-642`）
   - 仅在 `finalKey != null` 时写入 `keyVersion` 和 `roomKeyB64`；若 `finalKey == null` 且服务端 `keyVersion` 变更，清空本地 `roomKeyB64` 并重置 `keyVersion = 0`。
-- [ ] **修复 `ensureLocalIdentity()` 未登录提前固化空人脸偏好**（`DormRepository.kt:70-89`）
+- [x] **修复 `ensureLocalIdentity()` 未登录提前固化空人脸偏好**（`DormRepository.kt:70-89`）
   - 仅当 `loginPhone.isNotBlank()` 时才执行默认人脸偏好初始化（设置 `isFacePreferenceInitialized = true`）。
-- [ ] **适配安全密钥轮换与成员自重传**（`DormRepository.kt:495-538, 660-740`）
+- [x] **适配安全密钥轮换与成员自重传**（`DormRepository.kt:495-538, 660-740`）
   - `tryRotateRoomKey` 仅重加密上传**本人**密文（仅当 `!isAccountMismatch && !isLocalProfileDirty && isLocalAccountReadyForDorm()`），不代写他人密文；且严格传播 `CancellationException`（修复 `L731-739` `.getOrNull()` 吞取消异常）。
   - 在 `handleRemoteState` 中，若本人已有服务端密文但 `myRemoteMember.payload.keyVersion != dorm.keyVersion`，在 `!isAccountMismatch && !isLocalProfileDirty && isLocalAccountReadyForDorm()` 时自动用新密钥重加密上传未变更的本人账号（若 `isLocalProfileDirty == true` 则保留脏标等待用户确认，遵守不静默上传新密码约定）。
-- [ ] **其余状态机与安全加固**（`DormRepository.kt:135-145, 149-291, 391-398, 562-630`）
+- [x] **其余状态机与安全加固**（`DormRepository.kt:135-145, 149-291, 391-398, 562-630`）
   - `refreshAndSync` 仅在 `err.httpCode == 401 && err.errorCode == "UNAUTHORIZED"` 时自动调用 `registerIdentity`（避免 `INVALID_APP_TOKEN` 重复请求）。
   - `createLobby` / `joinLobby` / `applyInvite` 记录绑定主账号 `ownerPhoneNumber`，防审批前换号静默上传错误账号；`sealLobby` 传入 `expectedMemberPublicKeys`。
   - `leaveDorm` 的本地 `cleanupAfterDormExit` 使用 `withContext(NonCancellable)` 保护；解密失败成员一并写入 `syncReport.failedMembers`；`DormRefreshOutcome` 扩展 `hasRoomKey`、`myMemberId`、`needsKeyRotation` 与细粒度 `DormMemberLocalSyncStatus`（区分 `KEY_UNAVAILABLE` / `DECRYPT_FAILED` / `LOGIN_FAILED`）。

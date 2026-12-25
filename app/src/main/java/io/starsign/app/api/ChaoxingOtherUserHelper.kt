@@ -326,7 +326,10 @@ object ChaoxingOtherUserHelper {
                     }
             }
 
-            if (existedSession != null && existedSession.password == sharedEntity.encryptedPassword.replace(
+            val isSessionHealthy = existedSession != null &&
+                !existedSession.isObsoleteSession &&
+                existedSession.cookiesCount > 0
+            if (isSessionHealthy && existedSession.password == sharedEntity.encryptedPassword.replace(
                     " ",
                     "+"
                 )
@@ -474,6 +477,7 @@ object ChaoxingOtherUserHelper {
                     .setIsNotRandomizedDeviceCode(isNotRandomizedDeviceCode)
                     .setIsDeviceCodeDuplicatedSignBefore(isDeviceCodeDuplicatedSignBefore)
                     .setIsEnhancedDeviceInformation(isEnhancedDeviceInformation)
+                    .setIsObsoleteSession(false)
                     .clearCookies()
                     .addAllCookies(
                         tempOkHttpClient.cookieJar.loadForRequest(

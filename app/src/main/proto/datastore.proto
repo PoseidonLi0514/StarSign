@@ -70,6 +70,7 @@ message DormLocalState{
   string ownerPhoneNumber = 23;
   map<string, uint64> syncedMemberPayloadVersions = 24;
   uint32 lastKeyVersionSynced = 25;
+  map<string, string> syncedMemberPhones = 26;
 }
 
 message ChaoxingIMGroupClass{

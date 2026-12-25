@@ -2,12 +2,14 @@ package io.starsign.app.data.dorm
 
 import io.starsign.app.BuildConfig
 import io.starsign.app.utilities.ChaoxingPredictableException
+import io.starsign.app.utilities.requirePredictable
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import okhttp3.ConnectionPool
+import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -38,16 +40,24 @@ internal data class DormAuthCredentials(
     val authSecret: String
 )
 
+internal enum class DormServerConfigStatus {
+    UNCONFIGURED,
+    MISCONFIGURED,
+    READY
+}
+
 /**
  * 独立于超星业务链路的寝室同步 HTTP 客户端：
  * - 从 BuildConfig Base64 解码端点、应用 Token 与可选自签 IP 证书（源码零明文）
- * - 配置了自签证书时，强制直连（Proxy.NO_PROXY）+ 固定证书 TrustManager + 严格 Host/IP 校验
- * - 未配置自签证书时（标准域名 HTTPS 场景），复用系统 CA 校验
+ * - 显式禁用 3xx 重定向（防 X-App-Token / X-Member-Secret 经重定向泄露），强制 HTTPS（单测可显式放行本地环回 HTTP）
+ * - 使用 HttpUrl.Builder().addPathSegment 拼接路径，杜绝路径注入
+ * - OkHttpClient 与 X.509 证书在 IO 线程惰性初始化，避免阻塞主线程组合阶段
  */
 internal class DormApiClient(
     endpoint: String = decodeBase64Utf8(BuildConfig.DORM_ENDPOINT_B64),
     appToken: String = decodeBase64Utf8(BuildConfig.DORM_APP_TOKEN_B64),
-    certPem: String = decodeBase64Utf8(BuildConfig.DORM_CERT_PEM_B64)
+    certPem: String = decodeBase64Utf8(BuildConfig.DORM_CERT_PEM_B64),
+    private val allowCleartextLoopbackForTests: Boolean = false
 ) {
     private val json = Json {
         encodeDefaults = true
@@ -59,31 +69,46 @@ internal class DormApiClient(
     private val appToken: String = appToken.trim()
     private val certPem: String = certPem.trim()
 
-    val isConfigured: Boolean
-        get() = endpoint.isNotEmpty() && httpClient != null
+    private val validatedBaseUrl: HttpUrl? = parseAndValidateBaseUrl(this.endpoint, allowCleartextLoopbackForTests)
 
-    private val httpClient: OkHttpClient? by lazy { buildOkHttpClient() }
+    @Volatile
+    private var cachedClient: OkHttpClient? = null
+
+    @Volatile
+    private var clientInitError: String? = null
+
+    private val clientInitLock = Any()
+
+    val configStatus: DormServerConfigStatus
+        get() = when {
+            endpoint.isEmpty() -> DormServerConfigStatus.UNCONFIGURED
+            validatedBaseUrl == null || clientInitError != null -> DormServerConfigStatus.MISCONFIGURED
+            else -> DormServerConfigStatus.READY
+        }
+
+    val isConfigured: Boolean
+        get() = configStatus == DormServerConfigStatus.READY
 
     suspend fun getMyState(auth: DormAuthCredentials): DormMeStateResponse =
-        requestJson("GET", "/v1/me/state", auth, null)
+        requestJson("GET", listOf("v1", "me", "state"), auth, null)
 
     suspend fun registerIdentity(
         auth: DormAuthCredentials,
         profile: DormIdentityProfileRequest
     ): DormMeStateResponse =
-        requestJson("POST", "/v1/me/register", auth, json.encodeToString(profile))
+        requestJson("POST", listOf("v1", "me", "register"), auth, json.encodeToString(profile))
 
     suspend fun createLobby(
         auth: DormAuthCredentials,
         body: CreateLobbyRequest
     ): DormMeStateResponse =
-        requestJson("POST", "/v1/dorms/lobbies", auth, json.encodeToString(body))
+        requestJson("POST", listOf("v1", "dorms", "lobbies"), auth, json.encodeToString(body))
 
     suspend fun joinLobby(
         auth: DormAuthCredentials,
         body: JoinLobbyRequest
     ): DormMeStateResponse =
-        requestJson("POST", "/v1/dorms/lobbies/join", auth, json.encodeToString(body))
+        requestJson("POST", listOf("v1", "dorms", "lobbies", "join"), auth, json.encodeToString(body))
 
     suspend fun lobbyKick(
         auth: DormAuthCredentials,
@@ -92,7 +117,7 @@ internal class DormApiClient(
     ): DormMeStateResponse =
         requestJson(
             "POST",
-            "/v1/dorms/$dormId/lobby/kick",
+            listOf("v1", "dorms", dormId, "lobby", "kick"),
             auth,
             json.encodeToString(TargetMemberRequest(targetMemberId = targetMemberId))
         )
@@ -101,14 +126,14 @@ internal class DormApiClient(
         auth: DormAuthCredentials,
         dormId: String
     ): DormMeStateResponse =
-        requestJson("POST", "/v1/dorms/$dormId/lobby/leave", auth, "{}")
+        requestJson("POST", listOf("v1", "dorms", dormId, "lobby", "leave"), auth, "{}")
 
     suspend fun sealLobby(
         auth: DormAuthCredentials,
         dormId: String,
         body: SealLobbyRequest
     ): DormMeStateResponse =
-        requestJson("POST", "/v1/dorms/$dormId/lobby/seal", auth, json.encodeToString(body))
+        requestJson("POST", listOf("v1", "dorms", dormId, "lobby", "seal"), auth, json.encodeToString(body))
 
     suspend fun createInvite(
         auth: DormAuthCredentials,
@@ -117,7 +142,7 @@ internal class DormApiClient(
     ): DormInviteDto =
         requestJson(
             "POST",
-            "/v1/dorms/$dormId/invite",
+            listOf("v1", "dorms", dormId, "invite"),
             auth,
             json.encodeToString(CreateInviteRequest(ttlMinutes = ttlMinutes))
         )
@@ -126,7 +151,7 @@ internal class DormApiClient(
         auth: DormAuthCredentials,
         dormId: String
     ): DormMeStateResponse =
-        requestJson("POST", "/v1/dorms/$dormId/invite/revoke", auth, "{}")
+        requestJson("POST", listOf("v1", "dorms", dormId, "invite", "revoke"), auth, "{}")
 
     suspend fun previewInvite(
         dormId: String,
@@ -134,7 +159,7 @@ internal class DormApiClient(
     ): DormInvitePreviewResponse =
         requestJson(
             "POST",
-            "/v1/dorms/invites/preview",
+            listOf("v1", "dorms", "invites", "preview"),
             null,
             json.encodeToString(InviteTokenRequest(dormId = dormId, inviteToken = inviteToken))
         )
@@ -143,13 +168,13 @@ internal class DormApiClient(
         auth: DormAuthCredentials,
         body: InviteTokenRequest
     ): DormMeStateResponse =
-        requestJson("POST", "/v1/dorms/invites/apply", auth, json.encodeToString(body))
+        requestJson("POST", listOf("v1", "dorms", "invites", "apply"), auth, json.encodeToString(body))
 
     suspend fun cancelJoinRequest(
         auth: DormAuthCredentials,
         requestId: String
     ): DormMeStateResponse =
-        requestJson("POST", "/v1/requests/$requestId/cancel", auth, "{}")
+        requestJson("POST", listOf("v1", "requests", requestId, "cancel"), auth, "{}")
 
     suspend fun voteJoinRequest(
         auth: DormAuthCredentials,
@@ -157,27 +182,32 @@ internal class DormApiClient(
         requestId: String,
         body: VoteJoinRequestBody
     ): DormMeStateResponse =
-        requestJson("POST", "/v1/dorms/$dormId/requests/$requestId/vote", auth, json.encodeToString(body))
+        requestJson(
+            "POST",
+            listOf("v1", "dorms", dormId, "requests", requestId, "vote"),
+            auth,
+            json.encodeToString(body)
+        )
 
     suspend fun upsertPayload(
         auth: DormAuthCredentials,
         dormId: String,
         body: UpsertPayloadRequest
     ): DormMeStateResponse =
-        requestJson("POST", "/v1/dorms/$dormId/payload", auth, json.encodeToString(body))
+        requestJson("POST", listOf("v1", "dorms", dormId, "payload"), auth, json.encodeToString(body))
 
     suspend fun updateSettings(
         auth: DormAuthCredentials,
         dormId: String,
         body: UpdateDormSettingsRequest
     ): DormMeStateResponse =
-        requestJson("POST", "/v1/dorms/$dormId/settings", auth, json.encodeToString(body))
+        requestJson("POST", listOf("v1", "dorms", dormId, "settings"), auth, json.encodeToString(body))
 
     suspend fun leaveDorm(
         auth: DormAuthCredentials,
         dormId: String
     ): DormMeStateResponse =
-        requestJson("POST", "/v1/dorms/$dormId/leave", auth, "{}")
+        requestJson("POST", listOf("v1", "dorms", dormId, "leave"), auth, "{}")
 
     suspend fun createKickProposal(
         auth: DormAuthCredentials,
@@ -187,7 +217,7 @@ internal class DormApiClient(
     ): DormMeStateResponse =
         requestJson(
             "POST",
-            "/v1/dorms/$dormId/kicks",
+            listOf("v1", "dorms", dormId, "kicks"),
             auth,
             json.encodeToString(TargetMemberRequest(targetMemberId = targetMemberId, reason = reason))
         )
@@ -200,7 +230,7 @@ internal class DormApiClient(
     ): DormMeStateResponse =
         requestJson(
             "POST",
-            "/v1/dorms/$dormId/kicks/$proposalId/vote",
+            listOf("v1", "dorms", dormId, "kicks", proposalId, "vote"),
             auth,
             json.encodeToString(VoteKickRequestBody(decision = decision))
         )
@@ -210,21 +240,19 @@ internal class DormApiClient(
         dormId: String,
         body: RotateKeyRequestBody
     ): DormMeStateResponse =
-        requestJson("POST", "/v1/dorms/$dormId/keys/rotate", auth, json.encodeToString(body))
+        requestJson("POST", listOf("v1", "dorms", dormId, "keys", "rotate"), auth, json.encodeToString(body))
 
     private suspend inline fun <reified T> requestJson(
         method: String,
-        path: String,
+        pathSegments: List<String>,
         auth: DormAuthCredentials?,
         jsonBody: String?
     ): T = withContext(Dispatchers.IO) {
-        val client = httpClient
-        if (!isConfigured || client == null) {
-            throw ChaoxingPredictableException("寝室同步服务未配置，请联系管理员配置服务端地址")
-        }
+        val (baseUrl, client) = getOrCreateClient()
+        val requestUrl = buildRequestUrl(baseUrl, pathSegments)
         runCatching {
             val builder = Request.Builder()
-                .url("$endpoint$path")
+                .url(requestUrl)
                 .header("Accept", "application/json")
             if (appToken.isNotEmpty()) {
                 builder.header("X-App-Token", appToken)
@@ -258,56 +286,106 @@ internal class DormApiClient(
         }.getOrThrow()
     }
 
-    private fun buildOkHttpClient(): OkHttpClient? {
-        if (endpoint.isEmpty()) return null
-        val targetUrl = endpoint.toHttpUrlOrNull() ?: return null
-        return runCatching {
-            val builder = OkHttpClient.Builder()
-                .connectTimeout(10, TimeUnit.SECONDS)
-                .readTimeout(15, TimeUnit.SECONDS)
-                .writeTimeout(15, TimeUnit.SECONDS)
-                .callTimeout(20, TimeUnit.SECONDS)
-                .retryOnConnectionFailure(false)
-                .connectionPool(ConnectionPool(4, 2, TimeUnit.MINUTES))
+    private fun getOrCreateClient(): Pair<HttpUrl, OkHttpClient> {
+        if (endpoint.isEmpty()) {
+            throw ChaoxingPredictableException("寝室同步服务未配置，请联系管理员配置服务端地址")
+        }
+        val baseUrl = validatedBaseUrl
+            ?: throw ChaoxingPredictableException("寝室同步服务端地址配置无效（仅支持 HTTPS）")
 
-            if (certPem.isNotEmpty()) {
-                val targetHost = targetUrl.host
-                val certFactory = CertificateFactory.getInstance("X.509")
-                val pinnedCert = ByteArrayInputStream(certPem.toByteArray(Charsets.UTF_8)).use { input ->
-                    certFactory.generateCertificate(input) as X509Certificate
+        cachedClient?.let { return baseUrl to it }
+        clientInitError?.let { throw ChaoxingPredictableException(it) }
+
+        return synchronized(clientInitLock) {
+            cachedClient?.let { return@synchronized baseUrl to it }
+            clientInitError?.let { throw ChaoxingPredictableException(it) }
+
+            val built = runCatching { buildOkHttpClient(baseUrl) }
+                .onFailure {
+                    clientInitError = "寝室同步服务端证书或网络配置无效，请检查证书配置"
                 }
-                val keyStore = KeyStore.getInstance(KeyStore.getDefaultType()).apply {
-                    load(null, null)
-                    setCertificateEntry("starsign_dorm_sync", pinnedCert)
+                .getOrElse {
+                    throw ChaoxingPredictableException("寝室同步服务端证书或网络配置无效，请检查证书配置")
                 }
-                val tmf = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm()).apply {
-                    init(keyStore)
-                }
-                val trustManager = tmf.trustManagers.filterIsInstance<X509TrustManager>().first()
-                val sslContext = SSLContext.getInstance("TLS").apply {
-                    init(null, arrayOf(trustManager), SecureRandom())
-                }
-                val pinnedEncoded = pinnedCert.encoded
-                val hostnameVerifier = HostnameVerifier { hostname, session ->
-                    if (!hostname.equals(targetHost, ignoreCase = true)) return@HostnameVerifier false
-                    val peerCert = runCatching {
-                        session.peerCertificates.firstOrNull() as? X509Certificate
-                    }.getOrNull() ?: return@HostnameVerifier false
-                    peerCert.encoded.contentEquals(pinnedEncoded)
-                }
-                // 与日志上传一致：使用自签 IP 证书时强制直连，防止系统代理拦截导致证书固定失败
-                builder
-                    .proxy(Proxy.NO_PROXY)
-                    .sslSocketFactory(sslContext.socketFactory, trustManager)
-                    .hostnameVerifier(hostnameVerifier)
+            cachedClient = built
+            baseUrl to built
+        }
+    }
+
+    private fun buildOkHttpClient(targetUrl: HttpUrl): OkHttpClient {
+        val builder = OkHttpClient.Builder()
+            .connectTimeout(10, TimeUnit.SECONDS)
+            .readTimeout(15, TimeUnit.SECONDS)
+            .writeTimeout(15, TimeUnit.SECONDS)
+            .callTimeout(20, TimeUnit.SECONDS)
+            .retryOnConnectionFailure(false)
+            // 严禁跟随 3xx 重定向，避免 X-App-Token / X-Member-Secret 泄露到第三方主机
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .connectionPool(ConnectionPool(4, 2, TimeUnit.MINUTES))
+
+        if (certPem.isNotEmpty()) {
+            val targetHost = targetUrl.host
+            val certFactory = CertificateFactory.getInstance("X.509")
+            val pinnedCert = ByteArrayInputStream(certPem.toByteArray(Charsets.UTF_8)).use { input ->
+                certFactory.generateCertificate(input) as X509Certificate
             }
+            val keyStore = KeyStore.getInstance(KeyStore.getDefaultType()).apply {
+                load(null, null)
+                setCertificateEntry("starsign_dorm_sync", pinnedCert)
+            }
+            val tmf = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm()).apply {
+                init(keyStore)
+            }
+            val trustManager = tmf.trustManagers.filterIsInstance<X509TrustManager>().first()
+            val sslContext = SSLContext.getInstance("TLS").apply {
+                init(null, arrayOf(trustManager), SecureRandom())
+            }
+            val pinnedEncoded = pinnedCert.encoded
+            val hostnameVerifier = HostnameVerifier { hostname, session ->
+                if (!hostname.equals(targetHost, ignoreCase = true)) return@HostnameVerifier false
+                val peerCert = runCatching {
+                    session.peerCertificates.firstOrNull() as? X509Certificate
+                }.getOrNull() ?: return@HostnameVerifier false
+                peerCert.encoded.contentEquals(pinnedEncoded)
+            }
+            // 与日志上传一致：使用自签 IP 证书时强制直连，防止系统代理拦截导致证书固定失败
+            builder
+                .proxy(Proxy.NO_PROXY)
+                .sslSocketFactory(sslContext.socketFactory, trustManager)
+                .hostnameVerifier(hostnameVerifier)
+        }
 
-            builder.build()
-        }.getOrNull()
+        return builder.build()
     }
 
     companion object {
         private val MEDIA_TYPE_JSON = "application/json; charset=utf-8".toMediaType()
+        private val LOOPBACK_HOSTS = setOf("127.0.0.1", "localhost", "::1")
+
+        internal fun parseAndValidateBaseUrl(
+            endpoint: String,
+            allowCleartextLoopbackForTests: Boolean = false
+        ): HttpUrl? {
+            val clean = endpoint.trim().trimEnd('/')
+            if (clean.isEmpty()) return null
+            val parsed = clean.toHttpUrlOrNull() ?: return null
+            val isAllowedScheme = when (parsed.scheme) {
+                "https" -> true
+                "http" -> allowCleartextLoopbackForTests && parsed.host.lowercase() in LOOPBACK_HOSTS
+                else -> false
+            }
+            return if (isAllowedScheme) parsed else null
+        }
+
+        internal fun buildRequestUrl(baseUrl: HttpUrl, pathSegments: List<String>): HttpUrl {
+            val builder = baseUrl.newBuilder()
+            pathSegments.forEach { segment ->
+                requirePredictable(segment.isNotBlank()) { "寝室同步接口路径参数无效" }
+                builder.addPathSegment(segment)
+            }
+            return builder.build()
+        }
 
         internal fun decodeBase64Utf8(encoded: String): String =
             if (encoded.isBlank()) {

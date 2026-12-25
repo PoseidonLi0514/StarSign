@@ -467,16 +467,20 @@ internal fun DormDashboardSection(
                     val status = memberSyncStatuses[member.memberId]
                         ?: if (member.memberId == myMemberId) DormMemberLocalSyncStatus.SELF
                         else if (member.payload == null) DormMemberLocalSyncStatus.WAITING_UPLOAD
-                        else DormMemberLocalSyncStatus.SYNCED
+                        else DormMemberLocalSyncStatus.KEY_UNAVAILABLE
                     val statusLabel = when (status) {
                         DormMemberLocalSyncStatus.SELF -> "本机主账号"
                         DormMemberLocalSyncStatus.SYNCED -> if (member.payload?.hasFacePhotos == true) "已同步 · 含人脸" else "已同步"
                         DormMemberLocalSyncStatus.WAITING_UPLOAD -> "等待该室友上线同步"
-                        DormMemberLocalSyncStatus.FAILED -> "登录失效，需室友刷新"
+                        DormMemberLocalSyncStatus.KEY_UNAVAILABLE -> "密钥未就绪，待同步"
+                        DormMemberLocalSyncStatus.DECRYPT_FAILED -> "密文解密失败，请等待室友刷新"
+                        DormMemberLocalSyncStatus.LOGIN_FAILED -> "登录失效，需室友刷新"
                     }
                     val statusColor = when (status) {
-                        DormMemberLocalSyncStatus.FAILED -> MaterialTheme.colorScheme.error
-                        DormMemberLocalSyncStatus.WAITING_UPLOAD -> Orange
+                        DormMemberLocalSyncStatus.DECRYPT_FAILED,
+                        DormMemberLocalSyncStatus.LOGIN_FAILED -> MaterialTheme.colorScheme.error
+                        DormMemberLocalSyncStatus.WAITING_UPLOAD,
+                        DormMemberLocalSyncStatus.KEY_UNAVAILABLE -> Orange
                         else -> MaterialTheme.colorScheme.primary
                     }
                     Row(

@@ -150,11 +150,19 @@ class DormAccountSyncEngineTest {
                     .setDormId("dorm_1")
                     .addSyncedPhoneNumbers("13800001111")
                     .addSyncedPhoneNumbers("13800002222")
+                    .putSyncedMemberPhones("mem_1", "13800001111")
+                    .putSyncedMemberPhones("mem_2", "13800002222")
             )
             .build()
 
-        val (updated, removed) = removeDepartedDormMembers(store, "dorm_1", setOf("13800001111"))
+        val (updated, removed) = removeDepartedDormMembers(
+            data = store,
+            dormId = "dorm_1",
+            activeMemberIds = setOf("mem_1"),
+            currentDecryptedPhones = setOf("13800001111")
+        )
         assertEquals(setOf("13800002222"), removed)
         assertEquals(listOf("13800001111", "13900009999"), updated.otherUsersList.map { it.phoneNumber })
+        assertEquals(mapOf("mem_1" to "13800001111"), updated.dormState.syncedMemberPhonesMap)
     }
 }
