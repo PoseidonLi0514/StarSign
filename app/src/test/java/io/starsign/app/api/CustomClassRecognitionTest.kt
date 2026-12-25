@@ -241,4 +241,117 @@ class CustomClassRecognitionTest {
         assertNull(ChaoxingSignHelper.extractChatIdFromActivityInfo(empty))
         assertTrue(ChaoxingSignHelper.extractChatIdFromActivityInfo(null) == null)
     }
+
+    @Test
+    fun parseClassMetadataResponseExtractsCourseIdAndChatIdForCustomClass() {
+        val response = """
+            {"data":[{"chatid":"332370662195201","name":"学习小组","id":161303775,"courseid":269914965,"bbsid":"2f0a44d210cd60bd6dae0316a5df14ea"}]}
+        """.trimIndent()
+        val metadata = ChaoxingCourseHelper.parseClassMetadataResponse(response, 161303775)
+        assertNotNull(metadata)
+        assertEquals(161303775, metadata!!.classId)
+        assertEquals(269914965L, metadata.courseId)
+        assertEquals(332370662195201L, metadata.chatId)
+        assertEquals("学习小组", metadata.name)
+
+        assertNull(ChaoxingCourseHelper.parseClassMetadataResponse(response, 999999))
+        assertNull(ChaoxingCourseHelper.parseClassMetadataResponse("""{"data":[{}]}""", 161303775))
+    }
+
+    @Test
+    fun parseEasemobIMGroupDetailResultDetectsNonMemberPermission() {
+        val nonMemberResponse = """
+            {
+              "data": [
+                {
+                  "id": "332370662195201",
+                  "name": "学习小组",
+                  "permission": "none",
+                  "public": true,
+                  "description": "{\"groupType\":104,\"courseInfo\":{\"classid\":161303775,\"courseid \":269914965}}"
+                }
+              ]
+            }
+        """.trimIndent()
+        val nonMember = ChaoxingIMHelper.parseEasemobIMGroupDetailResult(nonMemberResponse)
+        assertNotNull(nonMember)
+        assertFalse(nonMember!!.isMember)
+        assertEquals(269914965L, nonMember.group.courseId)
+
+        val memberResponse = """
+            {
+              "data": [
+                {
+                  "id": "332370662195201",
+                  "name": "学习小组",
+                  "permission": "member",
+                  "description": "{\"groupType\":104,\"courseInfo\":{\"classid\":161303775,\"courseid \":269914965}}"
+                }
+              ]
+            }
+        """.trimIndent()
+        val member = ChaoxingIMHelper.parseEasemobIMGroupDetailResult(memberResponse)
+        assertNotNull(member)
+        assertTrue(member!!.isMember)
+    }
+
+    @Test
+    fun buildCustomClassCoursesOnlyIncludesMissingGroupType104Entries() {
+        val groups = listOf(
+            ChaoxingEasemobIMGroup(
+                chatName = "高等数学A(Ⅰ)",
+                id = "323444855078914",
+                imageUrl = "https://example.com/math.jpg",
+                groupType = 101,
+                classId = 151599194,
+                courseId = 265961561L
+            ),
+            ChaoxingEasemobIMGroup(
+                chatName = "已结课普通班",
+                id = "323444855078999",
+                imageUrl = null,
+                groupType = 101,
+                classId = 151599999,
+                courseId = 265961999L
+            ),
+            ChaoxingEasemobIMGroup(
+                chatName = "学习小组",
+                id = "332370662195201",
+                imageUrl = "https://example.com/group.jpg",
+                groupType = 104,
+                classId = 161303775,
+                courseId = 269914965L
+            ),
+            ChaoxingEasemobIMGroup(
+                chatName = "学习小组重复群",
+                id = "332370662195202",
+                imageUrl = null,
+                groupType = 104,
+                classId = 161303775,
+                courseId = 269914965L
+            ),
+            ChaoxingEasemobIMGroup(
+                chatName = "纯聊天群无课程信息",
+                id = "332370662195203",
+                imageUrl = null,
+                groupType = 104,
+                classId = null,
+                courseId = null
+            )
+        )
+
+        val courses = ChaoxingIMHelper.buildCustomClassCourses(
+            imGroups = groups,
+            existingClassIds = setOf(151599194),
+            isCloneSession = true
+        )
+        assertEquals(1, courses.size)
+        val item = courses.single()
+        assertEquals("学习小组", item.courseName)
+        assertEquals(269914965L, item.courseId)
+        assertEquals(161303775, item.classId)
+        assertEquals("https://example.com/group.jpg", item.imageUrl)
+        assertEquals("自定义班级", item.schools)
+        assertTrue(item.isCloneSession)
+    }
 }

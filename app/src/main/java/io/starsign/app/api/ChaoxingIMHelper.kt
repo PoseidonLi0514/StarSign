@@ -75,10 +75,18 @@ object ChaoxingIMHelper {
         "https://a1-vip6.easecdn.com/cx-dev/cxstudy/users/%s/messageroaming"
     const val USER_AGENT_EASEMOB = "Easemob-SDK(Android) 4.9.0.1"
     const val GROUP_TYPE_CUSTOM_CLASS = 104
+    private const val DEFAULT_CUSTOM_CLASS_IMAGE_URL =
+        "https://p.ananas.chaoxing.com/star3/270_160c/669ca80d6a0c5f74835bb936a41aabca.jpg"
+    private const val CUSTOM_CLASS_LABEL = "自定义班级"
 
     val IM_GROUP_CLASS_CACHE_INTERVAL = TimeUnit.DAYS.toMillis(1)
     private val IM_GROUP_FALLBACK_REFRESH_COOLDOWN_MS = TimeUnit.SECONDS.toMillis(60)
     private const val HTTP_CODE_UNAUTHORIZED = 401
+
+    internal data class EasemobIMGroupDetailResult(
+        val group: ChaoxingEasemobIMGroup,
+        val isMember: Boolean
+    )
 
     private data class AccountIMGroupCache(
         val groups: List<ChaoxingEasemobIMGroup>,
@@ -170,14 +178,53 @@ object ChaoxingIMHelper {
         )
     }
 
-    internal fun parseEasemobIMGroupDetailResponse(responseBody: String): ChaoxingEasemobIMGroup? {
+    internal fun parseEasemobIMGroupDetailResult(
+        responseBody: String
+    ): EasemobIMGroupDetailResult? {
         val root = runCatching { JSONObject.parseObject(responseBody) }.getOrNull() ?: return null
         val dataArray = runCatching { root.getJSONArray("data") }.getOrNull()
         val groupObject = dataArray?.firstOrNull() as? JSONObject
             ?: runCatching { root.getJSONObject("data") }.getOrNull()
             ?: root
-        return parseEasemobIMGroup(groupObject)
+        val group = parseEasemobIMGroup(groupObject) ?: return null
+        // 环信对公开群非成员也会返回详情，但 permission 为 "none"，此类结果不应写入当前账号的群缓存
+        val isMember = !groupObject.getString("permission").equals("none", ignoreCase = true)
+        return EasemobIMGroupDetailResult(group = group, isMember = isMember)
     }
+
+    internal fun parseEasemobIMGroupDetailResponse(responseBody: String): ChaoxingEasemobIMGroup? =
+        parseEasemobIMGroupDetailResult(responseBody)?.group
+
+    /**
+     * 从环信群聊列表中提取自定义班级（groupType=104）并合成为课程列表实体，排除已存在于常规课程列表的班级。
+     */
+    internal fun buildCustomClassCourses(
+        imGroups: List<ChaoxingEasemobIMGroup>,
+        existingClassIds: Set<Int>,
+        isCloneSession: Boolean
+    ): List<ChaoxingCourseEntity> = imGroups
+        .asSequence()
+        .filter { group ->
+            group.groupType == GROUP_TYPE_CUSTOM_CLASS &&
+                (group.classId ?: 0) > 0 &&
+                (group.courseId ?: 0L) > 0L &&
+                group.classId !in existingClassIds
+        }
+        .distinctBy { it.classId }
+        .map { group ->
+            ChaoxingCourseEntity(
+                courseName = group.chatName,
+                teacherName = null,
+                courseId = group.courseId!!,
+                classId = group.classId!!,
+                className = group.chatName,
+                imageUrl = group.imageUrl?.takeUnless { it.isBlank() }
+                    ?: DEFAULT_CUSTOM_CLASS_IMAGE_URL,
+                schools = CUSTOM_CLASS_LABEL,
+                isCloneSession = isCloneSession
+            )
+        }
+        .toList()
 
     internal fun buildIMGroupClassMappings(
         courses: List<ChaoxingCourseEntity>,
@@ -363,12 +410,41 @@ object ChaoxingIMHelper {
     }
 
     /**
+     * 拉取当前账号（含克隆账号）的自定义班级（groupType=104）供课程列表合并展示。
+     * 环信异常时降级回内存缓存或空列表，不阻断常规课程列表加载。
+     */
+    suspend fun fetchCustomClassCourses(
+        httpClient: ChaoxingHttpClient,
+        existingClassIds: Set<Int>,
+        isCloneSession: Boolean
+    ): List<ChaoxingCourseEntity> = withContext(Dispatchers.IO) {
+        val groups = runCatching {
+            getEasemobIMGroups(httpClient, httpClient.getIMConfig())
+        }.onFailure {
+            if (it is CancellationException) throw it
+        }.getOrElse {
+            runCatching {
+                getEasemobIMGroups(httpClient, httpClient.getIMConfig(isForceRefresh = true))
+            }.onFailure { retryError ->
+                if (retryError is CancellationException) throw retryError
+                DiagnosticLogger.logFetch(
+                    subCategory = "fetch.custom_classes",
+                    message = "拉取自定义班级失败，降级使用缓存: ${retryError.message}",
+                    level = DiagnosticLevel.WARN,
+                    fields = mapOf("isCloneSession" to isCloneSession)
+                )
+            }.getOrNull() ?: accountIMGroupsCache[httpClient.phoneNumber]?.groups.orEmpty()
+        }
+        buildCustomClassCourses(groups, existingClassIds, isCloneSession)
+    }
+
+    /**
      * 按群聊 chatId 查询环信单群详情，用于本地缓存未命中时快速反查自定义班级的 courseId。
      */
-    suspend fun getEasemobIMGroupDetail(
+    private suspend fun fetchEasemobIMGroupDetailResult(
         httpClient: ChaoxingHttpClient,
         chatId: String
-    ): ChaoxingEasemobIMGroup? = withContext(Dispatchers.IO) {
+    ): EasemobIMGroupDetailResult? = withContext(Dispatchers.IO) {
         if (chatId.isBlank()) return@withContext null
         fun executeRequest(accessToken: String) = httpClient.newCall(
             Request.Builder()
@@ -379,13 +455,13 @@ object ChaoxingIMHelper {
         ).execute()
 
         val initialToken = httpClient.getIMConfig().accessToken
-        val group = executeRequest(initialToken).use { response ->
+        val detailResult = executeRequest(initialToken).use { response ->
             if (response.code == HTTP_CODE_UNAUTHORIZED) {
                 null to true
             } else if (!response.isSuccessful) {
                 null to false
             } else {
-                parseEasemobIMGroupDetailResponse(response.body.string()) to false
+                parseEasemobIMGroupDetailResult(response.body.string()) to false
             }
         }.let { (parsed, isTokenExpired) ->
             if (!isTokenExpired) {
@@ -394,15 +470,21 @@ object ChaoxingIMHelper {
                 val refreshedToken = httpClient.getIMConfig(isForceRefresh = true).accessToken
                 executeRequest(refreshedToken).use { retryResponse ->
                     if (!retryResponse.isSuccessful) null
-                    else parseEasemobIMGroupDetailResponse(retryResponse.body.string())
+                    else parseEasemobIMGroupDetailResult(retryResponse.body.string())
                 }
             }
         }
-        if (group != null) {
-            mergeGroupIntoAccountCache(httpClient.phoneNumber, group)
+        // 仅当调用账号确为群成员时才并入其内存群缓存，避免非成员扫码查公开群污染本地缓存
+        if (detailResult != null && detailResult.isMember) {
+            mergeGroupIntoAccountCache(httpClient.phoneNumber, detailResult.group)
         }
-        group
+        detailResult
     }
+
+    suspend fun getEasemobIMGroupDetail(
+        httpClient: ChaoxingHttpClient,
+        chatId: String
+    ): ChaoxingEasemobIMGroup? = fetchEasemobIMGroupDetailResult(httpClient, chatId)?.group
 
     /**
      * 在常规课程列表未命中时，按「内存缓存 -> 主账号 DataStore -> 单群详情 -> 全量群聊刷新」顺序反查 courseId。
@@ -435,8 +517,8 @@ object ChaoxingIMHelper {
         }
 
         if (chatId != null && chatId > 0L) {
-            val detailGroup = runCatching {
-                getEasemobIMGroupDetail(httpClient, chatId.toString())
+            val detailResult = runCatching {
+                fetchEasemobIMGroupDetailResult(httpClient, chatId.toString())
             }.onFailure {
                 if (it is CancellationException) throw it
                 DiagnosticLogger.logFetch(
@@ -450,11 +532,12 @@ object ChaoxingIMHelper {
                     )
                 )
             }.getOrNull()
+            val detailGroup = detailResult?.group
             val detailCourseId = detailGroup?.takeIf {
                 classId <= 0 || it.classId == null || it.classId == classId
             }?.courseId?.takeIf { it > 0L }
             if (detailCourseId != null) {
-                if (!isCloneSession && context != null) {
+                if (detailResult.isMember && !isCloneSession && context != null) {
                     upsertGroupMappingInDataStore(context, httpClient.phoneNumber, detailGroup)
                 }
                 DiagnosticLogger.logFetch(
@@ -465,6 +548,7 @@ object ChaoxingIMHelper {
                         "chatId" to chatId,
                         "courseId" to detailCourseId,
                         "groupType" to (detailGroup.groupType ?: -1),
+                        "isMember" to detailResult.isMember,
                         "isCloneSession" to isCloneSession
                     )
                 )
@@ -530,7 +614,12 @@ object ChaoxingIMHelper {
         httpClient: ChaoxingHttpClient? = ChaoxingHttpClient.instance
     ): List<ChaoxingIMGroupClass> {
         requirePredictable(httpClient != null) { "客户端未初始化，无法获取群聊列表" }
-        val imGroups = getEasemobIMGroups(httpClient, httpClient.getIMConfig())
+        val now = System.currentTimeMillis()
+        val freshCached = accountIMGroupsCache[httpClient.phoneNumber]?.takeIf {
+            it.updatedAtMs > 0L && now - it.updatedAtMs <= IM_GROUP_FALLBACK_REFRESH_COOLDOWN_MS
+        }
+        val imGroups = freshCached?.groups
+            ?: getEasemobIMGroups(httpClient, httpClient.getIMConfig())
         return buildIMGroupClassMappings(courses, imGroups)
     }
 
@@ -593,12 +682,16 @@ object ChaoxingIMHelper {
     ): List<ChaoxingEasemobIMGroup> {
         if (classIds.isEmpty()) return emptyList()
         val targetClassIds = classIds.toSet()
-        if (isCloneSession) {
-            val clonePhone = ChaoxingHttpClient.cloneInstance?.phoneNumber ?: return emptyList()
-            val cachedGroups = accountIMGroupsCache[clonePhone]?.groups.orEmpty()
-            return cachedGroups
+        val targetPhone = ChaoxingHttpClient.getClientInstanceOrClone(isCloneSession)?.phoneNumber
+        if (targetPhone != null) {
+            val cachedMatches = accountIMGroupsCache[targetPhone]?.groups.orEmpty()
                 .filter { group -> group.classId?.toLong() in targetClassIds }
                 .distinctBy { it.id }
+            if (cachedMatches.isNotEmpty() || isCloneSession) {
+                return cachedMatches
+            }
+        } else if (isCloneSession) {
+            return emptyList()
         }
         val imGroupClasses = context.chaoxingDataStore.data.first().imGroupClassIdsList.filter {
             it.classIdList.any { classId -> targetClassIds.contains(classId) }

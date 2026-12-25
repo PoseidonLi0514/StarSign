@@ -147,13 +147,12 @@ object ChaoxingSignHelper {
                 if (it is CancellationException) throw it
             }.getOrNull()
             val classId = activityInfo?.getIntValue("clazzid") ?: 0
-            val resolvedChatId = chatId ?: extractChatIdFromActivityInfo(activityInfo)
-            val courseId = resolveCourseIdForActivity(
+            val (courseId, resolvedChatId) = resolveCourseAndChatIdForActivity(
                 client = client,
                 context = null,
                 rawCourseId = activityInfo?.getLong("courseId"),
                 classId = classId,
-                chatId = resolvedChatId,
+                rawChatId = chatId ?: extractChatIdFromActivityInfo(activityInfo),
                 isCloneSession = isCloneSession
             )
             val pageBody = client.newCall(
@@ -251,32 +250,40 @@ object ChaoxingSignHelper {
         return null
     }
 
-    private suspend fun resolveCourseIdForActivity(
+    private suspend fun resolveCourseAndChatIdForActivity(
         client: ChaoxingHttpRequester,
         context: Context?,
         rawCourseId: Long?,
         classId: Int,
-        chatId: Long?,
+        rawChatId: Long?,
         isCloneSession: Boolean
-    ): Long {
-        if (rawCourseId != null && rawCourseId > 0L) return rawCourseId
+    ): Pair<Long, Long?> {
+        var resolvedChatId = rawChatId?.takeIf { it > 0L }
+        if (rawCourseId != null && rawCourseId > 0L) return rawCourseId to resolvedChatId
         if (classId > 0) {
             ChaoxingCourseHelper.getCourseIdFromClassId(client, classId)
                 .getOrNull()
                 ?.takeIf { it > 0L }
-                ?.let { return it }
+                ?.let { return it to resolvedChatId }
+            // 优先通过 gas/clazz 反查：纯超星 Cookie 即可命中普通课、自定义班级及非本班扫码账号
+            ChaoxingCourseHelper.queryClassMetadata(client, classId)?.let { metadata ->
+                if (resolvedChatId == null && metadata.chatId != null) {
+                    resolvedChatId = metadata.chatId
+                }
+                metadata.courseId?.takeIf { it > 0L }?.let { return it to resolvedChatId }
+            }
         }
-        // 自定义班级（groupType=104）不在 backclazzdata 中，借助当前账号（含克隆账号）的环信群元数据补齐 courseId
-        if (client is ChaoxingHttpClient && (classId > 0 || (chatId != null && chatId > 0L))) {
+        // 二级兜底：借助当前账号（含克隆账号）的环信群元数据补齐 courseId
+        if (client is ChaoxingHttpClient && (classId > 0 || resolvedChatId != null)) {
             ChaoxingIMHelper.resolveCourseIdFromIM(
                 httpClient = client,
                 context = context,
                 classId = classId,
-                chatId = chatId,
+                chatId = resolvedChatId,
                 isCloneSession = isCloneSession
-            )?.takeIf { it > 0L }?.let { return it }
+            )?.takeIf { it > 0L }?.let { return it to resolvedChatId }
         }
-        return 0L
+        return 0L to resolvedChatId
     }
 
     suspend fun resolveScannedQRCodeTarget(
@@ -290,13 +297,12 @@ object ChaoxingSignHelper {
         val result = fetchScannedSignActivityInfo(client, activeId)
             ?: throw ChaoxingPredictableException("获取签到活动信息失败，请确认二维码是否为有效的签到二维码")
         val classId = result.getIntValue("clazzid")
-        val chatId = extractChatIdFromActivityInfo(result)
-        val courseId = resolveCourseIdForActivity(
+        val (courseId, chatId) = resolveCourseAndChatIdForActivity(
             client = client,
             context = context,
             rawCourseId = result.getLong("courseId"),
             classId = classId,
-            chatId = chatId,
+            rawChatId = extractChatIdFromActivityInfo(result),
             isCloneSession = isCloneSession
         )
         val startTime = result.getLong("starttime")
