@@ -331,6 +331,8 @@ class DormStore:
     def close(self) -> None:
         with self._lock:
             try:
+                if self._conn.in_transaction:
+                    self._conn.commit()
                 self._conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
             except sqlite3.Error as exc:
                 sys.stderr.write(f"[WARN] wal_checkpoint on close failed: {exc!r}\n")

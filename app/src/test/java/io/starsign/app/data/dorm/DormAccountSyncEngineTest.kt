@@ -28,10 +28,11 @@ class DormAccountSyncEngineTest {
     }
 
     @Test
-    fun `markUserAsDormSynced preserves manual tags and trims unshared face photos`() {
+    fun `markUserAsDormSynced preserves manual tags trims faces and clears obsolete flag`() {
         val existingUser = ChaoxingOtherUserSession.newBuilder()
             .setPhoneNumber("13800001111")
             .setName("旧名")
+            .setIsObsoleteSession(true)
             .addTags(10)
             .build()
         val faces = ChaoxingFaceRecognitionConfigure.newBuilder()
@@ -49,10 +50,12 @@ class DormAccountSyncEngineTest {
             dormId = "dorm_1",
             managedTagId = 99,
             displayName = "小明",
-            allowedFaceObjectIds = listOf("face_1")
+            allowedFaceObjectIds = listOf("face_1"),
+            isClearObsoleteSession = true
         )
         val user = updated.otherUsersList.single()
         assertTrue(user.isFromDorm)
+        assertFalse(user.isObsoleteSession)
         assertEquals("dorm_1", user.dormId)
         assertEquals("小明", user.name)
         assertEquals(listOf(10, 99), user.tagsList)
@@ -60,6 +63,28 @@ class DormAccountSyncEngineTest {
             listOf("face_1"),
             updated.faceRecognitionConfiguresMap["13800001111"]?.imagesList?.map { it.objectId }
         )
+    }
+
+    @Test
+    fun `trimUnsharedFaceImagesInStore frees quota before replacement download and protects login user`() {
+        val oldFaces = ChaoxingFaceRecognitionConfigure.newBuilder()
+            .addImages(ChaoxingFaceRecognitionImage.newBuilder().setObjectId("old_1"))
+            .addImages(ChaoxingFaceRecognitionImage.newBuilder().setObjectId("old_2"))
+            .addImages(ChaoxingFaceRecognitionImage.newBuilder().setObjectId("old_3"))
+            .build()
+        val store = ChaoxingSignFakerDataStore.newBuilder()
+            .setLoginSession(ChaoxingLoginSession.newBuilder().setPhoneNumber("13700000000"))
+            .putFaceRecognitionConfigures("13800001111", oldFaces)
+            .putFaceRecognitionConfigures("13700000000", oldFaces)
+            .build()
+
+        // 室友将 3 张旧人脸全部替换为 3 张新人脸：先裁剪后旧配额归零，saveOtherUser 才能正常下载新图
+        val trimmed = trimUnsharedFaceImagesInStore(store, "13800001111", listOf("new_1", "new_2", "new_3"))
+        assertFalse(trimmed.faceRecognitionConfiguresMap.containsKey("13800001111"))
+
+        // 绝不误删当前主账号自身的人脸配置
+        val untouchedMain = trimUnsharedFaceImagesInStore(store, "13700000000", emptyList())
+        assertEquals(3, untouchedMain.faceRecognitionConfiguresMap["13700000000"]?.imagesCount)
     }
 
     @Test
@@ -109,6 +134,7 @@ class DormAccountSyncEngineTest {
                     .setMembershipStatus("ACTIVE")
                     .setManagedTagId(99)
                     .addSyncedPhoneNumbers("13800001111")
+                    .putSyncedMemberPhones("mem_1", "13800001111")
                     .setRoomKeyB64("secret_room_key")
             )
             .build()
@@ -121,19 +147,25 @@ class DormAccountSyncEngineTest {
         assertTrue(cleaned.faceRecognitionConfiguresMap.containsKey("13900002222"))
         assertEquals("NONE", cleaned.dormState.membershipStatus)
         assertEquals("", cleaned.dormState.roomKeyB64)
+        assertTrue(cleaned.dormState.syncedMemberPhonesMap.isEmpty())
         assertEquals("mem_self", cleaned.dormState.memberId)
         assertEquals("priv_self", cleaned.dormState.ecPrivateKeyB64)
     }
 
     @Test
-    fun `removeDepartedDormMembers only removes roommates no longer in active pool`() {
+    fun `removeDepartedDormMembers deletes departed member only and keeps undecrypted active roommate`() {
         val m1 = ChaoxingOtherUserSession.newBuilder()
             .setPhoneNumber("13800001111")
             .setIsFromDorm(true)
             .setDormId("dorm_1")
             .build()
-        val m2 = ChaoxingOtherUserSession.newBuilder()
+        val m2Undecrypted = ChaoxingOtherUserSession.newBuilder()
             .setPhoneNumber("13800002222")
+            .setIsFromDorm(true)
+            .setDormId("dorm_1")
+            .build()
+        val m3Departed = ChaoxingOtherUserSession.newBuilder()
+            .setPhoneNumber("13800003333")
             .setIsFromDorm(true)
             .setDormId("dorm_1")
             .build()
@@ -143,15 +175,53 @@ class DormAccountSyncEngineTest {
             .build()
         val store = ChaoxingSignFakerDataStore.newBuilder()
             .addOtherUsers(m1)
-            .addOtherUsers(m2)
+            .addOtherUsers(m2Undecrypted)
+            .addOtherUsers(m3Departed)
             .addOtherUsers(outsider)
             .setDormState(
                 DormLocalState.newBuilder()
                     .setDormId("dorm_1")
                     .addSyncedPhoneNumbers("13800001111")
                     .addSyncedPhoneNumbers("13800002222")
+                    .addSyncedPhoneNumbers("13800003333")
                     .putSyncedMemberPhones("mem_1", "13800001111")
                     .putSyncedMemberPhones("mem_2", "13800002222")
+                    .putSyncedMemberPhones("mem_3", "13800003333")
+            )
+            .build()
+
+        // 模拟密钥轮换后 mem_2 暂未重传（不在 currentDecryptedPhones 中但仍在 activeMemberIds 中），仅 mem_3 真离寝
+        val (updated, removed) = removeDepartedDormMembers(
+            data = store,
+            dormId = "dorm_1",
+            activeMemberIds = setOf("mem_1", "mem_2"),
+            currentDecryptedPhones = setOf("13800001111"),
+            hasUnresolvedActiveMembers = true
+        )
+        assertEquals(setOf("13800003333"), removed)
+        assertEquals(
+            listOf("13800001111", "13800002222", "13900009999"),
+            updated.otherUsersList.map { it.phoneNumber }
+        )
+        assertEquals(
+            mapOf("mem_1" to "13800001111", "mem_2" to "13800002222"),
+            updated.dormState.syncedMemberPhonesMap
+        )
+    }
+
+    @Test
+    fun `removeDepartedDormMembers legacy fallback skips deletion when active members are unresolved`() {
+        val m1 = ChaoxingOtherUserSession.newBuilder()
+            .setPhoneNumber("13800001111")
+            .setIsFromDorm(true)
+            .setDormId("dorm_1")
+            .build()
+        val store = ChaoxingSignFakerDataStore.newBuilder()
+            .addOtherUsers(m1)
+            .setDormState(
+                DormLocalState.newBuilder()
+                    .setDormId("dorm_1")
+                    .addSyncedPhoneNumbers("13800001111")
             )
             .build()
 
@@ -159,10 +229,10 @@ class DormAccountSyncEngineTest {
             data = store,
             dormId = "dorm_1",
             activeMemberIds = setOf("mem_1"),
-            currentDecryptedPhones = setOf("13800001111")
+            currentDecryptedPhones = emptySet(),
+            hasUnresolvedActiveMembers = true
         )
-        assertEquals(setOf("13800002222"), removed)
-        assertEquals(listOf("13800001111", "13900009999"), updated.otherUsersList.map { it.phoneNumber })
-        assertEquals(mapOf("mem_1" to "13800001111"), updated.dormState.syncedMemberPhonesMap)
+        assertTrue(removed.isEmpty())
+        assertEquals(listOf("13800001111"), updated.otherUsersList.map { it.phoneNumber })
     }
 }

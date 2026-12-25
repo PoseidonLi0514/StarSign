@@ -124,12 +124,12 @@
 
 ## Batch 4：回归测试补齐与全量验证
 
-- [ ] **扩展服务端测试 `server/dorm-sync/test_dorm_server.py`**
+- [x] **扩展服务端测试 `server/dorm-sync/test_dorm_server.py`**
   - 覆盖其余 16+ HTTP 路由、鉴权与跨寝室 IDOR 越权矩阵、畸形类型输入（`displayName: 123` / `ttlMinutes: [1]/true/3.0` / `keyVersion: true` / 非 ASCII `X-App-Token` / `Transfer-Encoding: chunked` / `413` 断连）、非法 P-256 公钥拦截。
   - 覆盖状态机回归：锁门后审批被拒、`APPLICANT_ALREADY_IN_DORM` 取消不回滚、2 人寝室踢人拦截、离群后重算踢人提案、并发封口退大厅、`rotate_room_key` 禁止代写他人密文与非轮换态拒绝、`/invites/apply` 限流与 `recentRejected` 单次提示。
-- [ ] **扩展 Android 单元测试**
+- [x] **扩展 Android 单元测试**
   - `DormCryptoTest`、`DormModelsTest`（含标点截断）、`DormAccountSyncEngineTest`（含 `syncedMemberPhones` 精准离群清理、防误删、脱敏手机号不匹配拦截、先裁剪人脸再下载配额）、以及新增 `DormRepository` / `DormViewModel` 状态机纯逻辑单测（密钥版本缺失不污染、未登录不固化空人脸偏好、时钟偏移计算）。
-- [ ] **全量编译与测试验证**
+- [x] **全量编译与测试验证**
   - 运行 `D:\tools\venv\Scripts\python.exe -m unittest discover -s server/dorm-sync -p "test_*.py" -v`
   - 运行 `.\gradlew.bat :app:compileDebugKotlin` 与 `.\gradlew.bat :app:testDebugUnitTest --tests "io.starsign.app.data.dorm.*"`（日志按需输出至 `.temp/`）
   - 检查 `git status` / `git diff`，确认无遗留临时文件或误改动。
