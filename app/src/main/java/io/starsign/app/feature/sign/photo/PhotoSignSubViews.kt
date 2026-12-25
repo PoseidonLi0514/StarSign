@@ -84,6 +84,7 @@ import io.starsign.app.feature.sign.SignPrefixTipsBlock
 import io.starsign.app.feature.sign.dispatchSignExecutionEvent
 import io.starsign.app.feature.sign.executeSignWithCaptcha
 import io.starsign.app.feature.sign.resolveOtherUserSignInput
+import io.starsign.app.feature.sign.verifySelfBeforeCloneSignIfNeeded
 import io.starsign.app.screen.PhotoSignDestination
 import io.starsign.app.screen.applySelectionChange
 import io.starsign.app.shell.LocalAppPreferences
@@ -138,6 +139,12 @@ fun PhotoClickSignContent(
             },
             onSelfSigning = {
                 runCatching {
+                    verifySelfBeforeCloneSignIfNeeded(
+                        signer = signer,
+                        context = context,
+                        isCloneSession = destination.isCloneSession,
+                        isAlwaysForceSign = latestAlwaysForceSign
+                    )
                     executeSignWithCaptcha(
                         signer = signer,
                         onRequestCaptcha = onRequestCaptcha
@@ -281,6 +288,12 @@ fun MultiUserPhotoSignContent(
                 runCatching {
                     val selfClient = ChaoxingHttpClient.instance
                         ?: throw ChaoxingPredictableException("当前未登录")
+                    verifySelfBeforeCloneSignIfNeeded(
+                        signer = signer,
+                        context = context,
+                        isCloneSession = destination.isCloneSession,
+                        isAlwaysForceSign = latestAlwaysForceSign
+                    )
                     val sourceBitmap = userPhotoBitmaps[0]
                     checkPredictable(sourceBitmap != null && !sourceBitmap.isRecycled) {
                         "未找到本人的签到照片，请重新拍摄"

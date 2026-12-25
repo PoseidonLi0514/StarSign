@@ -65,6 +65,7 @@ import io.starsign.app.feature.sign.executeWithLocationTightening
 import io.starsign.app.feature.sign.prepareStoredFaceRecognitionImages
 import io.starsign.app.feature.sign.resolveOrUploadFaceImageObjectId
 import io.starsign.app.feature.sign.resolveOtherUserSignInput
+import io.starsign.app.feature.sign.verifySelfBeforeCloneSignIfNeeded
 import io.starsign.app.navigation.toSignInput
 import io.starsign.app.shell.LocalAppPreferences
 import io.starsign.app.signer.ChaoxingLocationSigner
@@ -265,6 +266,12 @@ fun LocationSignScreen(
                         onInvalidateLocation = { selectedLocation = null },
                         isLocationRequired = true
                     ) { locationSnapshot ->
+                        verifySelfBeforeCloneSignIfNeeded(
+                            signer = signer,
+                            context = context,
+                            isCloneSession = destination.isCloneSession,
+                            isAlwaysForceSign = latestAlwaysForceSign
+                        )
                         val faceImageObjectId = if (isFaceRequired) {
                             resolveOrUploadFaceImageObjectId(
                                 client = selfClient,

@@ -90,6 +90,7 @@ import io.starsign.app.feature.sign.dispatchSignExecutionEvent
 import io.starsign.app.feature.sign.executeSignWithCaptcha
 import io.starsign.app.feature.sign.executeWithLocationTightening
 import io.starsign.app.feature.sign.resolveOtherUserSignInput
+import io.starsign.app.feature.sign.verifySelfBeforeCloneSignIfNeeded
 import io.starsign.app.navigation.toSignInput
 import io.starsign.app.shell.LocalAppPreferences
 import io.starsign.app.signer.ChaoxingGestureSigner
@@ -257,6 +258,12 @@ fun GestureSignScreen(
                         onInvalidateLocation = { locationData = null },
                         isLocationRequired = payload.isMapRequired
                     ) { locationSnapshot ->
+                        verifySelfBeforeCloneSignIfNeeded(
+                            signer = signer,
+                            context = context,
+                            isCloneSession = destination.isCloneSession,
+                            isAlwaysForceSign = latestAlwaysForceSign
+                        )
                         executeSignWithCaptcha(
                             signer = signer,
                             onRequestCaptcha = { captchaValidateParams = it }
