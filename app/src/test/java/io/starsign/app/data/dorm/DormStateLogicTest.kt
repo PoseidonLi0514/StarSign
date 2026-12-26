@@ -5,8 +5,11 @@ import io.starsign.app.datastore.ChaoxingFaceRecognitionImage
 import io.starsign.app.datastore.ChaoxingLoginSession
 import io.starsign.app.datastore.ChaoxingSignFakerDataStore
 import io.starsign.app.datastore.DormLocalState
+import io.starsign.app.feature.dorm.DormDialogState
 import io.starsign.app.feature.dorm.DormServerTimeAnchor
 import io.starsign.app.feature.dorm.computeCalibratedServerTimeMs
+import io.starsign.app.feature.dorm.formatRemainingCountdown
+import io.starsign.app.feature.dorm.isValidFor
 import io.starsign.app.feature.dorm.resolveDormNoticeBanner
 import io.starsign.app.feature.dorm.resolveNextFaceSelection
 import io.starsign.app.feature.dorm.toDormDisplayMessage
@@ -58,6 +61,17 @@ class DormStateLogicTest {
         )
         assertEquals(2, afterResolved.keyVersion)
         assertEquals(DormCrypto.encodeRoomKey(newKey), afterResolved.roomKeyB64)
+
+        // 若本地 ownerPhoneNumber 尚未绑定且当前登录账号脱敏尾号与服务端档案不一致，绝不错误绑定
+        val blankOwnerState = DormLocalState.newBuilder().setDormId("dorm_1").build()
+        val mismatchedBind = applyActiveDormMetadataToLocalState(
+            current = blankOwnerState,
+            dorm = remoteV2,
+            resolvedRoomKey = newKey,
+            currentLoginPhone = "13900009999",
+            myRemoteMaskedPhone = "138****1111"
+        )
+        assertEquals("", mismatchedBind.ownerPhoneNumber)
     }
 
     @Test
@@ -151,7 +165,7 @@ class DormStateLogicTest {
             isCurrentAttach = true,
             currentSelectedIds = setOf("f1", "f2"),
             allFaceIds = all,
-            masterAttachTarget = false
+            isMasterAttachTarget = false
         )
         assertFalse(attachOff)
         assertTrue(selectedOff.isEmpty())
@@ -193,5 +207,55 @@ class DormStateLogicTest {
 
         val unexpected = IllegalStateException("internal stack detail 192.168.1.9")
         assertEquals("操作失败", unexpected.toDormDisplayMessage("操作失败"))
+    }
+
+    @Test
+    fun `dialog reconciliation drops stale dialogs and countdown rounds up sub-second remainder`() {
+        val m1 = DormMemberDto("mem_1", DormRules.ROLE_OWNER, "张三", "138****1111", "pk1", 1L)
+        val m2 = DormMemberDto("mem_2", DormRules.ROLE_MEMBER, "李四", "138****2222", "pk2", 2L)
+        val m3 = DormMemberDto("mem_3", DormRules.ROLE_MEMBER, "王五", "138****3333", "pk3", 3L)
+        val req = DormPendingJoinRequestDto(
+            requestId = "req_1",
+            applicantMemberId = "mem_4",
+            displayName = "赵六",
+            maskedPhone = "138****4444",
+            publicKeyB64 = "pk4",
+            createdAtMs = 1L,
+            expiresAtMs = 2L,
+            approveCount = 0,
+            requiredApprovals = 2
+        )
+
+        val activeWith3 = DormMeStateResponse(
+            status = DormRules.STATUS_ACTIVE,
+            dorm = DormSnapshotDto(
+                dormId = "dorm_1",
+                dormName = "5栋302",
+                ownerMemberId = "mem_1",
+                myRole = DormRules.ROLE_OWNER,
+                maxMembers = 6,
+                members = listOf(m1, m2, m3),
+                pendingJoinRequests = listOf(req)
+            )
+        )
+        val activeWith2NoReq = activeWith3.copy(
+            dorm = activeWith3.dorm!!.copy(members = listOf(m1, m2), pendingJoinRequests = emptyList())
+        )
+        val noneState = DormMeStateResponse(status = DormRules.STATUS_NONE)
+
+        val rejectDialog = DormDialogState.ConfirmRejectJoinRequest("dorm_1", req)
+        assertTrue(rejectDialog.isValidFor(activeWith3))
+        assertFalse(rejectDialog.isValidFor(activeWith2NoReq))
+
+        val kickDialog = DormDialogState.ConfirmKickProposal("dorm_1", m2)
+        assertTrue(kickDialog.isValidFor(activeWith3))
+        assertFalse(kickDialog.isValidFor(activeWith2NoReq)) // 仅剩 2 人后自动失效
+
+        assertFalse(DormDialogState.ConfirmLeaveDorm("dorm_1", "5栋302").isValidFor(noneState))
+        assertTrue(DormDialogState.PostLeaveSecurityTip(2).isValidFor(noneState))
+
+        // 最后 1..999ms 向上取整为 00:01，避免尚未过期却显示 00:00
+        assertEquals("00:01", formatRemainingCountdown(expiresAtMs = 10_500L, nowMs = 10_001L))
+        assertEquals("00:00", formatRemainingCountdown(expiresAtMs = 10_000L, nowMs = 10_000L))
     }
 }

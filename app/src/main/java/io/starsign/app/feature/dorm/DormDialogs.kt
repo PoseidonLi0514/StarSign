@@ -41,6 +41,7 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -70,9 +71,9 @@ internal fun CreateDormLobbyDialog(
     onDismiss: () -> Unit,
     onConfirm: (dormName: String, maxMembers: Int, ttlMinutes: Int) -> Unit
 ) {
-    var dormName by remember { mutableStateOf("") }
-    var maxMembers by remember { mutableIntStateOf(DormRules.DEFAULT_MAX_MEMBERS) }
-    var ttlMinutes by remember { mutableIntStateOf(3) }
+    var dormName by rememberSaveable { mutableStateOf("") }
+    var maxMembers by rememberSaveable { mutableIntStateOf(DormRules.DEFAULT_MAX_MEMBERS) }
+    var ttlMinutes by rememberSaveable { mutableIntStateOf(DormRules.DEFAULT_LOBBY_TTL_MINUTES) }
 
     AlertDialog(
         onDismissRequest = { if (!isBusy) onDismiss() },
@@ -87,6 +88,7 @@ internal fun CreateDormLobbyDialog(
                     onValueChange = { if (it.length <= 24) dormName = it },
                     label = { Text("寝室名称（如：5栋302）") },
                     singleLine = true,
+                    enabled = !isBusy,
                     modifier = Modifier.fillMaxWidth()
                 )
                 Text("人数上限（满员后自动锁定）", fontSize = 13.sp, fontWeight = FontWeight.Medium)
@@ -98,6 +100,7 @@ internal fun CreateDormLobbyDialog(
                         FilterChip(
                             selected = maxMembers == preset,
                             onClick = { maxMembers = preset },
+                            enabled = !isBusy,
                             label = { Text("${preset}人") }
                         )
                     }
@@ -111,6 +114,7 @@ internal fun CreateDormLobbyDialog(
                         FilterChip(
                             selected = ttlMinutes == ttl,
                             onClick = { ttlMinutes = ttl },
+                            enabled = !isBusy,
                             label = { Text("${ttl}分钟") }
                         )
                     }
@@ -143,7 +147,7 @@ internal fun JoinLobbyByCodeDialog(
     onDismiss: () -> Unit,
     onConfirm: (String) -> Unit
 ) {
-    var code by remember { mutableStateOf("") }
+    var code by rememberSaveable { mutableStateOf("") }
     AlertDialog(
         onDismissRequest = { if (!isBusy) onDismiss() },
         title = { Text("输入 6 位建寝码") },
@@ -160,6 +164,7 @@ internal fun JoinLobbyByCodeDialog(
                     },
                     label = { Text("6 位数字建寝码") },
                     singleLine = true,
+                    enabled = !isBusy,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -192,8 +197,8 @@ internal fun PasteDormInviteDialog(
     onSubmitParsedInvite: (DormRules.ParsedDormInvite) -> Unit
 ) {
     val context = LocalContext.current
-    var rawText by remember { mutableStateOf("") }
-    var inlineError by remember { mutableStateOf<String?>(null) }
+    var rawText by rememberSaveable { mutableStateOf("") }
+    var inlineError by rememberSaveable { mutableStateOf<String?>(null) }
 
     AlertDialog(
         onDismissRequest = { if (!isBusy) onDismiss() },
@@ -212,25 +217,33 @@ internal fun PasteDormInviteDialog(
                     label = { Text("starsign://dorm-join?...") },
                     isError = inlineError != null,
                     supportingText = inlineError?.let { msg -> { Text(msg) } },
+                    enabled = !isBusy,
                     minLines = 2,
                     maxLines = 4,
                     modifier = Modifier.fillMaxWidth()
                 )
                 OutlinedButton(
                     onClick = {
-                        val cm = context.getSystemService(ClipboardManager::class.java)
-                        val clip = cm?.primaryClip
-                        val pasted = clip?.takeIf { it.itemCount > 0 }
-                            ?.getItemAt(0)
-                            ?.coerceToText(context)
-                            ?.toString()
-                            .orEmpty()
-                            .take(MAX_PASTE_INVITE_LEN)
-                        if (pasted.isNotBlank()) {
-                            rawText = pasted
-                            inlineError = null
+                        val pastedResult = runCatching {
+                            val cm = context.getSystemService(ClipboardManager::class.java)
+                            val clip = cm?.primaryClip
+                            clip?.takeIf { it.itemCount > 0 }
+                                ?.getItemAt(0)
+                                ?.coerceToText(context)
+                                ?.toString()
+                                .orEmpty()
+                                .take(MAX_PASTE_INVITE_LEN)
+                        }
+                        if (pastedResult.isFailure) {
+                            inlineError = "无法读取剪贴板内容，请手动粘贴邀请链接"
                         } else {
-                            inlineError = "剪贴板为空，请先复制室友分享的邀请链接"
+                            val pasted = pastedResult.getOrDefault("")
+                            if (pasted.isNotBlank()) {
+                                rawText = pasted
+                                inlineError = null
+                            } else {
+                                inlineError = "剪贴板为空，请先复制室友分享的邀请链接"
+                            }
                         }
                     },
                     enabled = !isBusy,
@@ -337,7 +350,7 @@ internal fun CreateInviteOptionsDialog(
     onDismiss: () -> Unit,
     onConfirm: (Int) -> Unit
 ) {
-    var ttlMinutes by remember { mutableIntStateOf(DormRules.DEFAULT_INVITE_TTL_MINUTES) }
+    var ttlMinutes by rememberSaveable { mutableIntStateOf(DormRules.DEFAULT_INVITE_TTL_MINUTES) }
     AlertDialog(
         onDismissRequest = { if (!isBusy) onDismiss() },
         title = { Text("生成临时邀请二维码") },
@@ -355,6 +368,7 @@ internal fun CreateInviteOptionsDialog(
                         FilterChip(
                             selected = ttlMinutes == ttl,
                             onClick = { ttlMinutes = ttl },
+                            enabled = !isBusy,
                             label = { Text("${ttl}分") }
                         )
                     }
@@ -555,7 +569,7 @@ internal fun EditMaxMembersDialog(
     onConfirm: (Int) -> Unit
 ) {
     val presets = DormRules.MEMBER_PRESETS.filter { it >= currentCount }
-    var selected by remember(currentMax, currentCount) {
+    var selected by rememberSaveable(currentMax, currentCount) {
         mutableIntStateOf(if (currentMax in presets) currentMax else (presets.firstOrNull() ?: currentMax))
     }
     AlertDialog(
@@ -578,6 +592,7 @@ internal fun EditMaxMembersDialog(
                         FilterChip(
                             selected = selected == preset,
                             onClick = { selected = preset },
+                            enabled = !isBusy,
                             label = { Text("${preset}人") }
                         )
                     }
@@ -678,7 +693,7 @@ internal fun ConfirmKickProposalDialog(
     onDismiss: () -> Unit,
     onConfirm: (String) -> Unit
 ) {
-    var reason by remember { mutableStateOf("") }
+    var reason by rememberSaveable(member.memberId) { mutableStateOf("") }
     AlertDialog(
         onDismissRequest = { if (!isBusy) onDismiss() },
         title = { Text("发起移出投票") },
@@ -697,6 +712,7 @@ internal fun ConfirmKickProposalDialog(
                     onValueChange = { if (it.length <= 40) reason = it },
                     label = { Text("移出原因（选填，如：换寝室）") },
                     singleLine = true,
+                    enabled = !isBusy,
                     modifier = Modifier.fillMaxWidth()
                 )
             }

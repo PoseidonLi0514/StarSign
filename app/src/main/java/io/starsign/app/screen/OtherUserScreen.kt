@@ -275,7 +275,9 @@ fun OtherUserScreen(
     when (dialog) {
         DialogState.Tags -> TagEditorDialog(
             tags = uiState.tags,
-            users = uiState.rows.map { row -> TagMember(row.id, row.name, row.tags.map { it.id }) },
+            users = uiState.rows.map { row ->
+                TagMember(row.id, row.name, row.tags.map { it.id }, isFromDorm = row.isFromDorm)
+            },
             onDismiss = { page.dismiss(dialog) },
             onCreate = { name, color, ids -> tagRepository.add(name, color, ids) },
             onMove = { id, to -> tagRepository.move(id, to) },

@@ -148,6 +148,18 @@ class DormCryptoTest {
             )
         }
         assertTrue(replayResult.exceptionOrNull() is AEADBadTagException)
+
+        val badIvLen = runCatching {
+            DormCrypto.decryptPayload(
+                roomKey = roomKey,
+                ivB64 = Base64.getEncoder().encodeToString(ByteArray(8)),
+                ciphertextB64 = blob.ciphertextB64,
+                dormId = "dorm_302",
+                memberId = "mem_1",
+                keyVersion = 3
+            )
+        }
+        assertTrue(badIvLen.exceptionOrNull() is ChaoxingPredictableException)
     }
 
     @Test

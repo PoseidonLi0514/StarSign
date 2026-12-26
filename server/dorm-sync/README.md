@@ -63,8 +63,8 @@
 服务端数据库运行在 SQLite WAL 模式下，**切勿直接 `cp dorm.sqlite3`**（容易遗漏 `-wal`/`-shm` 造成损坏）。请使用 `sqlite3` 在线备份命令：
 
 ```bash
-mkdir -p /var/backups/starsign-dorm
-sqlite3 /var/lib/starsign-dorm/dorm.sqlite3 ".backup '/var/backups/starsign-dorm/dorm-$(date +%F-%H%M).sqlite3'"
+install -d -o starsign-dorm -g starsign-dorm -m 700 /var/backups/starsign-dorm
+sudo -u starsign-dorm sqlite3 /var/lib/starsign-dorm/dorm.sqlite3 ".backup '/var/backups/starsign-dorm/dorm-$(date +%F-%H%M).sqlite3'"
 ```
 
 ## 反向代理部署建议（可选）
@@ -72,7 +72,7 @@ sqlite3 /var/lib/starsign-dorm/dorm.sqlite3 ".backup '/var/backups/starsign-dorm
 若前置 Nginx / Caddy 终止 TLS：
 - 将服务端监听改为 `DORM_BIND_HOST=127.0.0.1` 并仅在本地回环启用明文（`DORM_ALLOW_PLAINTEXT_HTTP=true`）或保持内部 TLS；
 - 在 `/etc/starsign-dorm-sync/env` 中设置 `DORM_TRUSTED_PROXIES=127.0.0.1,::1`，确保限流按真实客户端 IP 统计且拒绝公网伪造 `X-Forwarded-For`；
-- 代理层关闭 `proxy_request_buffering` 之外需注意透传 `X-App-Token`、`X-Member-Id`、`X-Member-Secret` 并将请求体限制为 `512k`。
+- 代理层保持默认开启 `proxy_request_buffering on;`（确保 Nginx 缓冲完整请求并以显式 `Content-Length` 转发上游，服务端为防走私已拒绝 `Transfer-Encoding: chunked`），同时透传 `X-App-Token`、`X-Member-Id`、`X-Member-Secret` 并将请求体限制为 `client_max_body_size 512k;`。
 
 ## 客户端本地配置（不入 Git）
 

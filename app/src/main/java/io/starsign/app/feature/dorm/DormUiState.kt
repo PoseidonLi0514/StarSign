@@ -7,6 +7,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.core.graphics.createBitmap
 import com.google.zxing.BarcodeFormat
@@ -21,6 +22,7 @@ import io.starsign.app.data.dorm.DormMemberDto
 import io.starsign.app.data.dorm.DormMemberLocalSyncStatus
 import io.starsign.app.data.dorm.DormPendingJoinRequestDto
 import io.starsign.app.data.dorm.DormRefreshOutcome
+import io.starsign.app.data.dorm.DormRules
 import io.starsign.app.data.dorm.DormServerConfigStatus
 import io.starsign.app.data.dorm.DormSyncReport
 import io.starsign.app.datastore.ChaoxingFaceRecognitionImage
@@ -66,6 +68,44 @@ internal sealed interface DormDialogState {
     data class EditMaxMembers(val dormId: String, val currentCount: Int, val currentMax: Int) : DormDialogState
 }
 
+/** 校验当前弹窗在最新服务端状态下是否仍有效，避免冲突刷新或状态切换后残留过期弹窗。 */
+internal fun DormDialogState.isValidFor(remoteState: DormMeStateResponse?): Boolean = when (this) {
+    DormDialogState.CreateLobby,
+    DormDialogState.JoinLobbyByCode,
+    DormDialogState.ScanInviteQr,
+    DormDialogState.PasteInviteLink,
+    is DormDialogState.PreviewInvite ->
+        remoteState == null || remoteState.status == DormRules.STATUS_NONE
+
+    is DormDialogState.ConfirmCancelLobby ->
+        remoteState?.status == DormRules.STATUS_LOBBY && remoteState.dorm?.dormId == dormId
+
+    is DormDialogState.CreateInviteOptions ->
+        remoteState?.status == DormRules.STATUS_ACTIVE && remoteState.dorm?.dormId == dormId
+
+    is DormDialogState.EditMaxMembers ->
+        remoteState?.status == DormRules.STATUS_ACTIVE && remoteState.dorm?.dormId == dormId
+
+    is DormDialogState.ConfirmLeaveDorm ->
+        remoteState?.status == DormRules.STATUS_ACTIVE && remoteState.dorm?.dormId == dormId
+
+    is DormDialogState.ShowInviteQr ->
+        remoteState?.status == DormRules.STATUS_ACTIVE && remoteState.dorm != null
+
+    is DormDialogState.ConfirmRejectJoinRequest ->
+        remoteState?.status == DormRules.STATUS_ACTIVE &&
+            remoteState.dorm?.dormId == dormId &&
+            remoteState.dorm.pendingJoinRequests.any { it.requestId == request.requestId }
+
+    is DormDialogState.ConfirmKickProposal ->
+        remoteState?.status == DormRules.STATUS_ACTIVE &&
+            remoteState.dorm?.dormId == dormId &&
+            remoteState.dorm.members.size > 2 &&
+            remoteState.dorm.members.any { it.memberId == member.memberId }
+
+    is DormDialogState.PostLeaveSecurityTip -> true
+}
+
 internal data class DormUiState(
     val serverConfigStatus: DormServerConfigStatus = DormServerConfigStatus.UNCONFIGURED,
     val isServerConfigured: Boolean = false,
@@ -89,7 +129,6 @@ internal data class DormUiState(
 
 internal sealed interface DormUiEvent {
     data class ShowSnackbar(val message: String, val isError: Boolean = false) : DormUiEvent
-    data class ReportError(val throwable: Throwable, val prefixTitle: String) : DormUiEvent
 }
 
 private val DORM_TIMESTAMP_FORMATTER: DateTimeFormatter =
@@ -114,22 +153,26 @@ internal fun DormCountdownScope(
     onExpired: (() -> Unit)? = null,
     content: @Composable (remainingText: String, isExpired: Boolean) -> Unit
 ) {
-    var calibratedNowMs by remember(expiresAtMs, serverTimeAnchor) {
+    val latestAnchor by rememberUpdatedState(serverTimeAnchor)
+    val latestOnExpired by rememberUpdatedState(onExpired)
+
+    var calibratedNowMs by remember(expiresAtMs) {
         mutableLongStateOf(
             computeCalibratedServerTimeMs(
-                anchor = serverTimeAnchor,
+                anchor = latestAnchor,
                 elapsedRealtimeNowMs = SystemClock.elapsedRealtime(),
                 fallbackWallClockMs = System.currentTimeMillis()
             )
         )
     }
 
-    LaunchedEffect(expiresAtMs, serverTimeAnchor) {
+    // 仅以 expiresAtMs 为 key，避免每次轮询更新 serverTimeAnchor 时重启协程并重复触发 onExpired
+    LaunchedEffect(expiresAtMs) {
         if (expiresAtMs <= 0L) return@LaunchedEffect
         var hasNotifiedExpired = false
         while (true) {
             val now = computeCalibratedServerTimeMs(
-                anchor = serverTimeAnchor,
+                anchor = latestAnchor,
                 elapsedRealtimeNowMs = SystemClock.elapsedRealtime(),
                 fallbackWallClockMs = System.currentTimeMillis()
             )
@@ -137,7 +180,7 @@ internal fun DormCountdownScope(
             if (now >= expiresAtMs) {
                 if (!hasNotifiedExpired) {
                     hasNotifiedExpired = true
-                    onExpired?.invoke()
+                    latestOnExpired?.invoke()
                 }
                 break
             }
@@ -164,20 +207,23 @@ internal suspend fun generateDormQrBitmap(content: String, sizePx: Int = 640): B
                 EncodeHintType.ERROR_CORRECTION to ErrorCorrectionLevel.M
             )
         )
-        val pixels = IntArray(sizePx * sizePx)
+        val width = matrix.width
+        val height = matrix.height
+        val pixels = IntArray(width * height)
         var offset = 0
-        for (y in 0 until sizePx) {
-            for (x in 0 until sizePx) {
+        for (y in 0 until height) {
+            for (x in 0 until width) {
                 pixels[offset++] = if (matrix[x, y]) 0xFF000000.toInt() else 0xFFFFFFFF.toInt()
             }
         }
-        createBitmap(sizePx, sizePx, Bitmap.Config.RGB_565).apply {
-            setPixels(pixels, 0, sizePx, 0, 0, sizePx, sizePx)
+        createBitmap(width, height, Bitmap.Config.RGB_565).apply {
+            setPixels(pixels, 0, width, 0, 0, width, height)
         }
     }
 
 internal fun formatRemainingCountdown(expiresAtMs: Long, nowMs: Long): String {
-    val remainSec = ((expiresAtMs - nowMs) / 1000L).coerceAtLeast(0L)
+    val remainMs = (expiresAtMs - nowMs).coerceAtLeast(0L)
+    val remainSec = if (remainMs == 0L) 0L else (remainMs + 999L) / 1000L
     val min = remainSec / 60L
     val sec = remainSec % 60L
     return "%02d:%02d".format(Locale.US, min, sec)
@@ -238,14 +284,14 @@ internal fun resolveNextFaceSelection(
     isCurrentAttach: Boolean,
     currentSelectedIds: Set<String>,
     allFaceIds: List<String>,
-    masterAttachTarget: Boolean? = null,
+    isMasterAttachTarget: Boolean? = null,
     toggledFaceId: String? = null
 ): Pair<Boolean, List<String>> {
     val validAll = allFaceIds.distinct()
     val validSet = validAll.toSet()
 
-    if (masterAttachTarget != null) {
-        return if (masterAttachTarget) {
+    if (isMasterAttachTarget != null) {
+        return if (isMasterAttachTarget) {
             val retained = currentSelectedIds.filter { it in validSet }
             val nextSelected = if (retained.isNotEmpty()) retained else validAll
             (nextSelected.isNotEmpty()) to nextSelected

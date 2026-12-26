@@ -297,10 +297,8 @@ object ChaoxingOtherUserHelper {
                         .coerceAtLeast(0)
                 var newImageCount = 0
 
-                sharedEntity.faceObjectIds
+                ChaoxingFaceHelper.sanitizeFaceObjectIds(sharedEntity.faceObjectIds)
                     .asSequence()
-                    .filter { it.isNotBlank() }
-                    .distinct()
                     .filter { objectId ->
                         val imageFile = ChaoxingFaceHelper.getFaceImageFile(context, objectId)
                         val hasUsableLocalImage =
@@ -334,7 +332,8 @@ object ChaoxingOtherUserHelper {
                     "+"
                 )
             ) {
-                val isFaceImagesUpToDate = sharedEntity.faceObjectIds.all { localObjectId ->
+                val sanitizedFaceIds = ChaoxingFaceHelper.sanitizeFaceObjectIds(sharedEntity.faceObjectIds)
+                val isFaceImagesUpToDate = sanitizedFaceIds.all { localObjectId ->
                     val existsInDataStore =
                         dataStore.faceRecognitionConfiguresMap[sharedEntity.phoneNumber]
                             ?.imagesList

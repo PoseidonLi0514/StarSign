@@ -293,6 +293,7 @@ internal object DormCrypto {
         aad: ByteArray
     ): ByteArray {
         val iv = Base64.getDecoder().decode(ivB64.trim())
+        requirePredictable(iv.size == GCM_IV_BYTES) { "加密 IV 长度非法" }
         val ciphertext = Base64.getDecoder().decode(ciphertextB64.trim())
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.DECRYPT_MODE, SecretKeySpec(key, "AES"), GCMParameterSpec(GCM_TAG_BITS, iv))

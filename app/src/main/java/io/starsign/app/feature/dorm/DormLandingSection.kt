@@ -72,7 +72,7 @@ internal fun DormLandingSection(
             )
         }
 
-        if (!errorMessage.isNullOrBlank()) {
+        if (isServerReady && !errorMessage.isNullOrBlank()) {
             Card(
                 colors = CardDefaults.cardColors(
                     containerColor = MaterialTheme.colorScheme.errorContainer

@@ -5,6 +5,7 @@ import io.starsign.app.utilities.ChaoxingPredictableException
 import io.starsign.app.utilities.requirePredictable
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.job
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -53,23 +54,37 @@ internal enum class DormServerConfigStatus {
  * - 使用 HttpUrl.Builder().addPathSegment 拼接路径，杜绝路径注入
  * - OkHttpClient 与 X.509 证书在 IO 线程惰性初始化，避免阻塞主线程组合阶段
  */
-internal class DormApiClient(
-    endpoint: String = decodeBase64Utf8(BuildConfig.DORM_ENDPOINT_B64),
-    appToken: String = decodeBase64Utf8(BuildConfig.DORM_APP_TOKEN_B64),
-    certPem: String = decodeBase64Utf8(BuildConfig.DORM_CERT_PEM_B64),
-    private val allowCleartextLoopbackForTests: Boolean = false
+internal class DormApiClient internal constructor(
+    rawEndpoint: String,
+    appToken: String,
+    certPem: String,
+    private val isAllowCleartextLoopbackForTests: Boolean = false,
+    private val isConfigBase64Malformed: Boolean = false
 ) {
+    constructor() : this(
+        rawEndpoint = decodeBase64Utf8OrNull(BuildConfig.DORM_ENDPOINT_B64).orEmpty(),
+        appToken = decodeBase64Utf8OrNull(BuildConfig.DORM_APP_TOKEN_B64).orEmpty(),
+        certPem = decodeBase64Utf8OrNull(BuildConfig.DORM_CERT_PEM_B64).orEmpty(),
+        isAllowCleartextLoopbackForTests = false,
+        isConfigBase64Malformed =
+            decodeBase64Utf8OrNull(BuildConfig.DORM_ENDPOINT_B64) == null ||
+                decodeBase64Utf8OrNull(BuildConfig.DORM_APP_TOKEN_B64) == null ||
+                decodeBase64Utf8OrNull(BuildConfig.DORM_CERT_PEM_B64) == null
+    )
+
     private val json = Json {
         encodeDefaults = true
         ignoreUnknownKeys = true
         explicitNulls = false
     }
 
-    private val endpoint: String = endpoint.trim().trimEnd('/')
+    private val rawEndpointTrimmed: String = rawEndpoint.trim()
+    private val endpoint: String = rawEndpointTrimmed.trimEnd('/')
     private val appToken: String = appToken.trim()
     private val certPem: String = certPem.trim()
 
-    private val validatedBaseUrl: HttpUrl? = parseAndValidateBaseUrl(this.endpoint, allowCleartextLoopbackForTests)
+    private val validatedBaseUrl: HttpUrl? =
+        if (isConfigBase64Malformed) null else parseAndValidateBaseUrl(this.endpoint, isAllowCleartextLoopbackForTests)
 
     @Volatile
     private var cachedClient: OkHttpClient? = null
@@ -81,7 +96,8 @@ internal class DormApiClient(
 
     val configStatus: DormServerConfigStatus
         get() = when {
-            endpoint.isEmpty() -> DormServerConfigStatus.UNCONFIGURED
+            isConfigBase64Malformed -> DormServerConfigStatus.MISCONFIGURED
+            rawEndpointTrimmed.isEmpty() -> DormServerConfigStatus.UNCONFIGURED
             validatedBaseUrl == null || clientInitError != null -> DormServerConfigStatus.MISCONFIGURED
             else -> DormServerConfigStatus.READY
         }
@@ -268,18 +284,29 @@ internal class DormApiClient(
                     builder.method(method, bodyText.toRequestBody(MEDIA_TYPE_JSON))
                 }
             }
-            client.newCall(builder.build()).execute().use { response ->
-                val rawBody = response.body.string()
-                if (!response.isSuccessful) {
-                    val parsedErr = runCatching {
-                        json.decodeFromString<DormErrorResponse>(rawBody)
-                    }.getOrNull()
-                    val code = parsedErr?.error?.ifBlank { "HTTP_${response.code}" } ?: "HTTP_${response.code}"
-                    val message = parsedErr?.message?.ifBlank { "请求失败（HTTP ${response.code}）" }
-                        ?: "请求失败（HTTP ${response.code}）"
-                    throw DormApiException(response.code, code, message)
+            val call = client.newCall(builder.build())
+            // 绑定协程取消句柄，取消请求时立即中断阻塞中的 OkHttp Call，避免滞留锁或连接
+            val cancelHandle = coroutineContext.job.invokeOnCompletion { cause ->
+                if (cause is CancellationException) {
+                    call.cancel()
                 }
-                json.decodeFromString<T>(rawBody)
+            }
+            try {
+                call.execute().use { response ->
+                    val rawBody = response.body.string()
+                    if (!response.isSuccessful) {
+                        val parsedErr = runCatching {
+                            json.decodeFromString<DormErrorResponse>(rawBody)
+                        }.getOrNull()
+                        val code = parsedErr?.error?.ifBlank { "HTTP_${response.code}" } ?: "HTTP_${response.code}"
+                        val message = parsedErr?.message?.ifBlank { "请求失败（HTTP ${response.code}）" }
+                            ?: "请求失败（HTTP ${response.code}）"
+                        throw DormApiException(response.code, code, message)
+                    }
+                    json.decodeFromString<T>(rawBody)
+                }
+            } finally {
+                cancelHandle.dispose()
             }
         }.onFailure { throwable ->
             if (throwable is CancellationException) throw throwable
@@ -287,7 +314,10 @@ internal class DormApiClient(
     }
 
     private fun getOrCreateClient(): Pair<HttpUrl, OkHttpClient> {
-        if (endpoint.isEmpty()) {
+        if (isConfigBase64Malformed) {
+            throw ChaoxingPredictableException("寝室同步服务端配置编码无效，请检查构建配置与证书内容")
+        }
+        if (rawEndpointTrimmed.isEmpty()) {
             throw ChaoxingPredictableException("寝室同步服务未配置，请联系管理员配置服务端地址")
         }
         val baseUrl = validatedBaseUrl
@@ -362,17 +392,40 @@ internal class DormApiClient(
     companion object {
         private val MEDIA_TYPE_JSON = "application/json; charset=utf-8".toMediaType()
         private val LOOPBACK_HOSTS = setOf("127.0.0.1", "localhost", "::1")
+        private val FORBIDDEN_DOT_SEGMENTS = setOf(".", "..", "%2e", "%2e%2e")
+
+        internal fun fromBase64Config(
+            endpointB64: String,
+            appTokenB64: String = "",
+            certPemB64: String = "",
+            isAllowCleartextLoopbackForTests: Boolean = false
+        ): DormApiClient {
+            val decodedEndpoint = decodeBase64Utf8OrNull(endpointB64)
+            val decodedToken = decodeBase64Utf8OrNull(appTokenB64)
+            val decodedCert = decodeBase64Utf8OrNull(certPemB64)
+            val isMalformed = decodedEndpoint == null || decodedToken == null || decodedCert == null
+            return DormApiClient(
+                rawEndpoint = decodedEndpoint.orEmpty(),
+                appToken = decodedToken.orEmpty(),
+                certPem = decodedCert.orEmpty(),
+                isAllowCleartextLoopbackForTests = isAllowCleartextLoopbackForTests,
+                isConfigBase64Malformed = isMalformed
+            )
+        }
 
         internal fun parseAndValidateBaseUrl(
             endpoint: String,
-            allowCleartextLoopbackForTests: Boolean = false
+            isAllowCleartextLoopbackForTests: Boolean = false
         ): HttpUrl? {
             val clean = endpoint.trim().trimEnd('/')
             if (clean.isEmpty()) return null
             val parsed = clean.toHttpUrlOrNull() ?: return null
+            if (parsed.query != null || parsed.fragment != null || parsed.username.isNotEmpty() || parsed.password.isNotEmpty()) {
+                return null
+            }
             val isAllowedScheme = when (parsed.scheme) {
                 "https" -> true
-                "http" -> allowCleartextLoopbackForTests && parsed.host.lowercase() in LOOPBACK_HOSTS
+                "http" -> isAllowCleartextLoopbackForTests && parsed.host.lowercase() in LOOPBACK_HOSTS
                 else -> false
             }
             return if (isAllowedScheme) parsed else null
@@ -381,19 +434,22 @@ internal class DormApiClient(
         internal fun buildRequestUrl(baseUrl: HttpUrl, pathSegments: List<String>): HttpUrl {
             val builder = baseUrl.newBuilder()
             pathSegments.forEach { segment ->
-                requirePredictable(segment.isNotBlank()) { "寝室同步接口路径参数无效" }
+                requirePredictable(
+                    segment.isNotBlank() && segment.lowercase() !in FORBIDDEN_DOT_SEGMENTS
+                ) { "寝室同步接口路径参数无效" }
                 builder.addPathSegment(segment)
             }
             return builder.build()
         }
 
-        internal fun decodeBase64Utf8(encoded: String): String =
+        /** 空字符串返回 ""；非空但 Base64 非法时返回 null 以触发 Fail-Closed 拒绝降级。 */
+        internal fun decodeBase64Utf8OrNull(encoded: String): String? =
             if (encoded.isBlank()) {
                 ""
             } else {
                 runCatching {
                     String(Base64.getDecoder().decode(encoded.trim()), Charsets.UTF_8)
-                }.getOrDefault("")
+                }.getOrNull()
             }
     }
 }

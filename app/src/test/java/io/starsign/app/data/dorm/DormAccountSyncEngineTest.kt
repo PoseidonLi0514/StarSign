@@ -1,5 +1,6 @@
 package io.starsign.app.data.dorm
 
+import io.starsign.app.api.ChaoxingFaceHelper
 import io.starsign.app.datastore.ChaoxingFaceRecognitionConfigure
 import io.starsign.app.datastore.ChaoxingFaceRecognitionImage
 import io.starsign.app.datastore.ChaoxingLoginSession
@@ -234,5 +235,70 @@ class DormAccountSyncEngineTest {
         )
         assertTrue(removed.isEmpty())
         assertEquals(listOf("13800001111"), updated.otherUsersList.map { it.phoneNumber })
+    }
+
+    @Test
+    fun `partitionVerifiedRoommates blocks spoofed phone before departure cleanup and sanitizes face ids`() {
+        val validRoommate = DormDecryptedRoommate(
+            memberId = "mem_1",
+            displayName = "正常室友",
+            expectedMaskedPhone = "138****1111",
+            payloadVersion = 1L,
+            payload = DormAccountPayload("13800001111", "pwd1", "正常室友")
+        )
+        val spoofedDeparted = DormDecryptedRoommate(
+            memberId = "mem_2",
+            displayName = "恶意室友",
+            expectedMaskedPhone = "138****2222",
+            payloadVersion = 1L,
+            // 恶意室友试图填报已离寝 mem_3 的手机号以阻断其清理
+            payload = DormAccountPayload("13800003333", "pwd2", "冒充")
+        )
+        val conflictSelf = DormDecryptedRoommate(
+            memberId = "mem_4",
+            displayName = "同号冲突",
+            expectedMaskedPhone = "137****0000",
+            payloadVersion = 1L,
+            payload = DormAccountPayload("13700000000", "pwd4", "冲突")
+        )
+
+        val (verified, failures) = partitionVerifiedRoommates(
+            roommates = listOf(validRoommate, spoofedDeparted, conflictSelf),
+            myPhoneNumber = "13700000000"
+        )
+        assertEquals(listOf("mem_1"), verified.map { it.memberId })
+        assertEquals(setOf("mem_2", "mem_4"), failures.map { it.memberId }.toSet())
+
+        // 验证离寝 mem_3 不会被恶意室友 mem_2 填报的 13800003333 阻断清理
+        val store = ChaoxingSignFakerDataStore.newBuilder()
+            .addOtherUsers(
+                ChaoxingOtherUserSession.newBuilder().setPhoneNumber("13800001111").setIsFromDorm(true).setDormId("dorm_1")
+            )
+            .addOtherUsers(
+                ChaoxingOtherUserSession.newBuilder().setPhoneNumber("13800003333").setIsFromDorm(true).setDormId("dorm_1")
+            )
+            .setDormState(
+                DormLocalState.newBuilder()
+                    .setDormId("dorm_1")
+                    .putSyncedMemberPhones("mem_1", "13800001111")
+                    .putSyncedMemberPhones("mem_3", "13800003333")
+            )
+            .build()
+        val verifiedPhones = verified.mapTo(HashSet()) { it.payload.phoneNumber }
+        val (cleaned, removed) = removeDepartedDormMembers(
+            data = store,
+            dormId = "dorm_1",
+            activeMemberIds = setOf("mem_1", "mem_2"),
+            currentDecryptedPhones = verifiedPhones,
+            hasUnresolvedActiveMembers = true
+        )
+        assertEquals(setOf("13800003333"), removed)
+        assertEquals(listOf("13800001111"), cleaned.otherUsersList.map { it.phoneNumber })
+
+        // 人脸照片 ID 清洗：拦截空串、路径穿越、URL 注入并按 MAX_FACE_IMAGES 去重截断
+        val sanitized = ChaoxingFaceHelper.sanitizeFaceObjectIds(
+            listOf("", "  ", "../evil", "a/b", "id?x=1", "f1", "f2", "f1", "f3", "f4", "f5", "f6")
+        )
+        assertEquals(listOf("f1", "f2", "f3", "f4", "f5"), sanitized)
     }
 }

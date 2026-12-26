@@ -1,5 +1,6 @@
 package io.starsign.app.feature.dorm
 
+import android.os.SystemClock
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -55,7 +56,14 @@ internal fun DormLobbySection(
 ) {
     val isOwner = dorm.ownerMemberId == myMemberId
     val expiresAtMs = dorm.lobbyExpiresAtMs ?: 0L
-    var isLobbyExpired by remember(dorm.dormId, expiresAtMs) { mutableStateOf(false) }
+    var isLobbyExpired by remember(dorm.dormId, expiresAtMs) {
+        val initialNowMs = computeCalibratedServerTimeMs(
+            anchor = serverTimeAnchor,
+            elapsedRealtimeNowMs = SystemClock.elapsedRealtime(),
+            fallbackWallClockMs = System.currentTimeMillis()
+        )
+        mutableStateOf(expiresAtMs > 0L && initialNowMs >= expiresAtMs)
+    }
 
     Column(
         modifier = Modifier.fillMaxWidth(),
@@ -94,9 +102,6 @@ internal fun DormLobbySection(
                     serverTimeAnchor = serverTimeAnchor,
                     onExpired = { isLobbyExpired = true }
                 ) { countdown, isExpiredNow ->
-                    if (isExpiredNow != isLobbyExpired) {
-                        isLobbyExpired = isExpiredNow
-                    }
                     Text(
                         text = if (isExpiredNow) {
                             "建寝码已超时，请重新创建"

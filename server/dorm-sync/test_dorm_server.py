@@ -507,10 +507,64 @@ class DormStoreTests(unittest.TestCase):
             )
         authed = self.store.authenticate("mem_1", legacy_secret)
         self.assertEqual(authed["member_id"], "mem_1")
+        # 机会式自动升级历史无盐哈希为 v2$ 随机盐格式
+        self.assertTrue(authed["auth_secret_hash"].startswith("v2$"))
+
+        # 非规范 Base64 尾位（非零填充位）必须被拒绝
+        raw_pk = base64.b64decode(make_p256_public_key_b64(55))
+        canon_pk = base64.b64encode(raw_pk).decode("ascii")
+        # 91 字节 % 3 == 1，末尾为 'X=='，其中 X 低 4 bit 为未使用填充位，翻转最低位后解码字节相同但非规范
+        b64_alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+        non_canon_char = b64_alphabet[b64_alphabet.index(canon_pk[-3]) ^ 1]
+        non_canon_pk = canon_pk[:-3] + non_canon_char + "=="
+        self.assertEqual(base64.b64decode(non_canon_pk, validate=True), raw_pk)
+        self.assertNotEqual(non_canon_pk, canon_pk)
+        with self.assertRaises(dorm_server.ApiError) as nc_err:
+            self.store.authenticate(
+                "mem_non_canon",
+                "secret_token_non_canon_1234",
+                allow_register=True,
+                public_key_b64=non_canon_pk,
+                display_name="非规范",
+                masked_phone="138****9999",
+            )
+        self.assertEqual(nc_err.exception.status, 400)
 
         # 3) MAX_KEY_VERSION 封顶防变砖
         u2 = self._register(2)
         dorm_id = self._create_sealed_dorm([u1, u2])
+
+        # 在寝室中禁止修改 maskedPhone 与 displayName（防绕过客户端防劫持校验）
+        with self.assertRaises(dorm_server.ApiError) as prof_err:
+            self.store.authenticate(
+                "mem_2",
+                "secret_token_00000002",
+                masked_phone="139****8888",
+            )
+        self.assertEqual(prof_err.exception.code, "PROFILE_LOCKED")
+        with self.assertRaises(dorm_server.ApiError) as name_err:
+            self.store.authenticate(
+                "mem_2",
+                "secret_token_00000002",
+                display_name="冒充室友",
+            )
+        self.assertEqual(name_err.exception.code, "PROFILE_LOCKED")
+
+        # 已过期未封口大厅不应误锁公钥或资料修改
+        u_exp = self._register(88)
+        exp_lobby = self.store.create_lobby(u_exp, "超时大厅", max_members=4, ttl_minutes=1)
+        with self.store._conn:
+            self.store._conn.execute(
+                "UPDATE dorms SET lobby_expires_at_ms = ? WHERE dorm_id = ?",
+                (dorm_server.now_ms() - 10_000, exp_lobby["dorm"]["dormId"]),
+            )
+        refreshed_exp = self.store.authenticate(
+            "mem_88",
+            "secret_token_00000088",
+            public_key_b64=make_p256_public_key_b64(888),
+            masked_phone="137****8888",
+        )
+        self.assertEqual(refreshed_exp["masked_phone"], "137****8888")
         with self.store._conn:
             self.store._conn.execute(
                 "UPDATE dorms SET key_version = ?, needs_key_rotation = 1 WHERE dorm_id = ?",
@@ -585,8 +639,18 @@ class DormStoreTests(unittest.TestCase):
         for i in range(100):
             self.assertFalse(limiter.is_blocked(f"10.0.0.{i}"))
         self.assertEqual(len(limiter._hits), 0)
-        for i in range(50):
+        # 活跃封禁 IP 在 LRU 策略下不会被后来少量不活跃 IP 挤掉
+        self.assertTrue(limiter.allow("203.0.113.1"))
+        self.assertTrue(limiter.allow("203.0.113.1"))
+        self.assertFalse(limiter.allow("203.0.113.1"))
+        for i in range(15):
             limiter.allow(f"192.168.1.{i}")
+        # 刷新被封禁 IP 的 LRU 热度后再注入新 IP，应驱逐更早的普通 IP 而非被封禁 IP
+        self.assertTrue(limiter.is_blocked("203.0.113.1"))
+        limiter.allow("192.168.1.99")
+        self.assertTrue(limiter.is_blocked("203.0.113.1"))
+        for i in range(50):
+            limiter.allow(f"192.168.2.{i}")
         self.assertLessEqual(len(limiter._hits), 16)
 
 
@@ -826,6 +890,94 @@ class DormHttpIntegrationTests(unittest.TestCase):
         self.assertIn(b"413", resp_413)
         self.assertIn(b"PAYLOAD_TOO_LARGE", resp_413)
         self.assertIn(b"Connection: close", resp_413)
+
+        # Keep-Alive POST 触发 401 时必须带 Connection: close，不能将未读 Body 当作第二条请求执行
+        smuggled_get = f"GET /health HTTP/1.1\r\nHost: 127.0.0.1:{self.port}\r\nConnection: close\r\n\r\n".encode("ascii")
+        raw_401_smuggle = (
+            f"POST /v1/me/register HTTP/1.1\r\n"
+            f"Host: 127.0.0.1:{self.port}\r\n"
+            f"X-App-Token: wrong_token\r\n"
+            f"Content-Length: {len(smuggled_get)}\r\n\r\n"
+        ).encode("ascii") + smuggled_get
+        resp_401_smuggle = self._raw_http_exchange(raw_401_smuggle)
+        self.assertIn(b"401 Unauthorized", resp_401_smuggle)
+        self.assertIn(b"Connection: close", resp_401_smuggle)
+        self.assertNotIn(b"200 OK", resp_401_smuggle)
+
+        # GET 携带非零 Content-Length 必须 400 + Connection: close，防止 Keep-Alive 走私
+        raw_get_body = (
+            f"GET /health HTTP/1.1\r\n"
+            f"Host: 127.0.0.1:{self.port}\r\n"
+            f"Content-Length: {len(smuggled_get)}\r\n\r\n"
+        ).encode("ascii") + smuggled_get
+        resp_get_body = self._raw_http_exchange(raw_get_body)
+        self.assertIn(b"400 Bad Request", resp_get_body)
+        self.assertIn(b"UNEXPECTED_BODY", resp_get_body)
+        self.assertIn(b"Connection: close", resp_get_body)
+        self.assertNotIn(b"200 OK", resp_get_body)
+
+        # 超长 Content-Length（>4300 位数字）返回 400 而非 500 ValueError
+        raw_huge_digits = (
+            f"POST /v1/me/register HTTP/1.1\r\n"
+            f"Host: 127.0.0.1:{self.port}\r\n"
+            f"X-App-Token: {self.app_token}\r\n"
+            f"Content-Length: {'0' * 5000}\r\n\r\n"
+        ).encode("ascii")
+        resp_huge_digits = self._raw_http_exchange(raw_huge_digits)
+        self.assertIn(b"400 Bad Request", resp_huge_digits)
+        self.assertIn(b"INVALID_LENGTH", resp_huge_digits)
+        self.assertIn(b"Connection: close", resp_huge_digits)
+
+        # 非常规 HTTP 方法（如 TRACE）统一返回 JSON 405 而非 HTML 501
+        raw_trace = (
+            f"TRACE /health HTTP/1.1\r\n"
+            f"Host: 127.0.0.1:{self.port}\r\n"
+            f"Connection: close\r\n\r\n"
+        ).encode("ascii")
+        resp_trace = self._raw_http_exchange(raw_trace)
+        self.assertIn(b"405", resp_trace)
+        self.assertIn(b"METHOD_NOT_ALLOWED", resp_trace)
+
+        # 非法 URL（损坏 IPv6）返回 400 INVALID_URL 而非 500
+        raw_bad_url = (
+            f"GET http://[::1 HTTP/1.1\r\n"
+            f"Host: 127.0.0.1:{self.port}\r\n"
+            f"Connection: close\r\n\r\n"
+        ).encode("ascii")
+        resp_bad_url = self._raw_http_exchange(raw_bad_url)
+        self.assertIn(b"400 Bad Request", resp_bad_url)
+        self.assertIn(b"INVALID_URL", resp_bad_url)
+
+        # 业务 POST 接口（如 /payload）夹带 maskedPhone/displayName 不得篡改成员档案
+        c, payload_ok, _ = self._request(
+            "POST",
+            f"/v1/dorms/{dorm_id}/payload",
+            body={
+                "keyVersion": 1,
+                "payload": dummy_payload("10_clean"),
+                "isManualUpdate": True,
+                "maskedPhone": "130****9999",
+                "displayName": "冒充他人",
+            },
+            headers=h1,
+        )
+        self.assertEqual(c, 200)
+        self.assertEqual(payload_ok["dorm"]["members"][0]["maskedPhone"], "139****0010")
+        self.assertEqual(payload_ok["dorm"]["members"][0]["displayName"], "测试同学10")
+
+        # member_id 存在性预言机回归：已注册但口令错误 + 无效建寝码与未注册一致返回 404
+        wrong_secret_existing = {
+            "X-Member-Id": "http_mem_10",
+            "X-Member-Secret": "wrong_secret_token_99999999",
+        }
+        c_exist, b_exist, _ = self._request(
+            "POST",
+            "/v1/dorms/lobbies/join",
+            body={"lobbyCode": "987654", **self._profile_body(10)},
+            headers=wrong_secret_existing,
+        )
+        self.assertEqual(c_exist, 404)
+        self.assertEqual(b_exist["error"], "LOBBY_NOT_FOUND")
 
     def test_full_http_lifecycle_and_cross_dorm_idor_matrix(self) -> None:
         # 寝室 A：u1, u2, u3；寝室 B：outsider (u9)
@@ -1068,6 +1220,39 @@ class DormHttpIntegrationTests(unittest.TestCase):
             self.assertEqual(call_proxy("3.3.3.3, 198.51.100.10"), 429)
             # 另一真实客户端 198.51.100.11 不受影响
             self.assertEqual(call_proxy("198.51.100.11"), 404)
+
+            # 多条 X-Forwarded-For 头场景（首条伪造、第二条代理追加真实 IP）不可绕过限流
+            def call_proxy_multi_xff(spoofed_ip: str, real_ip: str) -> bytes:
+                body_bytes = json.dumps({"dormId": "dorm_missing", "inviteToken": "bad"}).encode("utf-8")
+                raw_req = (
+                    f"POST /v1/dorms/invites/preview HTTP/1.1\r\n"
+                    f"Host: 127.0.0.1:{proxy_port}\r\n"
+                    f"X-App-Token: {self.app_token}\r\n"
+                    f"Content-Type: application/json\r\n"
+                    f"Content-Length: {len(body_bytes)}\r\n"
+                    f"X-Forwarded-For: {spoofed_ip}\r\n"
+                    f"X-Forwarded-For: {real_ip}\r\n"
+                    f"Connection: close\r\n\r\n"
+                ).encode("ascii") + body_bytes
+                with socket.create_connection(("127.0.0.1", proxy_port), timeout=5) as sock:
+                    sock.sendall(raw_req)
+                    chunks = []
+                    while True:
+                        d = sock.recv(4096)
+                        if not d:
+                            break
+                        chunks.append(d)
+                    return b"".join(chunks)
+
+            self.assertIn(b"404 Not Found", call_proxy_multi_xff("198.51.100.201", "198.51.100.55"))
+            self.assertIn(b"404 Not Found", call_proxy_multi_xff("198.51.100.202", "198.51.100.55"))
+            self.assertIn(b"429", call_proxy_multi_xff("198.51.100.203", "198.51.100.55"))
+
+            # 反代场景下畸形请求行在 headers 解析前触发 send_error 不得抛 AttributeError 导致 0 字节断连
+            with socket.create_connection(("127.0.0.1", proxy_port), timeout=5) as sock:
+                sock.sendall(b"BADREQUESTLINE\r\n\r\n")
+                err_resp = sock.recv(4096)
+            self.assertIn(b"400", err_resp)
         finally:
             proxy_server.shutdown()
             proxy_server.server_close()

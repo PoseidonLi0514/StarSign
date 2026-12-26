@@ -12,15 +12,21 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -33,6 +39,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.ViewModelStoreOwner
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
@@ -61,7 +68,7 @@ import io.starsign.app.feature.dorm.PreviewDormInviteDialog
 import io.starsign.app.feature.dorm.ShowDormInviteQrDialog
 import io.starsign.app.utilities.LocalSnackbarHostState
 import io.starsign.app.utilities.displaySnackbar
-import io.starsign.app.utilities.snackbarReport
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.serialization.Serializable
@@ -73,18 +80,20 @@ object DormGraphDestination
 object DormDestination
 
 @Composable
-fun DormScreen() {
+fun DormScreen(
+    viewModelStoreOwner: ViewModelStoreOwner? = LocalViewModelStoreOwner.current
+) {
     val context = LocalContext.current
     val snackbarHost = LocalSnackbarHostState.current
     val hapticFeedback = LocalHapticFeedback.current
     val lifecycleOwner = LocalLifecycleOwner.current
-    val viewModelStoreOwner = LocalViewModelStoreOwner.current
+    val resolvedOwner = viewModelStoreOwner ?: LocalViewModelStoreOwner.current
     val coroutineScope = rememberCoroutineScope()
 
-    val viewModel = remember(viewModelStoreOwner, context.applicationContext) {
+    val viewModel = remember(resolvedOwner, context.applicationContext) {
         val factory = DormViewModel.factory(context.applicationContext)
-        if (viewModelStoreOwner != null) {
-            ViewModelProvider(viewModelStoreOwner, factory)[DormViewModel::class.java]
+        if (resolvedOwner != null) {
+            ViewModelProvider(resolvedOwner, factory)[DormViewModel::class.java]
         } else {
             factory.create(DormViewModel::class.java)
         }
@@ -92,7 +101,7 @@ fun DormScreen() {
 
     val uiState by viewModel.uiState.collectAsState()
 
-    // 统一消费 ViewModel 发出的一次性 Snackbar 与错误上报事件
+    // 统一消费 ViewModel 发出的已脱敏一次性 Snackbar 提示事件
     LaunchedEffect(viewModel) {
         viewModel.events.collect { event ->
             when (event) {
@@ -101,15 +110,6 @@ fun DormScreen() {
                         hapticFeedback.performHapticFeedback(HapticFeedbackType.Reject)
                     }
                     snackbarHost.displaySnackbar(event.message, coroutineScope)
-                }
-
-                is DormUiEvent.ReportError -> {
-                    event.throwable.snackbarReport(
-                        snackbarHost,
-                        coroutineScope,
-                        event.prefixTitle,
-                        hapticFeedback
-                    )
                 }
             }
         }
@@ -290,6 +290,29 @@ private fun DormMainContent(
             )
         }
 
+        remote == null && uiState.isLoading && uiState.lastErrorMessage == null && uiState.isServerConfigured -> {
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(16.dp),
+                colors = CardDefaults.cardColors(
+                    containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+                )
+            ) {
+                Column(
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 32.dp, horizontal = 16.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    CircularProgressIndicator()
+                    Spacer(Modifier.height(12.dp))
+                    Text(
+                        text = "正在同步寝室状态与端到端账号池...",
+                        fontSize = 14.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        }
+
         else -> {
             DormLandingSection(
                 serverConfigStatus = uiState.serverConfigStatus,
@@ -316,35 +339,47 @@ private fun DormInviteScanOverlay(
     val coroutineScope = rememberCoroutineScope()
     val isScanPaused = remember { mutableStateOf(false) }
     val isScanLoading = remember { mutableStateOf(false) }
+    var resumeJob by remember { mutableStateOf<Job?>(null) }
 
-    BackHandler {
+    DisposableEffect(Unit) {
+        onDispose {
+            resumeJob?.cancel()
+            resumeJob = null
+        }
+    }
+
+    fun closeScanner() {
+        resumeJob?.cancel()
+        resumeJob = null
         isScanPaused.value = false
         isScanLoading.value = false
         onDismiss()
     }
 
+    BackHandler { closeScanner() }
+
     Box(modifier = Modifier.fillMaxSize().zIndex(10f)) {
         QRCodeScanComponent(
             isPause = isScanPaused,
             isLoading = isScanLoading,
-            onClose = {
-                isScanPaused.value = false
-                isScanLoading.value = false
-                onDismiss()
-            },
+            onClose = { closeScanner() },
             onScanResult = { barcode ->
+                if (isScanPaused.value) return@QRCodeScanComponent
                 val raw = barcode.rawValue.orEmpty()
                 if (raw.isBlank()) return@QRCodeScanComponent
                 val parsed = DormRules.parseInviteInput(raw)
                 if (parsed == null) {
-                    // 扫到无关二维码时暂停片刻并提示，不直接关相机方便重新对准
+                    // 扫到无关二维码时暂停片刻并提示，同时取消旧延迟任务防止相册/镜头并发竞态
                     isScanPaused.value = true
                     onInvalidQr()
-                    coroutineScope.launch {
+                    resumeJob?.cancel()
+                    resumeJob = coroutineScope.launch {
                         delay(1500L)
                         isScanPaused.value = false
                     }
                 } else {
+                    resumeJob?.cancel()
+                    resumeJob = null
                     isScanPaused.value = true
                     onValidInvite(parsed)
                 }
@@ -357,7 +392,7 @@ private fun DormInviteScanOverlay(
                 color = Color.White,
                 modifier = Modifier
                     .align(Alignment.TopCenter)
-                    .padding(top = 56.dp, start = 20.dp, end = 20.dp)
+                    .padding(top = 84.dp, start = 20.dp, end = 20.dp)
                     .background(Color.Black.copy(alpha = 0.62f), RoundedCornerShape(20.dp))
                     .padding(horizontal = 14.dp, vertical = 8.dp)
             )
@@ -388,7 +423,7 @@ private fun DormDialogsHost(
             isBusy = uiState.isActionBusy,
             onDismiss = viewModel::dismissDialog,
             onSubmitParsedInvite = { parsed ->
-                viewModel.dismissDialog()
+                // 保持粘贴弹窗打开直到邀请预览请求成功切换至 PreviewInvite，失败时保留草稿
                 viewModel.previewInviteFromParsed(parsed.dormId, parsed.inviteToken)
             }
         )
@@ -421,7 +456,7 @@ private fun DormDialogsHost(
             onRevoke = {
                 val dormId = uiState.remoteState?.dorm?.dormId.orEmpty()
                 if (dormId.isNotBlank()) {
-                    viewModel.revokeInvites(dormId, dismissDialog = true)
+                    viewModel.revokeInvites(dormId, shouldDismissDialog = true)
                 }
             },
             onDismiss = viewModel::dismissDialog
@@ -436,7 +471,7 @@ private fun DormDialogsHost(
                     dormId = dialog.dormId,
                     request = dialog.request,
                     isApprove = false,
-                    dismissDialog = true
+                    shouldDismissDialog = true
                 )
             }
         )

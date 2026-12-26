@@ -25,6 +25,7 @@ import os
 import re
 import secrets
 import signal
+import socketserver
 import sqlite3
 import ssl
 import sys
@@ -52,6 +53,7 @@ LOBBY_CREATE_LIMIT_PER_MIN = int(os.environ.get("DORM_LOBBY_CREATE_LIMIT_PER_MIN
 REGISTER_LIMIT_PER_MIN = int(os.environ.get("DORM_REGISTER_LIMIT_PER_MIN", "30"))
 MAX_WORKERS = int(os.environ.get("DORM_MAX_WORKERS", "64"))
 REQUEST_TIMEOUT_SEC = float(os.environ.get("DORM_REQUEST_TIMEOUT_SEC", "15"))
+MAX_KEEPALIVE_REQUESTS = int(os.environ.get("DORM_MAX_KEEPALIVE_REQUESTS", "100"))
 TRUSTED_PROXIES_RAW = os.environ.get("DORM_TRUSTED_PROXIES", "")
 
 MIN_MAX_MEMBERS = 2
@@ -156,28 +158,30 @@ class ApiError(Exception):
 
 
 class SlidingWindowRateLimiter:
-    """带内存上限与惰性清理的 60 秒滑动窗口限流器，防止随机源 IP 撑爆内存。"""
+    """带 LRU 内存上限与惰性清理的 60 秒滑动窗口限流器，防止随机源 IP 撑爆内存或驱逐正在封禁的 IP。"""
 
     def __init__(self, limit_per_minute: int, max_keys: int = 10_000) -> None:
         self._limit = max(1, limit_per_minute)
         self._max_keys = max(16, max_keys)
         self._lock = threading.Lock()
-        self._hits: dict[str, collections.deque[float]] = {}
+        self._hits: collections.OrderedDict[str, collections.deque[float]] = collections.OrderedDict()
+        self._last_sweep = 0.0
 
-    def _evict_if_needed_locked(self, cutoff: float) -> None:
+    def _evict_if_needed_locked(self, now: float, cutoff: float) -> None:
         if len(self._hits) < self._max_keys:
             return
-        expired_keys = []
-        for k, q in self._hits.items():
-            while q and q[0] < cutoff:
-                q.popleft()
-            if not q:
-                expired_keys.append(k)
-        for k in expired_keys:
-            del self._hits[k]
+        if now - self._last_sweep >= 1.0:
+            self._last_sweep = now
+            expired_keys = []
+            for k, q in self._hits.items():
+                while q and q[0] < cutoff:
+                    q.popleft()
+                if not q:
+                    expired_keys.append(k)
+            for k in expired_keys:
+                del self._hits[k]
         while len(self._hits) >= self._max_keys:
-            oldest_key = next(iter(self._hits))
-            del self._hits[oldest_key]
+            self._hits.popitem(last=False)
 
     def allow(self, key: str) -> bool:
         now = time.monotonic()
@@ -187,11 +191,12 @@ class SlidingWindowRateLimiter:
             if q is not None:
                 while q and q[0] < cutoff:
                     q.popleft()
+                self._hits.move_to_end(key)
                 if len(q) >= self._limit:
                     return False
                 q.append(now)
                 return True
-            self._evict_if_needed_locked(cutoff)
+            self._evict_if_needed_locked(now, cutoff)
             self._hits[key] = collections.deque((now,))
             return True
 
@@ -210,6 +215,7 @@ class SlidingWindowRateLimiter:
             if not q:
                 del self._hits[key]
                 return False
+            self._hits.move_to_end(key)
             return len(q) >= self._limit
 
 
@@ -260,6 +266,8 @@ def _decode_b64_strict(value: Any, field: str, max_b64_len: int) -> tuple[str, b
         decoded = base64.b64decode(cleaned.encode("ascii"), validate=True)
     except (UnicodeEncodeError, binascii.Error, ValueError):
         raise ApiError(400, "INVALID_PARAM", f"Base64 编码格式错误：{field}")
+    if base64.b64encode(decoded).decode("ascii") != cleaned:
+        raise ApiError(400, "INVALID_PARAM", f"非规范 Base64 编码：{field}")
     return cleaned, decoded
 
 
@@ -332,7 +340,7 @@ class DormStore:
         with self._lock:
             try:
                 if self._conn.in_transaction:
-                    self._conn.commit()
+                    self._conn.rollback()
                 self._conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
             except sqlite3.Error as exc:
                 sys.stderr.write(f"[WARN] wal_checkpoint on close failed: {exc!r}\n")
@@ -545,6 +553,19 @@ class DormStore:
     ) -> sqlite3.Row:
         member_id = _clean_text(member_id, "X-Member-Id", 128)
         auth_secret = _clean_text(auth_secret, "X-Member-Secret", 256)
+        if allow_register and len(auth_secret) < MIN_AUTH_SECRET_LEN:
+            raise ApiError(400, "INVALID_PARAM", f"X-Member-Secret 长度不能少于 {MIN_AUTH_SECRET_LEN} 位")
+
+        # 注册类接口在查库前先做基础参数语法校验，避免通过 400 vs 401 枚举 member_id 是否已注册
+        validated_pub: str | None = None
+        clean_name = ""
+        clean_phone = ""
+        if allow_register:
+            if public_key_b64 is not None:
+                validated_pub = _validate_p256_public_key_b64(public_key_b64, "publicKeyB64")
+            clean_name = _clean_text(display_name, "displayName", 64, required=False)
+            clean_phone = _clean_text(masked_phone, "maskedPhone", 32, required=False)
+
         row = self._conn.execute(
             "SELECT * FROM identities WHERE member_id = ?",
             (member_id,),
@@ -552,9 +573,7 @@ class DormStore:
         if row is None:
             if not allow_register:
                 raise ApiError(401, "UNAUTHORIZED", UNIFIED_AUTH_ERROR_MSG)
-            if len(auth_secret) < MIN_AUTH_SECRET_LEN:
-                raise ApiError(400, "INVALID_PARAM", f"X-Member-Secret 长度不能少于 {MIN_AUTH_SECRET_LEN} 位")
-            pub = _validate_p256_public_key_b64(public_key_b64, "publicKeyB64")
+            pub = validated_pub if validated_pub is not None else _validate_p256_public_key_b64(public_key_b64, "publicKeyB64")
             name = _clean_text(display_name, "displayName", 64)
             phone = _clean_text(masked_phone, "maskedPhone", 32)
             if on_new_registration is not None:
@@ -577,20 +596,31 @@ class DormStore:
         if not verify_auth_secret(row["auth_secret_hash"], auth_secret):
             raise ApiError(401, "UNAUTHORIZED", UNIFIED_AUTH_ERROR_MSG)
 
-        # 允许同步最新的脱敏姓名/手机号；若尚未加入任何寝室且无待审入寝申请，也允许更新公钥
         updates: dict[str, Any] = {}
-        clean_name = _clean_text(display_name, "displayName", 64, required=False)
-        if clean_name and clean_name != row["display_name"]:
-            updates["display_name"] = clean_name
-        clean_phone = _clean_text(masked_phone, "maskedPhone", 32, required=False)
-        if clean_phone and clean_phone != row["masked_phone"]:
-            updates["masked_phone"] = clean_phone
-        clean_pub_raw = _clean_text(public_key_b64, "publicKeyB64", 256, required=False)
-        if clean_pub_raw and clean_pub_raw != row["public_key_b64"]:
-            validated_pub = _validate_p256_public_key_b64(clean_pub_raw, "publicKeyB64")
+        # 机会式将历史无盐 64 hex 哈希升级为 v2 随机盐 HMAC-SHA256
+        if not row["auth_secret_hash"].startswith("v2$"):
+            updates["auth_secret_hash"] = hash_auth_secret(auth_secret)
+
+        if not allow_register:
+            clean_name = _clean_text(display_name, "displayName", 64, required=False)
+            clean_phone = _clean_text(masked_phone, "maskedPhone", 32, required=False)
+            if public_key_b64 is not None:
+                validated_pub = _validate_p256_public_key_b64(public_key_b64, "publicKeyB64")
+
+        wants_pub_change = validated_pub is not None and validated_pub != row["public_key_b64"]
+        wants_name_change = bool(clean_name) and clean_name != row["display_name"]
+        wants_phone_change = bool(clean_phone) and clean_phone != row["masked_phone"]
+
+        if wants_pub_change or wants_name_change or wants_phone_change:
             in_dorm = self._conn.execute(
-                "SELECT 1 FROM dorm_members WHERE member_id = ?",
-                (member_id,),
+                """
+                SELECT 1
+                FROM dorm_members dm
+                JOIN dorms d ON d.dorm_id = dm.dorm_id
+                WHERE dm.member_id = ?
+                  AND (d.status = 'ACTIVE' OR (d.status = 'LOBBY' AND d.lobby_expires_at_ms > ?))
+                """,
+                (member_id, ts),
             ).fetchone()
             has_pending_join = self._conn.execute(
                 """
@@ -599,9 +629,19 @@ class DormStore:
                 """,
                 (member_id, ts),
             ).fetchone()
-            if in_dorm is not None or has_pending_join is not None:
-                raise ApiError(409, "PUBLIC_KEY_LOCKED", "已在寝室中或存在待审批入寝申请，不能直接变更设备公钥")
-            updates["public_key_b64"] = validated_pub
+            is_identity_locked = in_dorm is not None or has_pending_join is not None
+            if wants_pub_change:
+                if is_identity_locked:
+                    raise ApiError(409, "PUBLIC_KEY_LOCKED", "已在寝室中或存在待审批入寝申请，不能直接变更设备公钥")
+                updates["public_key_b64"] = validated_pub
+            if wants_name_change or wants_phone_change:
+                if is_identity_locked:
+                    raise ApiError(409, "PROFILE_LOCKED", "已在寝室中或存在待审批入寝申请，不能直接变更绑定账号与身份资料")
+                if wants_name_change:
+                    updates["display_name"] = clean_name
+                if wants_phone_change:
+                    updates["masked_phone"] = clean_phone
+
         if updates:
             updates["updated_at_ms"] = ts
             set_clause = ", ".join(f"{k} = ?" for k in updates)
@@ -609,58 +649,42 @@ class DormStore:
                 f"UPDATE identities SET {set_clause} WHERE member_id = ?",
                 (*updates.values(), member_id),
             )
-            if "display_name" in updates or "masked_phone" in updates:
-                self._conn.execute(
-                    """
-                    UPDATE dorm_members
-                    SET display_name = ?, masked_phone = ?
-                    WHERE member_id = ?
-                    """,
-                    (
-                        updates.get("display_name", row["display_name"]),
-                        updates.get("masked_phone", row["masked_phone"]),
-                        member_id,
-                    ),
-                )
             row = self._conn.execute(
                 "SELECT * FROM identities WHERE member_id = ?",
                 (member_id,),
             ).fetchone()
         return row
 
-    def _cleanup_expired_locked(self, ts: int, *, force: bool = True) -> None:
+    def _cleanup_expired_locked(self, ts: int, *, force: bool = True, standalone_commit: bool = True) -> None:
         if not force and (ts - self._last_cleanup_ms) < CLEANUP_THROTTLE_MS:
             return
-        self._last_cleanup_ms = ts
 
         # 1) 清理超时未封口的大厅（不泄露任何账号数据）
-        expired_lobbies = self._conn.execute(
-            "SELECT dorm_id FROM dorms WHERE status = 'LOBBY' AND lobby_expires_at_ms <= ?",
+        self._conn.execute(
+            "DELETE FROM dorms WHERE status = 'LOBBY' AND lobby_expires_at_ms <= ?",
             (ts,),
-        ).fetchall()
-        for row in expired_lobbies:
-            self._conn.execute("DELETE FROM dorms WHERE dorm_id = ?", (row["dorm_id"],))
+        )
 
-        # 2) 超时入寝申请置为 EXPIRED，并清空其 join_votes 中遗留的密钥信封密文
-        expired_reqs = self._conn.execute(
-            "SELECT request_id FROM join_requests WHERE status = 'PENDING' AND expires_at_ms <= ?",
+        # 2) 超时入寝申请清空 join_votes 中遗留的密钥信封密文，并将申请置为 EXPIRED（单语句 O(1) 参数，避免 IN 上限）
+        self._conn.execute(
+            """
+            UPDATE join_votes
+            SET ephemeral_public_key_b64 = NULL, iv_b64 = NULL, ciphertext_b64 = NULL
+            WHERE request_id IN (
+                SELECT request_id FROM join_requests
+                WHERE status = 'PENDING' AND expires_at_ms <= ?
+            )
+            """,
             (ts,),
-        ).fetchall()
-        if expired_reqs:
-            req_ids = [r["request_id"] for r in expired_reqs]
-            placeholders = ",".join("?" for _ in req_ids)
-            self._conn.execute(
-                f"UPDATE join_requests SET status = 'EXPIRED', resolved_at_ms = ? WHERE request_id IN ({placeholders})",
-                (ts, *req_ids),
-            )
-            self._conn.execute(
-                f"""
-                UPDATE join_votes
-                SET ephemeral_public_key_b64 = NULL, iv_b64 = NULL, ciphertext_b64 = NULL
-                WHERE request_id IN ({placeholders})
-                """,
-                req_ids,
-            )
+        )
+        self._conn.execute(
+            """
+            UPDATE join_requests
+            SET status = 'EXPIRED', resolved_at_ms = ?
+            WHERE status = 'PENDING' AND expires_at_ms <= ?
+            """,
+            (ts, ts),
+        )
 
         # 3) 超时踢人提案置为 EXPIRED
         self._conn.execute(
@@ -673,8 +697,9 @@ class DormStore:
         )
 
         # 4) 定期物理清理超过保留期的终结历史记录，避免 SQLite 表无限增长
+        ran_purge = False
         if (ts - self._last_purge_ms) >= PURGE_INTERVAL_MS:
-            self._last_purge_ms = ts
+            ran_purge = True
             purge_cutoff = ts - PURGE_RETENTION_MS
             self._conn.execute(
                 "DELETE FROM invites WHERE (is_revoked = 1 OR expires_at_ms <= ?) AND expires_at_ms <= ?",
@@ -688,6 +713,13 @@ class DormStore:
                 "DELETE FROM kick_proposals WHERE status != 'PENDING' AND COALESCE(resolved_at_ms, expires_at_ms) <= ?",
                 (purge_cutoff,),
             )
+
+        if standalone_commit and self._conn.in_transaction:
+            # 独立提交清理结果，防止调用方后续抛 ApiError 回滚导致清理丢失与内存节流时间戳脱节
+            self._conn.commit()
+        self._last_cleanup_ms = ts
+        if ran_purge:
+            self._last_purge_ms = ts
 
     def _append_event_locked(self, dorm_id: str, event_type: str, summary: str, ts: int) -> None:
         self._conn.execute(
@@ -863,20 +895,28 @@ class DormStore:
             raise ApiError(400, "INVALID_LOBBY_CODE", "请输入 6 位数字建寝码")
         clean_member_id = _clean_text(member_id, "X-Member-Id", 128)
         ts = now_ms()
+        clean_auth_secret = _clean_text(auth_secret, "X-Member-Secret", 256)
+        if len(clean_auth_secret) < MIN_AUTH_SECRET_LEN:
+            raise ApiError(400, "INVALID_PARAM", f"X-Member-Secret 长度不能少于 {MIN_AUTH_SECRET_LEN} 位")
+        _validate_p256_public_key_b64(public_key_b64, "publicKeyB64")
+        _clean_text(display_name, "displayName", 64)
+        _clean_text(masked_phone, "maskedPhone", 32)
         with self._lock, self._conn:
             self._cleanup_expired_locked(ts)
             existing_identity = self._conn.execute(
-                "SELECT 1 FROM identities WHERE member_id = ?",
+                "SELECT auth_secret_hash FROM identities WHERE member_id = ?",
                 (clean_member_id,),
             ).fetchone()
-            if existing_identity is None:
-                # 未注册设备：先校验建寝码有效再落库注册，防止无效探测污染 identities 表
+            # 未注册或口令错误时统一先校验建寝码有效，避免污染 identities 表或通过 404 vs 401 枚举 member_id
+            if existing_identity is None or not verify_auth_secret(existing_identity["auth_secret_hash"], clean_auth_secret):
                 dorm = self._conn.execute(
                     "SELECT * FROM dorms WHERE status = 'LOBBY' AND lobby_code = ? AND lobby_expires_at_ms > ?",
                     (lobby_code, ts),
                 ).fetchone()
                 if dorm is None:
                     raise ApiError(404, "LOBBY_NOT_FOUND", "建寝码无效或已过期")
+                if existing_identity is not None:
+                    raise ApiError(401, "UNAUTHORIZED", UNIFIED_AUTH_ERROR_MSG)
                 count = self._conn.execute(
                     "SELECT COUNT(*) AS c FROM dorm_members WHERE dorm_id = ?",
                     (dorm["dorm_id"],),
@@ -885,7 +925,7 @@ class DormStore:
                     raise ApiError(409, "DORM_FULL", "该寝室人数已满")
             identity = self._authenticate_locked(
                 clean_member_id,
-                auth_secret,
+                clean_auth_secret,
                 ts,
                 allow_register=True,
                 public_key_b64=public_key_b64,
@@ -1257,16 +1297,24 @@ class DormStore:
         dorm_id = _clean_text(dorm_id, "dormId", 128)
         invite_token = _clean_text(invite_token, "inviteToken", 128)
         clean_member_id = _clean_text(member_id, "X-Member-Id", 128)
+        clean_auth_secret = _clean_text(auth_secret, "X-Member-Secret", 256)
+        if len(clean_auth_secret) < MIN_AUTH_SECRET_LEN:
+            raise ApiError(400, "INVALID_PARAM", f"X-Member-Secret 长度不能少于 {MIN_AUTH_SECRET_LEN} 位")
+        _validate_p256_public_key_b64(public_key_b64, "publicKeyB64")
+        _clean_text(display_name, "displayName", 64)
+        _clean_text(masked_phone, "maskedPhone", 32)
         ts = now_ms()
         with self._lock, self._conn:
             self._cleanup_expired_locked(ts)
             existing_identity = self._conn.execute(
-                "SELECT 1 FROM identities WHERE member_id = ?",
+                "SELECT auth_secret_hash FROM identities WHERE member_id = ?",
                 (clean_member_id,),
             ).fetchone()
-            if existing_identity is None:
-                # 未注册设备：先校验邀请码、人数上限与待审配额，避免无效探测污染 identities 表
+            # 未注册或口令错误时统一先校验邀请码，避免污染 identities 表或通过 404 vs 401 枚举 member_id
+            if existing_identity is None or not verify_auth_secret(existing_identity["auth_secret_hash"], clean_auth_secret):
                 dorm, _invite = self._validate_invite_locked(dorm_id, invite_token, ts)
+                if existing_identity is not None:
+                    raise ApiError(401, "UNAUTHORIZED", UNIFIED_AUTH_ERROR_MSG)
                 active_count = self._conn.execute(
                     "SELECT COUNT(*) AS c FROM dorm_members WHERE dorm_id = ? AND status = 'ACTIVE'",
                     (dorm["dorm_id"],),
@@ -1281,7 +1329,7 @@ class DormStore:
                     raise ApiError(429, "TOO_MANY_PENDING_REQUESTS", "该寝室待审批申请已达上限，请等待室友处理后再试")
             identity = self._authenticate_locked(
                 clean_member_id,
-                auth_secret,
+                clean_auth_secret,
                 ts,
                 allow_register=True,
                 public_key_b64=public_key_b64,
@@ -2190,7 +2238,7 @@ class DormStore:
 
         if membership is not None and membership["dorm_status"] == "LOBBY" and (membership["lobby_expires_at_ms"] or 0) <= ts:
             # 即时清理刚过期的大厅，避免节流窗口内向客户端返回过期 LOBBY 状态
-            self._cleanup_expired_locked(ts, force=True)
+            self._cleanup_expired_locked(ts, force=True, standalone_commit=False)
             membership = None
 
         if membership is not None:
@@ -2537,15 +2585,28 @@ class DormHttpServer(ThreadingHTTPServer):
         self.app_token = app_token
         self.request_timeout = request_timeout
         self.trusted_proxies = _parse_trusted_proxies(trusted_proxies)
+        self.shutting_down = False
         self.general_limiter = SlidingWindowRateLimiter(rate_limit_per_min)
         self.code_fail_limiter = SlidingWindowRateLimiter(code_fail_limit_per_min)
         self.lobby_create_limiter = SlidingWindowRateLimiter(lobby_create_limit_per_min)
         self.register_limiter = SlidingWindowRateLimiter(register_limit_per_min)
         self._worker_sem = threading.BoundedSemaphore(max(1, max_workers))
 
+    def server_bind(self) -> None:
+        # 避免 HTTPServer.server_bind() 调用 socket.getfqdn() 在受限地址族沙箱下阻塞或探测 AF_UNIX
+        socketserver.TCPServer.server_bind(self)
+        host, port = self.server_address[:2]
+        self.server_name = str(host)
+        self.server_port = port
+
+    def shutdown(self) -> None:
+        self.shutting_down = True
+        super().shutdown()
+
     def process_request(self, request: Any, client_address: Any) -> None:
-        if not self._worker_sem.acquire(blocking=False):
-            sys.stderr.write(f"[WARN] concurrent worker limit reached, dropping {client_address[0]}\n")
+        if self.shutting_down or not self._worker_sem.acquire(blocking=False):
+            if not self.shutting_down:
+                sys.stderr.write(f"[WARN] concurrent worker limit reached, dropping {client_address[0]}\n")
             self.shutdown_request(request)
             return
         try:
@@ -2556,17 +2617,34 @@ class DormHttpServer(ThreadingHTTPServer):
             raise
 
     def process_request_thread(self, request: Any, client_address: Any) -> None:
+        handed_off = False
         try:
-            request.settimeout(self.request_timeout)
-            if isinstance(request, ssl.SSLSocket):
-                try:
+            try:
+                request.settimeout(self.request_timeout)
+                if isinstance(request, ssl.SSLSocket):
                     request.do_handshake()
-                except (ssl.SSLError, TimeoutError, OSError):
-                    self.shutdown_request(request)
-                    return
+            except BaseException:
+                self.shutdown_request(request)
+                if not isinstance(sys.exc_info()[1], (ssl.SSLError, TimeoutError, OSError)):
+                    raise
+                return
+            handed_off = True
             super().process_request_thread(request, client_address)
         finally:
+            if not handed_off:
+                # 已由上方 except 关闭；正常路径由 super().process_request_thread 负责关闭
+                pass
             self._worker_sem.release()
+
+
+def _canonicalize_ip(ip_str: str) -> tuple[ipaddress.IPv4Address | ipaddress.IPv6Address, str] | None:
+    try:
+        ip_obj = ipaddress.ip_address(ip_str.strip())
+    except ValueError:
+        return None
+    if isinstance(ip_obj, ipaddress.IPv6Address) and ip_obj.ipv4_mapped is not None:
+        ip_obj = ip_obj.ipv4_mapped
+    return ip_obj, str(ip_obj)
 
 
 class DormRequestHandler(BaseHTTPRequestHandler):
@@ -2576,7 +2654,19 @@ class DormRequestHandler(BaseHTTPRequestHandler):
 
     def setup(self) -> None:
         self.timeout = self.server.request_timeout
+        self._requests_handled = 0
+        self.headers = None  # type: ignore[assignment]
         super().setup()
+
+    def handle_one_request(self) -> None:
+        self.headers = None  # type: ignore[assignment]
+        self._requests_handled = getattr(self, "_requests_handled", 0) + 1
+        try:
+            super().handle_one_request()
+        finally:
+            if self.server.shutting_down or self._requests_handled >= MAX_KEEPALIVE_REQUESTS:
+                self.close_connection = True
+            self.headers = None  # type: ignore[assignment]
 
     def version_string(self) -> str:
         return "StarSign-Dorm"
@@ -2588,34 +2678,42 @@ class DormRequestHandler(BaseHTTPRequestHandler):
     def _is_trusted_proxy(self, ip_str: str) -> bool:
         if not self.server.trusted_proxies:
             return False
-        try:
-            ip_obj = ipaddress.ip_address(ip_str)
-        except ValueError:
+        parsed = _canonicalize_ip(ip_str)
+        if parsed is None:
             return False
+        ip_obj, _ = parsed
         return any(ip_obj in net for net in self.server.trusted_proxies)
 
     def _get_client_ip(self) -> str:
-        peer_ip = self.client_address[0]
+        raw_peer = self.client_address[0]
+        parsed_peer = _canonicalize_ip(raw_peer)
+        peer_ip = parsed_peer[1] if parsed_peer is not None else raw_peer
         if not self._is_trusted_proxy(peer_ip):
             return peer_ip
-        xff = self.headers.get("X-Forwarded-For", "")
-        if xff:
-            hops = [part.strip() for part in xff.split(",") if part.strip()]
-            # 从右向左取第一个非受信任代理的合法 IP，防止客户端在 XFF 左侧伪造地址
+        headers = getattr(self, "headers", None)
+        if headers is None:
+            return peer_ip
+        xff_values = headers.get_all("X-Forwarded-For") or []
+        if xff_values:
+            hops: list[str] = []
+            for header_val in xff_values:
+                for part in header_val.split(","):
+                    cleaned = part.strip()
+                    if cleaned:
+                        hops.append(cleaned)
+            # 合并所有 X-Forwarded-For 头后从右向左取首个非受信任代理的规范化 IP，防多头与左侧伪造绕过
             for candidate in reversed(hops):
-                try:
-                    ipaddress.ip_address(candidate)
-                except ValueError:
+                parsed = _canonicalize_ip(candidate)
+                if parsed is None:
                     continue
-                if not self._is_trusted_proxy(candidate):
-                    return candidate
-        x_real = (self.headers.get("X-Real-IP") or "").strip()
+                _, canonical = parsed
+                if not self._is_trusted_proxy(canonical):
+                    return canonical
+        x_real = (headers.get("X-Real-IP") or "").strip()
         if x_real:
-            try:
-                ipaddress.ip_address(x_real)
-                return x_real
-            except ValueError:
-                pass
+            parsed_real = _canonicalize_ip(x_real)
+            if parsed_real is not None:
+                return parsed_real[1]
         return peer_ip
 
     def _send_json(
@@ -2627,21 +2725,26 @@ class DormRequestHandler(BaseHTTPRequestHandler):
         send_body: bool = True,
     ) -> None:
         raw = json.dumps(body, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
-        self.send_response(status)
-        self.send_header("Content-Type", "application/json; charset=utf-8")
-        self.send_header("Content-Length", str(len(raw)))
-        self.send_header("Cache-Control", "no-store")
-        if extra_headers:
-            for key, value in extra_headers.items():
-                self.send_header(key, value)
-        if self.close_connection:
-            self.send_header("Connection", "close")
-        self.end_headers()
-        if send_body:
-            self.wfile.write(raw)
+        if self.server.shutting_down or getattr(self, "_requests_handled", 0) >= MAX_KEEPALIVE_REQUESTS:
+            self.close_connection = True
+        try:
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(raw)))
+            self.send_header("Cache-Control", "no-store")
+            if extra_headers:
+                for key, value in extra_headers.items():
+                    self.send_header(key, value)
+            if self.close_connection:
+                self.send_header("Connection", "close")
+            self.end_headers()
+            if send_body:
+                self.wfile.write(raw)
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, TimeoutError, ssl.SSLError, OSError):
+            self.close_connection = True
 
-    def _read_json_body(self) -> dict[str, Any]:
-        # 显式拒绝 Transfer-Encoding（chunked 等）与重复 Content-Length，防 HTTP/1.1 请求走私
+    def _validate_request_framing(self, method: str) -> int:
+        """在鉴权与路由前统一校验 HTTP/1.1 帧头，防止 Keep-Alive 请求走私、超长数字 500 与 GET 夹带请求体。"""
         if self.headers.get_all("Transfer-Encoding"):
             self.close_connection = True
             raise ApiError(400, "UNSUPPORTED_TRANSFER_ENCODING", "不支持 Transfer-Encoding 分块传输")
@@ -2651,26 +2754,53 @@ class DormRequestHandler(BaseHTTPRequestHandler):
             self.close_connection = True
             raise ApiError(400, "INVALID_LENGTH", "不允许重复的 Content-Length 请求头")
         if not cl_headers:
-            return {}
+            return 0
 
         content_length_raw = cl_headers[0].strip()
-        if not _ASCII_DIGITS_RE.fullmatch(content_length_raw):
+        if not _ASCII_DIGITS_RE.fullmatch(content_length_raw) or len(content_length_raw) > 12:
             self.close_connection = True
             raise ApiError(400, "INVALID_LENGTH", "非法 Content-Length")
         content_length = int(content_length_raw)
+        if method == "GET" and content_length > 0:
+            self.close_connection = True
+            raise ApiError(400, "UNEXPECTED_BODY", "GET 请求不允许携带请求体")
         if content_length > MAX_BODY_BYTES:
             # 未读完超限 body 时必须关闭连接，避免残余字节污染 Keep-Alive 后续请求
             self.close_connection = True
             raise ApiError(413, "PAYLOAD_TOO_LARGE", "请求体体积超限")
+        return content_length
+
+    def _read_json_body(self, content_length: int) -> dict[str, Any]:
         if content_length == 0:
             return {}
 
-        raw = self.rfile.read(content_length)
-        if len(raw) != content_length:
+        # 为整个请求体读取设置单调总截止时间，防止 Slowloris 慢速滴流长期占用工作线程
+        deadline = time.monotonic() + self.server.request_timeout
+        chunks = bytearray()
+        read_fn = getattr(self.rfile, "read1", self.rfile.read)
+        try:
+            while len(chunks) < content_length:
+                remaining_sec = deadline - time.monotonic()
+                if remaining_sec <= 0:
+                    self.close_connection = True
+                    raise ApiError(408, "REQUEST_TIMEOUT", "请求体读取超时")
+                self.connection.settimeout(remaining_sec)
+                need = min(16384, content_length - len(chunks))
+                part = read_fn(need)
+                if not part:
+                    break
+                chunks.extend(part)
+        finally:
+            try:
+                self.connection.settimeout(self.server.request_timeout)
+            except OSError:
+                pass
+
+        if len(chunks) != content_length:
             self.close_connection = True
             raise ApiError(400, "INCOMPLETE_BODY", "请求体未完整接收")
         try:
-            data = json.loads(raw.decode("utf-8"))
+            data = json.loads(chunks.decode("utf-8"))
         except Exception:
             raise ApiError(400, "INVALID_JSON", "请求体不是有效 JSON")
         if not isinstance(data, dict):
@@ -2716,9 +2846,18 @@ class DormRequestHandler(BaseHTTPRequestHandler):
         )
 
     def _dispatch(self, method: str) -> None:
+        content_length = 0
+        body_consumed = False
         try:
-            parsed = urllib.parse.urlsplit(self.path)
+            try:
+                parsed = urllib.parse.urlsplit(self.path)
+            except ValueError:
+                self.close_connection = True
+                raise ApiError(400, "INVALID_URL", "非法请求路径")
             path = parsed.path.rstrip("/") or "/"
+
+            # 在任意早退路径（/health、401、429）之前先检查帧头，确保未消费 Body 时强制关连接
+            content_length = self._validate_request_framing(method)
 
             if method == "GET" and path == "/health":
                 self._send_json(200, {"ok": True, "service": "starsign-dorm-sync", "serverTimeMs": now_ms()})
@@ -2732,7 +2871,11 @@ class DormRequestHandler(BaseHTTPRequestHandler):
                 self._send_json(200, self.server.store.get_my_state(identity))
                 return
 
-            body = self._read_json_body() if method == "POST" else {}
+            if method == "POST":
+                body = self._read_json_body(content_length)
+                body_consumed = True
+            else:
+                body = {}
 
             if method == "POST" and path == "/v1/me/register":
                 identity = self._auth_member(body, allow_register=True, client_ip=client_ip)
@@ -2811,7 +2954,7 @@ class DormRequestHandler(BaseHTTPRequestHandler):
 
             # /v1/requests/{requestId}/cancel
             if method == "POST" and len(parts) == 4 and parts[0] == "v1" and parts[1] == "requests" and parts[3] == "cancel":
-                identity = self._auth_member(body, allow_register=False)
+                identity = self._auth_member(allow_register=False)
                 res = self.server.store.cancel_join_request(identity, parts[2])
                 self._send_json(200, res)
                 return
@@ -2822,17 +2965,17 @@ class DormRequestHandler(BaseHTTPRequestHandler):
                 sub = parts[3:]
 
                 if method == "POST" and sub == ["lobby", "kick"]:
-                    identity = self._auth_member(body, allow_register=False)
+                    identity = self._auth_member(allow_register=False)
                     self._send_json(200, self.server.store.lobby_kick(identity, dorm_id, body.get("targetMemberId")))
                     return
 
                 if method == "POST" and sub == ["lobby", "leave"]:
-                    identity = self._auth_member(body, allow_register=False)
+                    identity = self._auth_member(allow_register=False)
                     self._send_json(200, self.server.store.leave_or_cancel_lobby(identity, dorm_id))
                     return
 
                 if method == "POST" and sub == ["lobby", "seal"]:
-                    identity = self._auth_member(body, allow_register=False)
+                    identity = self._auth_member(allow_register=False)
                     res = self.server.store.seal_lobby(
                         identity,
                         dorm_id=dorm_id,
@@ -2845,18 +2988,18 @@ class DormRequestHandler(BaseHTTPRequestHandler):
                     return
 
                 if method == "POST" and sub == ["invite"]:
-                    identity = self._auth_member(body, allow_register=False)
+                    identity = self._auth_member(allow_register=False)
                     res = self.server.store.create_invite(identity, dorm_id, body.get("ttlMinutes", 15))
                     self._send_json(200, res)
                     return
 
                 if method == "POST" and sub == ["invite", "revoke"]:
-                    identity = self._auth_member(body, allow_register=False)
+                    identity = self._auth_member(allow_register=False)
                     self._send_json(200, self.server.store.revoke_invites(identity, dorm_id))
                     return
 
                 if method == "POST" and len(sub) == 3 and sub[0] == "requests" and sub[2] == "vote":
-                    identity = self._auth_member(body, allow_register=False)
+                    identity = self._auth_member(allow_register=False)
                     res = self.server.store.vote_join_request(
                         identity,
                         dorm_id=dorm_id,
@@ -2869,7 +3012,7 @@ class DormRequestHandler(BaseHTTPRequestHandler):
                     return
 
                 if method == "POST" and sub == ["payload"]:
-                    identity = self._auth_member(body, allow_register=False)
+                    identity = self._auth_member(allow_register=False)
                     res = self.server.store.upsert_payload(
                         identity,
                         dorm_id=dorm_id,
@@ -2881,7 +3024,7 @@ class DormRequestHandler(BaseHTTPRequestHandler):
                     return
 
                 if method == "POST" and sub == ["settings"]:
-                    identity = self._auth_member(body, allow_register=False)
+                    identity = self._auth_member(allow_register=False)
                     res = self.server.store.update_settings(
                         identity,
                         dorm_id=dorm_id,
@@ -2893,12 +3036,12 @@ class DormRequestHandler(BaseHTTPRequestHandler):
                     return
 
                 if method == "POST" and sub == ["leave"]:
-                    identity = self._auth_member(body, allow_register=False)
+                    identity = self._auth_member(allow_register=False)
                     self._send_json(200, self.server.store.leave_dorm(identity, dorm_id))
                     return
 
                 if method == "POST" and sub == ["kicks"]:
-                    identity = self._auth_member(body, allow_register=False)
+                    identity = self._auth_member(allow_register=False)
                     res = self.server.store.create_kick_proposal(
                         identity,
                         dorm_id=dorm_id,
@@ -2909,7 +3052,7 @@ class DormRequestHandler(BaseHTTPRequestHandler):
                     return
 
                 if method == "POST" and len(sub) == 3 and sub[0] == "kicks" and sub[2] == "vote":
-                    identity = self._auth_member(body, allow_register=False)
+                    identity = self._auth_member(allow_register=False)
                     res = self.server.store.vote_kick_proposal(
                         identity,
                         dorm_id=dorm_id,
@@ -2920,7 +3063,7 @@ class DormRequestHandler(BaseHTTPRequestHandler):
                     return
 
                 if method == "POST" and sub == ["keys", "rotate"]:
-                    identity = self._auth_member(body, allow_register=False)
+                    identity = self._auth_member(allow_register=False)
                     res = self.server.store.rotate_room_key(
                         identity,
                         dorm_id=dorm_id,
@@ -2934,8 +3077,10 @@ class DormRequestHandler(BaseHTTPRequestHandler):
 
             raise ApiError(404, "NOT_FOUND", "接口不存在")
         except ApiError as err:
+            if content_length > 0 and not body_consumed:
+                self.close_connection = True
             self._send_json(err.status, {"error": err.code, "message": err.message})
-        except (BrokenPipeError, ConnectionResetError, TimeoutError):
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, TimeoutError, ssl.SSLError):
             self.close_connection = True
         except Exception as exc:
             sys.stderr.write(f"[ERROR] unhandled exception: {exc!r}\n")
@@ -2957,20 +3102,14 @@ class DormRequestHandler(BaseHTTPRequestHandler):
     def do_POST(self) -> None:
         self._dispatch("POST")
 
-    def do_PUT(self) -> None:
-        self._method_not_allowed()
-
-    def do_DELETE(self) -> None:
-        self._method_not_allowed()
-
-    def do_PATCH(self) -> None:
-        self._method_not_allowed()
-
-    def do_OPTIONS(self) -> None:
-        self._method_not_allowed()
-
     def do_HEAD(self) -> None:
         self._method_not_allowed(send_body=False)
+
+    def __getattr__(self, name: str) -> Any:
+        # 拦截 PUT/DELETE/PATCH/OPTIONS/TRACE/PROPFIND 等全部非常规方法，统一返回 JSON 405 而非 HTML 501
+        if name.startswith("do_"):
+            return self._method_not_allowed
+        raise AttributeError(name)
 
 
 def build_tls_context(cert_path: str, key_path: str) -> ssl.SSLContext:
@@ -3010,12 +3149,29 @@ def main() -> None:
         ssl_context=ssl_ctx,
     )
 
-    shutdown_started = threading.Event()
+    # 使用独立管道 + 守护监听线程响应 SIGTERM/SIGINT，避免信号处理器内直接拿锁或建线程导致重入死锁
+    wake_r, wake_w = os.pipe()
+    shutdown_triggered = False
+
+    def _shutdown_watcher() -> None:
+        try:
+            sig = os.read(wake_r, 1)
+            if sig == b"s":
+                httpd.shutdown()
+        except OSError:
+            pass
+
+    watcher_thread = threading.Thread(target=_shutdown_watcher, daemon=True)
+    watcher_thread.start()
 
     def _shutdown(_signum: int, _frame: Any) -> None:
-        if not shutdown_started.is_set():
-            shutdown_started.set()
-            threading.Thread(target=httpd.shutdown, daemon=True).start()
+        nonlocal shutdown_triggered
+        if not shutdown_triggered:
+            shutdown_triggered = True
+            try:
+                os.write(wake_w, b"s")
+            except OSError:
+                pass
 
     signal.signal(signal.SIGTERM, _shutdown)
     signal.signal(signal.SIGINT, _shutdown)
@@ -3024,8 +3180,17 @@ def main() -> None:
     try:
         httpd.serve_forever()
     finally:
+        try:
+            os.write(wake_w, b"q")
+        except OSError:
+            pass
         httpd.server_close()
         store.close()
+        for fd in (wake_r, wake_w):
+            try:
+                os.close(fd)
+            except OSError:
+                pass
 
 
 if __name__ == "__main__":

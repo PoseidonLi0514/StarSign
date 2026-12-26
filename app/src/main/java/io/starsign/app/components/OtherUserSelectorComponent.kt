@@ -301,10 +301,12 @@ fun OtherUserSelectorComponent(
 
         @OnlyAppDevelopedMode if (isDevelopedMode && faceRecognitionData != null && inspectingFaceImagePhoneNumber != null) {
             val phoneNumber = inspectingFaceImagePhoneNumber!!
+            val isDormUser = signUserList.any { it.phoneNumber == phoneNumber && it.isFromDorm }
+            val displayPhone = if (isDormUser) DormCrypto.maskPhoneNumber(phoneNumber) else phoneNumber
             SnackbarAlertDialog(onDismissRequest = {
                 inspectingFaceImagePhoneNumber = null
             }, title = {
-                Text("用户 $phoneNumber 的人脸识别照片")
+                Text("用户 $displayPhone 的人脸识别照片")
             }, text = { localSnackbarHost ->
                 LazyRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
