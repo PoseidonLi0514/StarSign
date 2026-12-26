@@ -41,6 +41,36 @@ message ChaoxingSignFakerDataStore{
   map<uint32, ChaoxingLocation> classSelectedLocation = 32;
   repeated ChaoxingIMGroupClass imGroupClassIds = 33;
   uint64 lastUpdateIMGroupClassTimestamp = 34;
+  DormLocalState dormState = 35;
+}
+
+message DormLocalState{
+  string memberId = 1;
+  string authSecret = 2;
+  string ecPublicKeyB64 = 3;
+  string ecPrivateKeyB64 = 4;
+  string dormId = 5;
+  string dormName = 6;
+  string membershipStatus = 7;
+  uint32 keyVersion = 8;
+  string roomKeyB64 = 9;
+  uint32 managedTagId = 10;
+  repeated string syncedPhoneNumbers = 11;
+  repeated string selectedFaceObjectIds = 12;
+  bool isAttachFacePhotos = 13;
+  bool isFacePreferenceInitialized = 14;
+  string lastSyncedPayloadHash = 15;
+  uint64 lastSyncTimestamp = 16;
+  string pendingRequestId = 17;
+  string lobbyCode = 18;
+  uint64 lobbyExpiresAtMs = 19;
+  uint32 maxMembers = 20;
+  bool isLocked = 21;
+  string role = 22;
+  string ownerPhoneNumber = 23;
+  map<string, uint64> syncedMemberPayloadVersions = 24;
+  uint32 lastKeyVersionSynced = 25;
+  map<string, string> syncedMemberPhones = 26;
 }
 
 message ChaoxingIMGroupClass{
@@ -172,6 +202,8 @@ message ChaoxingOtherUserSession{
   optional string uniqueId = 13;
   optional string deviceModel = 14;
   bool isEnhancedDeviceInformation = 15;
+  bool isFromDorm = 16;
+  string dormId = 17;
 }
 
 message HttpCookie{

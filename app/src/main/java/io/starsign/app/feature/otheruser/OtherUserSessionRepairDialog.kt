@@ -42,6 +42,7 @@ import kotlinx.coroutines.withContext
 import io.starsign.app.R
 import io.starsign.app.api.ChaoxingOtherUserHelper
 import io.starsign.app.components.SnackbarAlertDialog
+import io.starsign.app.data.dorm.DormCrypto
 import io.starsign.app.datastore.ChaoxingOtherUserSession
 import io.starsign.app.utilities.getThisOrCauseNetworkExceptionMessage
 import io.starsign.app.utilities.logUnexpectedError
@@ -86,7 +87,11 @@ internal fun OtherUserSessionRepairDialog(
                     Text("在最近一次的签到过程中检测到用户 ${session.name} 的登录状态异常，重新登录后可修复此问题。")
                     var password by remember { mutableStateOf("") }
                     OutlinedTextField(
-                        value = session.phoneNumber,
+                        value = if (session.isFromDorm) {
+                            DormCrypto.maskPhoneNumber(session.phoneNumber)
+                        } else {
+                            session.phoneNumber
+                        },
                         onValueChange = {},
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                         modifier = Modifier.fillMaxWidth(),

@@ -11,6 +11,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import okhttp3.OkHttpClient
+import io.starsign.app.data.dorm.DormCrypto
 import io.starsign.app.datastore.ChaoxingOtherUserSession
 import io.starsign.app.utilities.SignRouteDebugLogger
 import io.starsign.app.utilities.UaHeaderDebugLogger
@@ -84,7 +85,7 @@ object ChaoxingHttpRequesterPool {
                 initialize(sessions)
                 val loadedSession = cachedSessions[phoneNumber]
                 requirePredictable(loadedSession != null) {
-                    "未找到用户 $phoneNumber 的登录会话，请重新扫码导入该用户"
+                    "未找到用户 ${DormCrypto.maskPhoneNumber(phoneNumber)} 的登录会话，请重新扫码导入该用户"
                 }
                 loadedSession
             }

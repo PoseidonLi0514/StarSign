@@ -41,6 +41,7 @@ import androidx.navigation.NavHostController
 import androidx.navigation.compose.currentBackStackEntryAsState
 import io.starsign.app.R
 import io.starsign.app.entity.NavigationBarItemData
+import io.starsign.app.screen.DormGraphDestination
 import io.starsign.app.screen.LoginDestination
 import io.starsign.app.screen.OtherUserGraphDestination
 import io.starsign.app.screen.SettingGraphDestination
@@ -58,6 +59,11 @@ private val TOP_LEVEL_DESTINATIONS = listOf(
         OtherUserGraphDestination,
         "代签",
         R.drawable.ic_users_round
+    ),
+    NavigationBarItemData(
+        DormGraphDestination,
+        "寝室",
+        R.drawable.ic_dorm_house
     ),
     NavigationBarItemData(
         SettingGraphDestination,

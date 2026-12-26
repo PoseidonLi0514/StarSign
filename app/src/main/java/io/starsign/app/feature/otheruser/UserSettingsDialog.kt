@@ -302,51 +302,61 @@ internal fun UserSettingsDialog(
                     }
                     item {
                         Spacer(modifier = Modifier.height(12.dp))
-                        CollapsibleSettingsSection(
-                            title = "分享此代签用户",
-                            expanded = isShareOtherUserExpanded,
-                            enabled = !isSavingDatastore,
-                            onToggle = {
-                                hapticFeedback.performHapticFeedback(HapticFeedbackType.ContextClick)
-                                isShareOtherUserExpanded = !isShareOtherUserExpanded
-                            }
-                        ) {
-                            Column(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalAlignment = Alignment.CenterHorizontally
+                        if (user.isFromDorm) {
+                            Text(
+                                "该账号通过寝室自动同步，为保护室友账号安全，不支持二次分享导出。",
+                                fontSize = 12.sp,
+                                lineHeight = 16.sp,
+                                color = Color.Gray,
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 6.dp)
+                            )
+                        } else {
+                            CollapsibleSettingsSection(
+                                title = "分享此代签用户",
+                                expanded = isShareOtherUserExpanded,
+                                enabled = !isSavingDatastore,
+                                onToggle = {
+                                    hapticFeedback.performHapticFeedback(HapticFeedbackType.ContextClick)
+                                    isShareOtherUserExpanded = !isShareOtherUserExpanded
+                                }
                             ) {
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .aspectRatio(1f)
-                                        .border(
-                                            BorderStroke(
-                                                2.dp,
-                                                MaterialTheme.colorScheme.primary
-                                            ),
-                                            shape = RoundedCornerShape(9.dp)
-                                        )
-                                        .padding(9.dp),
-                                    contentAlignment = Alignment.Center
+                                Column(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalAlignment = Alignment.CenterHorizontally
                                 ) {
-                                    Crossfade(shareOtherUserQrCode) { v ->
-                                        if (v != null) {
-                                            Image(
-                                                bitmap = v.asImageBitmap(),
-                                                contentDescription = "QR Code",
-                                                modifier = Modifier.fillMaxSize()
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .aspectRatio(1f)
+                                            .border(
+                                                BorderStroke(
+                                                    2.dp,
+                                                    MaterialTheme.colorScheme.primary
+                                                ),
+                                                shape = RoundedCornerShape(9.dp)
                                             )
+                                            .padding(9.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Crossfade(shareOtherUserQrCode) { v ->
+                                            if (v != null) {
+                                                Image(
+                                                    bitmap = v.asImageBitmap(),
+                                                    contentDescription = "QR Code",
+                                                    modifier = Modifier.fillMaxSize()
+                                                )
+                                            }
                                         }
                                     }
+                                    Spacer(modifier = Modifier.height(4.dp))
+                                    Text(
+                                        "使用其他设备打开 StarSign 扫描二维码以添加该代签用户",
+                                        fontSize = 12.sp,
+                                        lineHeight = 14.sp,
+                                        textAlign = TextAlign.Center,
+                                        color = Color.Gray
+                                    )
                                 }
-                                Spacer(modifier = Modifier.height(4.dp))
-                                Text(
-                                    "使用其他设备打开 StarSign 扫描二维码以添加该代签用户",
-                                    fontSize = 12.sp,
-                                    lineHeight = 14.sp,
-                                    textAlign = TextAlign.Center,
-                                    color = Color.Gray
-                                )
                             }
                         }
                     }
@@ -364,7 +374,15 @@ internal fun UserSettingsDialog(
             onDismissRequest = { if (!isSavingDatastore) child = null },
             icon = { Icon(painterResource(R.drawable.ic_delete), null, Modifier.size(40.dp), Color.Red) },
             title = { Text("删除用户") },
-            text = { Text("确定要删除此用户吗？此操作不可撤销。") },
+            text = {
+                Text(
+                    if (user.isFromDorm) {
+                        "确定要删除此寝室同步成员吗？删除后仅从本地代签列表暂时移除，下次寝室同步时会自动恢复；如需彻底解除同步，请前往“寝室”页退出寝室。"
+                    } else {
+                        "确定要删除此用户吗？此操作不可撤销。"
+                    }
+                )
+            },
             confirmButton = {
                 val host = LocalSnackbarHostState.current
                 Button(enabled = !isSavingDatastore, onClick = {

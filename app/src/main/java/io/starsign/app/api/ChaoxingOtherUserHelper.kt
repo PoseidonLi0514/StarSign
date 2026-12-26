@@ -297,10 +297,8 @@ object ChaoxingOtherUserHelper {
                         .coerceAtLeast(0)
                 var newImageCount = 0
 
-                sharedEntity.faceObjectIds
+                ChaoxingFaceHelper.sanitizeFaceObjectIds(sharedEntity.faceObjectIds)
                     .asSequence()
-                    .filter { it.isNotBlank() }
-                    .distinct()
                     .filter { objectId ->
                         val imageFile = ChaoxingFaceHelper.getFaceImageFile(context, objectId)
                         val hasUsableLocalImage =
@@ -326,12 +324,16 @@ object ChaoxingOtherUserHelper {
                     }
             }
 
-            if (existedSession != null && existedSession.password == sharedEntity.encryptedPassword.replace(
+            val isSessionHealthy = existedSession != null &&
+                !existedSession.isObsoleteSession &&
+                existedSession.cookiesCount > 0
+            if (isSessionHealthy && existedSession.password == sharedEntity.encryptedPassword.replace(
                     " ",
                     "+"
                 )
             ) {
-                val isFaceImagesUpToDate = sharedEntity.faceObjectIds.all { localObjectId ->
+                val sanitizedFaceIds = ChaoxingFaceHelper.sanitizeFaceObjectIds(sharedEntity.faceObjectIds)
+                val isFaceImagesUpToDate = sanitizedFaceIds.all { localObjectId ->
                     val existsInDataStore =
                         dataStore.faceRecognitionConfiguresMap[sharedEntity.phoneNumber]
                             ?.imagesList
@@ -474,6 +476,7 @@ object ChaoxingOtherUserHelper {
                     .setIsNotRandomizedDeviceCode(isNotRandomizedDeviceCode)
                     .setIsDeviceCodeDuplicatedSignBefore(isDeviceCodeDuplicatedSignBefore)
                     .setIsEnhancedDeviceInformation(isEnhancedDeviceInformation)
+                    .setIsObsoleteSession(false)
                     .clearCookies()
                     .addAllCookies(
                         tempOkHttpClient.cookieJar.loadForRequest(

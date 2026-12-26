@@ -40,6 +40,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.starsign.app.R
 import io.starsign.app.components.SnackbarAlertDialog
+import io.starsign.app.data.dorm.DormCrypto
 import io.starsign.app.datastore.OtherUserTagType
 import io.starsign.app.utilities.LocalSnackbarHostState
 import io.starsign.app.utilities.displaySnackbar
@@ -47,7 +48,12 @@ import io.starsign.app.utilities.snackbarReport
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
-internal data class TagMember(val id: String, val name: String, val tagIds: List<Int>)
+internal data class TagMember(
+    val id: String,
+    val name: String,
+    val tagIds: List<Int>,
+    val isFromDorm: Boolean = false
+)
 
 private data class TagDraft(
     val name: String = "",
@@ -234,7 +240,8 @@ private fun TagMembersDialog(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Checkbox(checked, onCheckedChange = null, enabled = !isSaving)
-                        Text("${user.name} (${user.id})", fontSize = 14.sp, lineHeight = 16.sp)
+                        val displayPhone = if (user.isFromDorm) DormCrypto.maskPhoneNumber(user.id) else user.id
+                        Text("${user.name} ($displayPhone)", fontSize = 14.sp, lineHeight = 16.sp)
                     }
                 }
             }

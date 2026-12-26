@@ -71,6 +71,17 @@ def logUploadEndpointB64 = Base64.encoder.encodeToString(logUploadEndpoint.getBy
 def logUploadTokenB64 = Base64.encoder.encodeToString(logUploadToken.getBytes("UTF-8"))
 def logUploadCertPemB64 = logCertPemBase64Env ?: Base64.encoder.encodeToString(logCertPem.getBytes("UTF-8"))
 
+// 寝室同步服务端配置同样仅从 local.properties / 环境变量读取并以 Base64 注入 BuildConfig，源码零明文
+def dormEndpoint = (readConfigValue("dorm.endpoint", ["DORM_ENDPOINT"]) ?: "").replaceAll("/+\$", "")
+def dormAppToken = readConfigValue("dorm.appToken", ["DORM_APP_TOKEN"]) ?: ""
+def dormCertPemBase64Env = (readConfigValue("dorm.certPemBase64", ["DORM_CERT_PEM_BASE64"]) ?: "").replaceAll("\\s+", "")
+def dormCertFilePath = readConfigValue("dorm.certFile", ["DORM_CERT_FILE"])
+def dormCertFile = dormCertFilePath ? rootProject.file(dormCertFilePath) : null
+def dormCertPem = (dormCertFile != null && dormCertFile.exists()) ? dormCertFile.getText("UTF-8").trim() : ""
+def dormEndpointB64 = Base64.encoder.encodeToString(dormEndpoint.getBytes("UTF-8"))
+def dormAppTokenB64 = Base64.encoder.encodeToString(dormAppToken.getBytes("UTF-8"))
+def dormCertPemB64 = dormCertPemBase64Env ?: Base64.encoder.encodeToString(dormCertPem.getBytes("UTF-8"))
+
 base {
     archivesName = "StarSign-v${appVersionName}-arm64-v8a"
 }
@@ -93,6 +104,9 @@ android {
         buildConfigField("String", "LOG_UPLOAD_ENDPOINT_B64", "\"${logUploadEndpointB64}\"")
         buildConfigField("String", "LOG_UPLOAD_TOKEN_B64", "\"${logUploadTokenB64}\"")
         buildConfigField("String", "LOG_UPLOAD_CERT_PEM_B64", "\"${logUploadCertPemB64}\"")
+        buildConfigField("String", "DORM_ENDPOINT_B64", "\"${dormEndpointB64}\"")
+        buildConfigField("String", "DORM_APP_TOKEN_B64", "\"${dormAppTokenB64}\"")
+        buildConfigField("String", "DORM_CERT_PEM_B64", "\"${dormCertPemB64}\"")
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         manifestPlaceholders = [

@@ -22,7 +22,8 @@ internal data class OtherUserRow(
     val isObsoleteSession: Boolean,
     val isNotRandomizedDeviceCode: Boolean,
     val isDeviceCodeDuplicatedSignBefore: Boolean,
-    val isEnhancedDeviceInformation: Boolean
+    val isEnhancedDeviceInformation: Boolean,
+    val isFromDorm: Boolean = false
 )
 
 internal sealed interface DialogState {
@@ -79,7 +80,8 @@ internal class OtherUserStateHolder {
                     isObsoleteSession = user.isObsoleteSession,
                     isNotRandomizedDeviceCode = user.isNotRandomizedDeviceCode,
                     isDeviceCodeDuplicatedSignBefore = user.isDeviceCodeDuplicatedSignBefore,
-                    isEnhancedDeviceInformation = user.isEnhancedDeviceInformation
+                    isEnhancedDeviceInformation = user.isEnhancedDeviceInformation,
+                    isFromDorm = user.isFromDorm
                 )
             )
         }

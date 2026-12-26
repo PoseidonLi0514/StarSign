@@ -275,7 +275,9 @@ fun OtherUserScreen(
     when (dialog) {
         DialogState.Tags -> TagEditorDialog(
             tags = uiState.tags,
-            users = uiState.rows.map { row -> TagMember(row.id, row.name, row.tags.map { it.id }) },
+            users = uiState.rows.map { row ->
+                TagMember(row.id, row.name, row.tags.map { it.id }, isFromDorm = row.isFromDorm)
+            },
             onDismiss = { page.dismiss(dialog) },
             onCreate = { name, color, ids -> tagRepository.add(name, color, ids) },
             onMove = { id, to -> tagRepository.move(id, to) },
@@ -326,15 +328,19 @@ fun OtherUserScreen(
                     SchoolChoices(loaded.userEntity.fidList, loaded.configuredFid)
                 },
                 onLoadPreview = {
-                    ChaoxingOtherUserHelper.generateQRCode(
-                        context,
-                        ChaoxingOtherUserSharedEntity(
-                            session.phoneNumber,
-                            session.password,
-                            session.name
-                        ),
-                        emptyList()
-                    )
+                    if (session.isFromDorm) {
+                        null
+                    } else {
+                        ChaoxingOtherUserHelper.generateQRCode(
+                            context,
+                            ChaoxingOtherUserSharedEntity(
+                                session.phoneNumber,
+                                session.password,
+                                session.name
+                            ),
+                            emptyList()
+                        )
+                    }
                 },
                 onSaveSchool = { fidToSave ->
                     val client = settingsClient

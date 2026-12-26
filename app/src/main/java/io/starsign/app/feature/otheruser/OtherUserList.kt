@@ -54,6 +54,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import io.starsign.app.R
+import io.starsign.app.data.dorm.DormCrypto
 import io.starsign.app.feature.otheruser.tags.tagColor
 import io.starsign.app.ui.theme.Orange
 import sh.calvin.reorderable.ReorderableColumn
@@ -176,12 +177,19 @@ private fun UserLabel(user: OtherUserRow, isDeviceBadgeHidden: Boolean) {
         user.isDeviceCodeDuplicatedSignBefore, user.isNotRandomizedDeviceCode, user.isEnhancedDeviceInformation
     )
     val secondary = if (isSystemInDarkTheme()) Color.Gray else Color.DarkGray
+    val displayId = if (user.isFromDorm) DormCrypto.maskPhoneNumber(user.id) else user.id
+    val primaryColor = MaterialTheme.colorScheme.primary
     Text(
         text = buildAnnotatedString {
             withStyle(SpanStyle(color = if (user.isObsoleteSession) Color(0xFFFCC307) else Color.Unspecified)) {
                 append(user.name)
             }
-            withStyle(SpanStyle(color = secondary, fontSize = 12.sp)) { append(" (${user.id})") }
+            withStyle(SpanStyle(color = secondary, fontSize = 12.sp)) { append(" ($displayId)") }
+            if (user.isFromDorm) {
+                withStyle(SpanStyle(color = primaryColor, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)) {
+                    append(" [寝室]")
+                }
+            }
             if (badge != null) appendInlineContent("deviceCodeStatus", "[设备码标识]")
         },
         inlineContent = if (badge == null) emptyMap() else mapOf(
