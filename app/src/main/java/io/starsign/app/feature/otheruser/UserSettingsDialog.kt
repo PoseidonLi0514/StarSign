@@ -374,7 +374,15 @@ internal fun UserSettingsDialog(
             onDismissRequest = { if (!isSavingDatastore) child = null },
             icon = { Icon(painterResource(R.drawable.ic_delete), null, Modifier.size(40.dp), Color.Red) },
             title = { Text("删除用户") },
-            text = { Text("确定要删除此用户吗？此操作不可撤销。") },
+            text = {
+                Text(
+                    if (user.isFromDorm) {
+                        "确定要删除此寝室同步成员吗？删除后仅从本地代签列表暂时移除，下次寝室同步时会自动恢复；如需彻底解除同步，请前往“寝室”页退出寝室。"
+                    } else {
+                        "确定要删除此用户吗？此操作不可撤销。"
+                    }
+                )
+            },
             confirmButton = {
                 val host = LocalSnackbarHostState.current
                 Button(enabled = !isSavingDatastore, onClick = {

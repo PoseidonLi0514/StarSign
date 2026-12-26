@@ -25,13 +25,15 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import io.starsign.app.BuildConfig
 import io.starsign.app.R
 import io.starsign.app.components.CommonCardTip
+import io.starsign.app.data.dorm.DormServerConfigStatus
 import io.starsign.app.ui.theme.Orange
 
 @Composable
 internal fun DormLandingSection(
-    isServerConfigured: Boolean,
+    serverConfigStatus: DormServerConfigStatus,
     isBusy: Boolean,
     errorMessage: String?,
     onCreateLobby: () -> Unit,
@@ -40,20 +42,37 @@ internal fun DormLandingSection(
     onPasteInvite: () -> Unit,
     onRetryRefresh: () -> Unit
 ) {
+    val isServerReady = serverConfigStatus == DormServerConfigStatus.READY
+
     Column(
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        if (!isServerConfigured) {
+        if (!isServerReady) {
+            val configTip = when (serverConfigStatus) {
+                DormServerConfigStatus.UNCONFIGURED -> if (BuildConfig.DEBUG) {
+                    "当前调试包未配置寝室同步服务端地址（local.properties 中需配置 dorm.endpoint），请参考 server/dorm-sync/README.md 完成部署与配置。"
+                } else {
+                    "当前安装包暂未启用寝室同步服务端，请联系发布者或管理员确认服务端配置。"
+                }
+
+                DormServerConfigStatus.MISCONFIGURED -> if (BuildConfig.DEBUG) {
+                    "寝室同步服务端地址或证书配置无效（仅支持 HTTPS 端点及合法 X.509 证书），请检查 local.properties 中的 dorm.* 配置。"
+                } else {
+                    "寝室同步服务端配置异常（地址或证书无效），请联系发布者检查更新。"
+                }
+
+                DormServerConfigStatus.READY -> ""
+            }
             CommonCardTip(
                 icon = R.drawable.ic_triangle_alert,
                 containerColor = Orange,
                 contentColor = Color.Black,
-                text = "当前安装包未配置寝室同步服务端地址（local.properties 中需配置 dorm.endpoint），请参考 server/dorm-sync/README.md 完成部署与配置。"
+                text = configTip
             )
         }
 
-        if (!errorMessage.isNullOrBlank()) {
+        if (isServerReady && !errorMessage.isNullOrBlank()) {
             Card(
                 colors = CardDefaults.cardColors(
                     containerColor = MaterialTheme.colorScheme.errorContainer
@@ -134,14 +153,14 @@ internal fun DormLandingSection(
                 ) {
                     Button(
                         onClick = onCreateLobby,
-                        enabled = isServerConfigured && !isBusy,
+                        enabled = isServerReady && !isBusy,
                         modifier = Modifier.weight(1f)
                     ) {
                         Text("创建寝室")
                     }
                     OutlinedButton(
                         onClick = onJoinByCode,
-                        enabled = isServerConfigured && !isBusy,
+                        enabled = isServerReady && !isBusy,
                         modifier = Modifier.weight(1f)
                     ) {
                         Text("输建寝码加入")
@@ -171,7 +190,7 @@ internal fun DormLandingSection(
                 ) {
                     Button(
                         onClick = onScanInvite,
-                        enabled = isServerConfigured && !isBusy,
+                        enabled = isServerReady && !isBusy,
                         modifier = Modifier.weight(1f)
                     ) {
                         Icon(painterResource(R.drawable.ic_scan_qr_code), null, Modifier.size(18.dp))
@@ -180,7 +199,7 @@ internal fun DormLandingSection(
                     }
                     OutlinedButton(
                         onClick = onPasteInvite,
-                        enabled = isServerConfigured && !isBusy,
+                        enabled = isServerReady && !isBusy,
                         modifier = Modifier.weight(1f)
                     ) {
                         Icon(painterResource(R.drawable.ic_link), null, Modifier.size(18.dp))

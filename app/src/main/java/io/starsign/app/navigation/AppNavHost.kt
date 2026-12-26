@@ -24,7 +24,7 @@ import io.starsign.app.screen.WelcomeDestination
 import io.starsign.app.screen.WelcomeScreen
 
 /**
- * 应用根导航宿主，统一装配三个业务子图以及欢迎页、登录页。
+ * 应用根导航宿主，统一装配四个业务子图以及欢迎页、登录页。
  */
 @Composable
 fun AppNavHost(

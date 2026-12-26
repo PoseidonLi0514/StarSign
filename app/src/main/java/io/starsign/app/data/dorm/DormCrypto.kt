@@ -1,13 +1,17 @@
 package io.starsign.app.data.dorm
 
 import io.starsign.app.utilities.requirePredictable
+import java.security.AlgorithmParameters
 import java.security.KeyFactory
 import java.security.KeyPairGenerator
 import java.security.MessageDigest
 import java.security.PrivateKey
 import java.security.PublicKey
 import java.security.SecureRandom
+import java.security.interfaces.ECPublicKey
 import java.security.spec.ECGenParameterSpec
+import java.security.spec.ECParameterSpec
+import java.security.spec.ECPoint
 import java.security.spec.PKCS8EncodedKeySpec
 import java.security.spec.X509EncodedKeySpec
 import java.util.Base64
@@ -32,6 +36,12 @@ internal object DormCrypto {
     private const val PAYLOAD_AAD_PREFIX = "starsign-dorm:v1"
 
     private val secureRandom = SecureRandom()
+
+    private val p256ParameterSpec: ECParameterSpec by lazy {
+        AlgorithmParameters.getInstance("EC").apply {
+            init(ECGenParameterSpec(EC_CURVE))
+        }.getParameterSpec(ECParameterSpec::class.java)
+    }
 
     data class EcKeyPairEncoded(
         val publicKeyB64: String,
@@ -63,8 +73,8 @@ internal object DormCrypto {
     }
 
     fun decodeRoomKey(roomKeyB64: String): ByteArray {
-        val decoded = runCatching { Base64.getDecoder().decode(roomKeyB64.trim()) }
-            .getOrElse { throw IllegalArgumentException("寝室密钥解码失败", it) }
+        val decoded = runCatching { Base64.getDecoder().decode(roomKeyB64.trim()) }.getOrNull()
+        requirePredictable(decoded != null) { "寝室密钥解码失败" }
         requirePredictable(decoded.size == AES_KEY_BYTES) { "寝室密钥长度异常" }
         return decoded
     }
@@ -193,13 +203,34 @@ internal object DormCrypto {
     private fun randomBytes(size: Int): ByteArray = ByteArray(size).also(secureRandom::nextBytes)
 
     private fun decodePublicKey(publicKeyB64: String): PublicKey {
-        val bytes = Base64.getDecoder().decode(publicKeyB64.trim())
-        return KeyFactory.getInstance("EC").generatePublic(X509EncodedKeySpec(bytes))
+        val bytes = runCatching { Base64.getDecoder().decode(publicKeyB64.trim()) }.getOrNull()
+        requirePredictable(bytes != null && bytes.isNotEmpty()) { "成员公钥 Base64 解码失败" }
+        val publicKey = runCatching {
+            KeyFactory.getInstance("EC").generatePublic(X509EncodedKeySpec(bytes))
+        }.getOrNull()
+        val ecKey = publicKey as? ECPublicKey
+        requirePredictable(ecKey != null && isSecp256r1Spec(ecKey.params) && ecKey.w != ECPoint.POINT_INFINITY) {
+            "成员公钥不是合法的 P-256（secp256r1）公钥"
+        }
+        return ecKey
+    }
+
+    private fun isSecp256r1Spec(params: ECParameterSpec): Boolean {
+        val expected = p256ParameterSpec
+        return params.curve == expected.curve &&
+            params.generator == expected.generator &&
+            params.order == expected.order &&
+            params.cofactor == expected.cofactor
     }
 
     private fun decodePrivateKey(privateKeyB64: String): PrivateKey {
-        val bytes = Base64.getDecoder().decode(privateKeyB64.trim())
-        return KeyFactory.getInstance("EC").generatePrivate(PKCS8EncodedKeySpec(bytes))
+        val bytes = runCatching { Base64.getDecoder().decode(privateKeyB64.trim()) }.getOrNull()
+        requirePredictable(bytes != null && bytes.isNotEmpty()) { "本地私钥解码失败" }
+        val privateKey = runCatching {
+            KeyFactory.getInstance("EC").generatePrivate(PKCS8EncodedKeySpec(bytes))
+        }.getOrNull()
+        requirePredictable(privateKey != null) { "本地私钥格式异常" }
+        return privateKey
     }
 
     private fun deriveEcdhSecret(privateKey: PrivateKey, publicKey: PublicKey): ByteArray {
@@ -262,6 +293,7 @@ internal object DormCrypto {
         aad: ByteArray
     ): ByteArray {
         val iv = Base64.getDecoder().decode(ivB64.trim())
+        requirePredictable(iv.size == GCM_IV_BYTES) { "加密 IV 长度非法" }
         val ciphertext = Base64.getDecoder().decode(ciphertextB64.trim())
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.DECRYPT_MODE, SecretKeySpec(key, "AES"), GCMParameterSpec(GCM_TAG_BITS, iv))

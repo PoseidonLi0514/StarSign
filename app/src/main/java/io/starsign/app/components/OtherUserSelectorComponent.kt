@@ -85,6 +85,7 @@ import io.starsign.app.api.ChaoxingAccountHelper
 import io.starsign.app.api.ChaoxingFaceHelper
 import io.starsign.app.api.ChaoxingHttpClient
 import io.starsign.app.api.ChaoxingOtherUserHelper.getSessionPuid
+import io.starsign.app.data.dorm.DormCrypto
 import io.starsign.app.datastore.ChaoxingOtherUserSession
 import io.starsign.app.datastore.OtherUserTagType
 import io.starsign.app.entity.ChaoxingSignResult
@@ -300,10 +301,12 @@ fun OtherUserSelectorComponent(
 
         @OnlyAppDevelopedMode if (isDevelopedMode && faceRecognitionData != null && inspectingFaceImagePhoneNumber != null) {
             val phoneNumber = inspectingFaceImagePhoneNumber!!
+            val isDormUser = signUserList.any { it.phoneNumber == phoneNumber && it.isFromDorm }
+            val displayPhone = if (isDormUser) DormCrypto.maskPhoneNumber(phoneNumber) else phoneNumber
             SnackbarAlertDialog(onDismissRequest = {
                 inspectingFaceImagePhoneNumber = null
             }, title = {
-                Text("用户 $phoneNumber 的人脸识别照片")
+                Text("用户 $displayPhone 的人脸识别照片")
             }, text = { localSnackbarHost ->
                 LazyRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -642,7 +645,9 @@ fun OtherUserSelectorComponent(
                         SelectionRow(
                             id = session?.phoneNumber,
                             title = session?.name ?: "给自己签到",
-                            subtitle = session?.phoneNumber ?: "${self.name} ($selfPhoneNumber)",
+                            subtitle = session?.let {
+                                if (it.isFromDorm) DormCrypto.maskPhoneNumber(it.phoneNumber) else it.phoneNumber
+                            } ?: "${self.name} ($selfPhoneNumber)",
                             isSelected = selected,
                             isSuccessful = status.isSuccess == true,
                             isObsolete = session != null && (session.isObsoleteSession || status.isObsoleteSession),

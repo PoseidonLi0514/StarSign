@@ -4,13 +4,26 @@ After=network.target
 
 [Service]
 Type=simple
+User=starsign-dorm
+Group=starsign-dorm
+UMask=0077
 EnvironmentFile=/etc/starsign-dorm-sync/env
-ExecStart=/usr/bin/python3 /opt/starsign-dorm-sync/dorm_server.py
+ExecStart=/usr/bin/python3 -B /opt/starsign-dorm-sync/dorm_server.py
 Restart=always
 RestartSec=3
 NoNewPrivileges=true
 PrivateTmp=true
+PrivateDevices=true
 ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+CapabilityBoundingSet=
+AmbientCapabilities=
+RestrictAddressFamilies=AF_INET AF_INET6
+MemoryMax=256M
+TasksMax=128
 ReadWritePaths=/var/lib/starsign-dorm
 
 [Install]

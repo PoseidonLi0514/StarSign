@@ -1,5 +1,6 @@
 package io.starsign.app.feature.dorm
 
+import android.os.SystemClock
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -19,12 +20,19 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.starsign.app.data.dorm.DormMemberDto
+import io.starsign.app.data.dorm.DormRules
 import io.starsign.app.data.dorm.DormSnapshotDto
 import io.starsign.app.datastore.ChaoxingFaceRecognitionImage
 import io.starsign.app.feature.otheruser.OtherUserPhotoSection
@@ -33,7 +41,7 @@ import io.starsign.app.feature.otheruser.OtherUserPhotoSection
 internal fun DormLobbySection(
     dorm: DormSnapshotDto,
     myMemberId: String,
-    nowMs: Long,
+    serverTimeAnchor: DormServerTimeAnchor?,
     isBusy: Boolean,
     facePhotos: List<ChaoxingFaceRecognitionImage>,
     selectedFaceIds: Set<String>,
@@ -43,13 +51,19 @@ internal fun DormLobbySection(
     onToggleFaceId: (String) -> Unit,
     onKickMember: (DormMemberDto) -> Unit,
     onSealLobby: () -> Unit,
-    onLeaveOrCancelLobby: () -> Unit,
+    onRequestLeaveOrCancelLobby: (isOwner: Boolean) -> Unit,
     onManualRefresh: () -> Unit
 ) {
     val isOwner = dorm.ownerMemberId == myMemberId
     val expiresAtMs = dorm.lobbyExpiresAtMs ?: 0L
-    val isExpired = expiresAtMs > 0L && nowMs >= expiresAtMs
-    val countdown = formatRemainingCountdown(expiresAtMs, nowMs)
+    var isLobbyExpired by remember(dorm.dormId, expiresAtMs) {
+        val initialNowMs = computeCalibratedServerTimeMs(
+            anchor = serverTimeAnchor,
+            elapsedRealtimeNowMs = SystemClock.elapsedRealtime(),
+            fallbackWallClockMs = System.currentTimeMillis()
+        )
+        mutableStateOf(expiresAtMs > 0L && initialNowMs >= expiresAtMs)
+    }
 
     Column(
         modifier = Modifier.fillMaxWidth(),
@@ -70,6 +84,8 @@ internal fun DormLobbySection(
                     text = "${dorm.dormName} · 面对面建寝大厅",
                     fontSize = 16.sp,
                     fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                     color = MaterialTheme.colorScheme.onPrimaryContainer
                 )
                 Spacer(Modifier.height(10.dp))
@@ -81,11 +97,25 @@ internal fun DormLobbySection(
                     color = MaterialTheme.colorScheme.primary
                 )
                 Spacer(Modifier.height(6.dp))
-                Text(
-                    text = if (isExpired) "建寝码已超时，请重新创建" else "剩余有效时间：$countdown · 上限 ${dorm.maxMembers} 人",
-                    fontSize = 13.sp,
-                    color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f)
-                )
+                DormCountdownScope(
+                    expiresAtMs = expiresAtMs,
+                    serverTimeAnchor = serverTimeAnchor,
+                    onExpired = { isLobbyExpired = true }
+                ) { countdown, isExpiredNow ->
+                    Text(
+                        text = if (isExpiredNow) {
+                            "建寝码已超时，请重新创建"
+                        } else {
+                            "剩余有效时间：$countdown · 上限 ${dorm.maxMembers} 人"
+                        },
+                        fontSize = 13.sp,
+                        color = if (isExpiredNow) {
+                            MaterialTheme.colorScheme.error
+                        } else {
+                            MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f)
+                        }
+                    )
+                }
                 Spacer(Modifier.height(4.dp))
                 Text(
                     text = "大厅确认前不会交换任何账号数据，请肉眼核对下方名单确认无陌生人",
@@ -117,56 +147,61 @@ internal fun DormLobbySection(
                 }
                 HorizontalDivider(modifier = Modifier.padding(vertical = 6.dp))
                 dorm.members.forEachIndexed { index, member ->
-                    if (index > 0) {
-                        HorizontalDivider(
-                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)
-                        )
-                    }
-                    Row(
-                        modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text(
-                                    text = member.displayName,
-                                    fontSize = 15.sp,
-                                    fontWeight = FontWeight.Medium
-                                )
-                                if (member.role == "OWNER") {
-                                    Spacer(Modifier.width(6.dp))
-                                    Text(
-                                        text = "发起人",
-                                        fontSize = 11.sp,
-                                        color = MaterialTheme.colorScheme.primary,
-                                        fontWeight = FontWeight.SemiBold
-                                    )
-                                }
-                                if (member.memberId == myMemberId) {
-                                    Spacer(Modifier.width(6.dp))
-                                    Text(
-                                        text = "（我）",
-                                        fontSize = 12.sp,
-                                        color = MaterialTheme.colorScheme.secondary
-                                    )
-                                }
-                            }
-                            Text(
-                                text = member.maskedPhone,
-                                fontSize = 12.sp,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                    key(member.memberId) {
+                        if (index > 0) {
+                            HorizontalDivider(
+                                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)
                             )
                         }
-                        if (isOwner && member.memberId != myMemberId) {
-                            TextButton(
-                                onClick = { onKickMember(member) },
-                                enabled = !isBusy,
-                                colors = ButtonDefaults.textButtonColors(
-                                    contentColor = MaterialTheme.colorScheme.error
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text(
+                                        text = member.displayName,
+                                        fontSize = 15.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f, fill = false)
+                                    )
+                                    if (member.role == DormRules.ROLE_OWNER) {
+                                        Spacer(Modifier.width(6.dp))
+                                        Text(
+                                            text = "发起人",
+                                            fontSize = 11.sp,
+                                            color = MaterialTheme.colorScheme.primary,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                    }
+                                    if (member.memberId == myMemberId) {
+                                        Spacer(Modifier.width(6.dp))
+                                        Text(
+                                            text = "（我）",
+                                            fontSize = 12.sp,
+                                            color = MaterialTheme.colorScheme.secondary
+                                        )
+                                    }
+                                }
+                                Text(
+                                    text = member.maskedPhone,
+                                    fontSize = 12.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
-                            ) {
-                                Text("移除")
+                            }
+                            if (isOwner && member.memberId != myMemberId) {
+                                TextButton(
+                                    onClick = { onKickMember(member) },
+                                    enabled = !isBusy,
+                                    colors = ButtonDefaults.textButtonColors(
+                                        contentColor = MaterialTheme.colorScheme.error
+                                    )
+                                ) {
+                                    Text("移除")
+                                }
                             }
                         }
                     }
@@ -200,7 +235,7 @@ internal fun DormLobbySection(
         if (isOwner) {
             Button(
                 onClick = onSealLobby,
-                enabled = !isBusy && !isExpired && dorm.members.isNotEmpty(),
+                enabled = !isBusy && !isLobbyExpired && dorm.members.isNotEmpty(),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Text(
@@ -212,7 +247,7 @@ internal fun DormLobbySection(
                 )
             }
             OutlinedButton(
-                onClick = onLeaveOrCancelLobby,
+                onClick = { onRequestLeaveOrCancelLobby(true) },
                 enabled = !isBusy,
                 modifier = Modifier.fillMaxWidth(),
                 colors = ButtonDefaults.outlinedButtonColors(
@@ -238,7 +273,7 @@ internal fun DormLobbySection(
                 )
             }
             OutlinedButton(
-                onClick = onLeaveOrCancelLobby,
+                onClick = { onRequestLeaveOrCancelLobby(false) },
                 enabled = !isBusy,
                 modifier = Modifier.fillMaxWidth()
             ) {

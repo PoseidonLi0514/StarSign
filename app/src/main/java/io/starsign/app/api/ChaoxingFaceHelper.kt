@@ -36,6 +36,7 @@ object ChaoxingFaceHelper {
         }
 
     const val URL_SHARED_IMAGE = "https://p.cldisk.com/star4/%s/origin.jpg"
+    private val VALID_FACE_OBJECT_ID_REGEX = Regex("^[A-Za-z0-9_-]{1,128}$")
     private val URL_GET_PROFILE_FACE_IMAGE =
         "https://mobilelearn.chaoxing.com/v2/apis/sign/collectionfilephotoEnc?DB_STRATEGY=DEFAULT".toHttpUrl()
     private val URL_CHECK_FACE_RESULT =
@@ -140,10 +141,21 @@ object ChaoxingFaceHelper {
             .joinToString("") { (it.toInt() and 0xff).toString(16).padStart(2, '0') }
 
 
+    /** 校验并清洗外部/室友传入的人脸照片 ID，防路径穿越、URL 注入与超配额重复同步。 */
+    fun sanitizeFaceObjectIds(rawIds: List<String>): List<String> =
+        rawIds.asSequence()
+            .map { it.trim() }
+            .filter { VALID_FACE_OBJECT_ID_REGEX.matches(it) }
+            .distinct()
+            .take(MAX_FACE_IMAGES)
+            .toList()
+
     fun getFaceImageFile(context: Context, objectId: String): File {
-        checkThrowFaceException(objectId.isNotBlank()) { "人脸照片 ID 不能为空" }
+        val cleanId = objectId.trim()
+        checkThrowFaceException(cleanId.isNotEmpty()) { "人脸照片 ID 不能为空" }
+        checkThrowFaceException(VALID_FACE_OBJECT_ID_REGEX.matches(cleanId)) { "人脸照片 ID 格式非法" }
         return File(context.filesDir, "face_images").apply { mkdirs() }
-            .resolve("$objectId.jpg")
+            .resolve("$cleanId.jpg")
     }
 
     suspend fun saveFaceImage(
