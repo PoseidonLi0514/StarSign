@@ -7,6 +7,7 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import io.starsign.app.api.ChaoxingFaceHelper
 import io.starsign.app.data.dorm.DormApiException
+import io.starsign.app.data.dorm.DormDiagnosticLog
 import io.starsign.app.data.dorm.DormMemberDto
 import io.starsign.app.data.dorm.DormPendingJoinRequestDto
 import io.starsign.app.data.dorm.DormPendingKickProposalDto
@@ -179,6 +180,10 @@ internal class DormViewModel(
             }
 
             if (!repository.isServerConfigured) {
+                DormDiagnosticLog.logConfigIssue(
+                    repository.serverConfigStatus,
+                    "进入寝室页时服务端未就绪"
+                )
                 _uiState.update {
                     it.copy(
                         serverConfigStatus = repository.serverConfigStatus,
@@ -197,6 +202,7 @@ internal class DormViewModel(
                         .onSuccess { outcome -> applyOutcomeLocked(outcome) }
                         .onFailure { err ->
                             if (err is CancellationException) throw err
+                            DormDiagnosticLog.logActionFailure("初始化寝室状态失败", err)
                             if (err !is ChaoxingPredictableException && err.getThisOrCauseNetworkExceptionMessage() == null) {
                                 err.logUnexpectedError()
                             }
@@ -286,6 +292,7 @@ internal class DormViewModel(
     }
 
     private fun reportActionFailure(err: Throwable, prefixTitle: String) {
+        DormDiagnosticLog.logActionFailure(prefixTitle, err)
         if (err !is ChaoxingPredictableException && err.getThisOrCauseNetworkExceptionMessage() == null) {
             err.logUnexpectedError()
         }

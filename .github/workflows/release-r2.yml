@@ -116,6 +116,9 @@ jobs:
           LOG_UPLOAD_ENDPOINT: ${{ secrets.LOG_UPLOAD_ENDPOINT }}
           LOG_UPLOAD_TOKEN: ${{ secrets.LOG_UPLOAD_TOKEN }}
           LOG_CERT_PEM_BASE64: ${{ secrets.LOG_CERT_PEM_BASE64 }}
+          DORM_ENDPOINT: ${{ secrets.DORM_ENDPOINT }}
+          DORM_APP_TOKEN: ${{ secrets.DORM_APP_TOKEN }}
+          DORM_CERT_PEM_BASE64: ${{ secrets.DORM_CERT_PEM_BASE64 }}
           R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
           R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
           R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
@@ -127,7 +130,7 @@ jobs:
           if [ "$MANIFEST_ONLY" = "true" ]; then
             required_common=(UPDATE_BASE_URL)
           else
-            required_common=(SIGNING_KEYSTORE_BASE64 SIGNING_STORE_PASSWORD SIGNING_KEY_ALIAS SIGNING_KEY_PASSWORD BAIDU_API_KEY UPDATE_BASE_URL LOG_UPLOAD_ENDPOINT LOG_UPLOAD_TOKEN LOG_CERT_PEM_BASE64)
+            required_common=(SIGNING_KEYSTORE_BASE64 SIGNING_STORE_PASSWORD SIGNING_KEY_ALIAS SIGNING_KEY_PASSWORD BAIDU_API_KEY UPDATE_BASE_URL LOG_UPLOAD_ENDPOINT LOG_UPLOAD_TOKEN LOG_CERT_PEM_BASE64 DORM_ENDPOINT DORM_APP_TOKEN DORM_CERT_PEM_BASE64)
           fi
           for key in "${required_common[@]}"; do
             if [ -z "${!key}" ]; then
@@ -192,6 +195,9 @@ jobs:
           LOG_UPLOAD_ENDPOINT: ${{ secrets.LOG_UPLOAD_ENDPOINT }}
           LOG_UPLOAD_TOKEN: ${{ secrets.LOG_UPLOAD_TOKEN }}
           LOG_CERT_PEM_BASE64: ${{ secrets.LOG_CERT_PEM_BASE64 }}
+          DORM_ENDPOINT: ${{ secrets.DORM_ENDPOINT }}
+          DORM_APP_TOKEN: ${{ secrets.DORM_APP_TOKEN }}
+          DORM_CERT_PEM_BASE64: ${{ secrets.DORM_CERT_PEM_BASE64 }}
         run: |
           set -euo pipefail
           chmod +x ./gradlew

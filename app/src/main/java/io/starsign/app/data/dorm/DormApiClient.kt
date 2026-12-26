@@ -266,6 +266,7 @@ internal class DormApiClient internal constructor(
     ): T = withContext(Dispatchers.IO) {
         val (baseUrl, client) = getOrCreateClient()
         val requestUrl = buildRequestUrl(baseUrl, pathSegments)
+        val startedNs = System.nanoTime()
         runCatching {
             val builder = Request.Builder()
                 .url(requestUrl)
@@ -303,25 +304,33 @@ internal class DormApiClient internal constructor(
                             ?: "请求失败（HTTP ${response.code}）"
                         throw DormApiException(response.code, code, message)
                     }
-                    json.decodeFromString<T>(rawBody)
+                    val decoded = json.decodeFromString<T>(rawBody)
+                    val elapsedMs = (System.nanoTime() - startedNs) / 1_000_000L
+                    DormDiagnosticLog.logApiSuccess(method, pathSegments, response.code, elapsedMs)
+                    decoded
                 }
             } finally {
                 cancelHandle.dispose()
             }
         }.onFailure { throwable ->
             if (throwable is CancellationException) throw throwable
+            val elapsedMs = (System.nanoTime() - startedNs) / 1_000_000L
+            DormDiagnosticLog.logApiError(method, pathSegments, elapsedMs, throwable)
         }.getOrThrow()
     }
 
     private fun getOrCreateClient(): Pair<HttpUrl, OkHttpClient> {
         if (isConfigBase64Malformed) {
+            DormDiagnosticLog.logConfigIssue(DormServerConfigStatus.MISCONFIGURED, "构建配置 Base64 编码无效")
             throw ChaoxingPredictableException("寝室同步服务端配置编码无效，请检查构建配置与证书内容")
         }
         if (rawEndpointTrimmed.isEmpty()) {
             throw ChaoxingPredictableException("寝室同步服务未配置，请联系管理员配置服务端地址")
         }
-        val baseUrl = validatedBaseUrl
-            ?: throw ChaoxingPredictableException("寝室同步服务端地址配置无效（仅支持 HTTPS）")
+        val baseUrl = validatedBaseUrl ?: run {
+            DormDiagnosticLog.logConfigIssue(DormServerConfigStatus.MISCONFIGURED, "服务端端点地址不符合 HTTPS 校验规则")
+            throw ChaoxingPredictableException("寝室同步服务端地址配置无效（仅支持 HTTPS）")
+        }
 
         cachedClient?.let { return baseUrl to it }
         clientInitError?.let { throw ChaoxingPredictableException(it) }
@@ -331,8 +340,13 @@ internal class DormApiClient internal constructor(
             clientInitError?.let { throw ChaoxingPredictableException(it) }
 
             val built = runCatching { buildOkHttpClient(baseUrl) }
-                .onFailure {
+                .onFailure { initErr ->
                     clientInitError = "寝室同步服务端证书或网络配置无效，请检查证书配置"
+                    DormDiagnosticLog.logConfigIssue(
+                        DormServerConfigStatus.MISCONFIGURED,
+                        "OkHttpClient 或自签证书初始化失败",
+                        initErr
+                    )
                 }
                 .getOrElse {
                     throw ChaoxingPredictableException("寝室同步服务端证书或网络配置无效，请检查证书配置")
