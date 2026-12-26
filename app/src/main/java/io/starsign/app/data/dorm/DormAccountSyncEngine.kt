@@ -11,6 +11,7 @@ import io.starsign.app.datastore.ChaoxingSignFakerDataStore
 import io.starsign.app.datastore.DormLocalState
 import io.starsign.app.datastore.OtherUserTagType
 import io.starsign.app.entity.ChaoxingOtherUserSharedEntity
+import io.starsign.app.logging.DiagnosticLevel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
@@ -60,6 +61,17 @@ internal class DormAccountSyncEngine(
         val tagId = ensureManagedDormTag(dormName)
         // 先完成手机号必填与脱敏尾号一致性校验，再将通过校验的手机号纳入在群集合，防止恶意室友阻断离群清理
         val (verifiedRoommates, preCheckFailures) = partitionVerifiedRoommates(roommates, myPhoneNumber)
+        preCheckFailures.forEach { failure ->
+            DormDiagnosticLog.logSync(
+                message = "室友账号前置校验被拦截: ${failure.message}",
+                level = DiagnosticLevel.WARN,
+                dormId = dormId,
+                fields = mapOf(
+                    "targetMemberId" to failure.memberId,
+                    "maskedName" to DormDiagnosticLog.maskName(failure.displayName)
+                )
+            )
+        }
         val currentDecryptedPhones = verifiedRoommates.mapTo(HashSet()) { it.payload.phoneNumber }
         val effectiveHasUnresolved = hasUnresolvedActiveMembers || preCheckFailures.isNotEmpty()
 
@@ -173,9 +185,21 @@ internal class DormAccountSyncEngine(
                     updatedPayloadVersions[roommate.memberId] = roommate.payloadVersion
                     syncedMemberPhones[roommate.memberId] = payload.phoneNumber
                 } else {
-                    val reason = importResult.exceptionOrNull()?.message
+                    val failureErr = importResult.exceptionOrNull()
+                    val reason = failureErr?.message
                         ?.takeIf { it.isNotBlank() }
                         ?: "账号登录验证失败"
+                    DormDiagnosticLog.logSync(
+                        message = "同步室友超星账号登录失败",
+                        level = DiagnosticLevel.WARN,
+                        dormId = dormId,
+                        fields = mapOf(
+                            "targetMemberId" to roommate.memberId,
+                            "maskedName" to DormDiagnosticLog.maskName(roommate.displayName),
+                            "exceptionType" to (failureErr?.javaClass?.simpleName ?: ""),
+                            "reason" to DormDiagnosticLog.sanitizeDormErrorReason(reason)
+                        )
+                    )
                     failures.add(
                         DormMemberSyncFailure(
                             memberId = roommate.memberId,
@@ -189,6 +213,17 @@ internal class DormAccountSyncEngine(
             }
 
             memberOutcome.exceptionOrNull()?.let { unexpected ->
+                DormDiagnosticLog.logSync(
+                    message = "室友账号同步过程发生异常",
+                    level = DiagnosticLevel.WARN,
+                    dormId = dormId,
+                    fields = mapOf(
+                        "targetMemberId" to roommate.memberId,
+                        "maskedName" to DormDiagnosticLog.maskName(roommate.displayName),
+                        "exceptionType" to unexpected.javaClass.simpleName,
+                        "reason" to DormDiagnosticLog.sanitizeDormErrorReason(unexpected)
+                    )
+                )
                 failures.add(
                     DormMemberSyncFailure(
                         memberId = roommate.memberId,

@@ -258,4 +258,32 @@ class DormStateLogicTest {
         assertEquals("00:01", formatRemainingCountdown(expiresAtMs = 10_500L, nowMs = 10_001L))
         assertEquals("00:00", formatRemainingCountdown(expiresAtMs = 10_000L, nowMs = 10_000L))
     }
+
+    @Test
+    fun `diagnostic log normalizes dynamic paths and scrubs server endpoints and phones`() {
+        assertEquals("/v1/me/state", DormDiagnosticLog.normalizeApiPath(listOf("v1", "me", "state")))
+        assertEquals("/v1/dorms/lobbies/join", DormDiagnosticLog.normalizeApiPath(listOf("v1", "dorms", "lobbies", "join")))
+        assertEquals("/v1/dorms/invites/apply", DormDiagnosticLog.normalizeApiPath(listOf("v1", "dorms", "invites", "apply")))
+        assertEquals(
+            "/v1/dorms/{dormId}/keys/rotate",
+            DormDiagnosticLog.normalizeApiPath(listOf("v1", "dorms", "dorm_abc123", "keys", "rotate"))
+        )
+        assertEquals(
+            "/v1/dorms/{dormId}/requests/{id}/vote",
+            DormDiagnosticLog.normalizeApiPath(listOf("v1", "dorms", "dorm_abc123", "requests", "req_999", "vote"))
+        )
+        assertEquals(
+            "/v1/requests/{requestId}/cancel",
+            DormDiagnosticLog.normalizeApiPath(listOf("v1", "requests", "req_999", "cancel"))
+        )
+
+        val scrubbed = DormDiagnosticLog.sanitizeDormErrorReason(
+            "Failed to connect to https://10.20.30.40:52236/v1/me/state (/10.20.30.40:52236) for 13812345678"
+        )
+        assertFalse(scrubbed.contains("10.20.30.40"))
+        assertFalse(scrubbed.contains("52236"))
+        assertFalse(scrubbed.contains("13812345678"))
+        assertTrue(scrubbed.contains("<redacted-endpoint>"))
+        assertTrue(scrubbed.contains("138****5678"))
+    }
 }

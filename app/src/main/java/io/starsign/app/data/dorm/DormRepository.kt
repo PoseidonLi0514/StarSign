@@ -7,6 +7,7 @@ import io.starsign.app.api.ChaoxingFaceHelper
 import io.starsign.app.api.ChaoxingHttpClient
 import io.starsign.app.datastore.ChaoxingSignFakerDataStore
 import io.starsign.app.datastore.DormLocalState
+import io.starsign.app.logging.DiagnosticLevel
 import io.starsign.app.utilities.ChaoxingPredictableException
 import io.starsign.app.utilities.checkPredictable
 import kotlinx.coroutines.CancellationException
@@ -267,6 +268,14 @@ internal class DormRepository(
             roomKey = roomKey,
             keyVersion = 1
         )
+        DormDiagnosticLog.logAction(
+            message = "寝室封口建寝成功",
+            dormId = dormId,
+            fields = mapOf(
+                "memberCount" to expectedMembers.size,
+                "hasFacePhotos" to ownPayload.faceObjectIds.isNotEmpty()
+            )
+        )
         return handleRemoteState(remote, identity)
     }
 
@@ -400,6 +409,14 @@ internal class DormRepository(
             roomKey = roomKey,
             keyVersion = local.keyVersion
         )
+        DormDiagnosticLog.logAction(
+            message = "手动同步更新本人寝室账号成功",
+            dormId = local.dormId,
+            fields = mapOf(
+                "keyVersion" to local.keyVersion,
+                "hasFacePhotos" to ownPayload.faceObjectIds.isNotEmpty()
+            )
+        )
         return handleRemoteState(remote, identity)
     }
 
@@ -423,6 +440,11 @@ internal class DormRepository(
         val remote = apiClient.leaveDorm(identity.toAuth(), dormId)
         return withContext(NonCancellable) {
             val removedCount = syncEngine.cleanupAfterDormExit(dormId)
+            DormDiagnosticLog.logAction(
+                message = "主动退出寝室并清理本地同步账号完成",
+                dormId = dormId,
+                fields = mapOf("removedCount" to removedCount)
+            )
             val outcome = handleRemoteState(remote, identity, isSkipAutoExitNotice = true)
             outcome to removedCount
         }
@@ -471,10 +493,21 @@ internal class DormRepository(
             val notice = withContext(NonCancellable) {
                 if (isPreviouslyActive && !isSkipAutoExitNotice) {
                     val removed = syncEngine.cleanupAfterDormExit(localBefore.dormId)
+                    DormDiagnosticLog.logAction(
+                        message = "检测到已离开原寝室，自动清理本地同步账号",
+                        level = DiagnosticLevel.WARN,
+                        dormId = localBefore.dormId,
+                        fields = mapOf("removedCount" to removed)
+                    )
                     "你已不在原寝室中，已自动清理本地 $removed 个寝室同步账号。如有安全顾虑，建议修改一次学习通密码。"
                 } else {
                     clearNonActiveDormFields()
                     state.recentRejected?.let { rejected ->
+                        DormDiagnosticLog.logAction(
+                            message = "入寝申请已被室友拒绝",
+                            level = DiagnosticLevel.WARN,
+                            dormId = rejected.dormId
+                        )
                         "加入「${rejected.dormName}」的申请已被室友标记为不认识并拒绝"
                     }
                 }
@@ -546,6 +579,15 @@ internal class DormRepository(
                 localBefore.ownerPhoneNumber != currentLoginPhone
             )
         val isAccountReady = currentLoginPhone.isNotBlank() && snapshot.loginSession.password.isNotBlank()
+        if (isAccountMismatch) {
+            DormDiagnosticLog.logSync(
+                message = "当前登录主账号与寝室绑定账号不一致，已暂停自动上传",
+                level = DiagnosticLevel.WARN,
+                dormId = dorm.dormId,
+                keyVersion = dorm.keyVersion,
+                fields = mapOf("isMaskedPhoneMismatch" to isMaskedPhoneMismatch)
+            )
+        }
 
         // 1) 解包当前版本的寝室对称密钥
         var roomKey = resolveOrUnwrapRoomKey(dorm, identity)
@@ -615,6 +657,16 @@ internal class DormRepository(
                     )
                 }.onFailure { throwable ->
                     if (throwable is CancellationException) throw throwable
+                    DormDiagnosticLog.logSync(
+                        message = "自动上传/重传本人寝室密文失败",
+                        level = DiagnosticLevel.WARN,
+                        dormId = dorm.dormId,
+                        keyVersion = dorm.keyVersion,
+                        fields = mapOf(
+                            "isFirstUpload" to isMyPayloadMissing,
+                            "reason" to DormDiagnosticLog.sanitizeDormErrorReason(throwable)
+                        )
+                    )
                 }
                 val uploadedState = uploadResult.getOrNull()
                 if (uploadedState != null && uploadedState.status == DormRules.STATUS_ACTIVE && uploadedState.dorm != null) {
@@ -625,6 +677,12 @@ internal class DormRepository(
                         payloadHash = ownHash,
                         roomKey = roomKey,
                         keyVersion = dorm.keyVersion
+                    )
+                    DormDiagnosticLog.logSync(
+                        message = if (isMyPayloadMissing) "首次自动上传本人寝室密文成功" else "密钥升级后自动重传本人密文成功",
+                        dormId = dorm.dormId,
+                        keyVersion = dorm.keyVersion,
+                        fields = mapOf("hasFacePhotos" to ownPayload.faceObjectIds.isNotEmpty())
                     )
                 }
             }
@@ -667,7 +725,7 @@ internal class DormRepository(
                     hasUnresolvedActiveMembers = true
                     return@forEach
                 }
-                val decrypted = runCatching {
+                val decryptResult = runCatching {
                     val plaintext = DormCrypto.decryptPayload(
                         roomKey = finalKey,
                         ivB64 = enc.ivB64,
@@ -677,7 +735,8 @@ internal class DormRepository(
                         keyVersion = enc.keyVersion
                     )
                     json.decodeFromString<DormAccountPayload>(plaintext)
-                }.getOrNull()
+                }
+                val decrypted = decryptResult.getOrNull()
                 if (decrypted != null) {
                     decryptedRoommates.add(
                         DormDecryptedRoommate(
@@ -691,6 +750,17 @@ internal class DormRepository(
                 } else {
                     hasUnresolvedActiveMembers = true
                     memberStatuses[member.memberId] = DormMemberLocalSyncStatus.DECRYPT_FAILED
+                    DormDiagnosticLog.logCrypto(
+                        message = "室友账号密文解密失败",
+                        level = DiagnosticLevel.ERROR,
+                        dormId = dorm.dormId,
+                        keyVersion = enc.keyVersion,
+                        fields = mapOf(
+                            "targetMemberId" to member.memberId,
+                            "maskedName" to DormDiagnosticLog.maskName(member.displayName)
+                        ),
+                        throwable = decryptResult.exceptionOrNull()
+                    )
                     decryptFailures.add(
                         DormMemberSyncFailure(
                             memberId = member.memberId,
@@ -717,9 +787,26 @@ internal class DormRepository(
                     DormMemberLocalSyncStatus.SYNCED
                 }
             }
+            val mergedFailures = decryptFailures + engineReport.failedMembers
             syncReport = engineReport.copy(
-                failedMembers = decryptFailures + engineReport.failedMembers
+                failedMembers = mergedFailures
             )
+            if (engineReport.newlyImportedCount > 0 || engineReport.removedCount > 0 || mergedFailures.isNotEmpty()) {
+                DormDiagnosticLog.logSync(
+                    message = "寝室账号池同步完成 (同步=${engineReport.syncedCount}, 新增=${engineReport.newlyImportedCount}, 清理=${engineReport.removedCount}, 失败=${mergedFailures.size})",
+                    level = if (mergedFailures.isNotEmpty()) DiagnosticLevel.WARN else DiagnosticLevel.INFO,
+                    dormId = dorm.dormId,
+                    keyVersion = dorm.keyVersion,
+                    fields = mapOf(
+                        "memberCount" to dorm.members.size,
+                        "syncedCount" to engineReport.syncedCount,
+                        "newlyImportedCount" to engineReport.newlyImportedCount,
+                        "removedCount" to engineReport.removedCount,
+                        "failedCount" to mergedFailures.size,
+                        "waitingUploadCount" to memberStatuses.values.count { it == DormMemberLocalSyncStatus.WAITING_UPLOAD }
+                    )
+                )
+            }
         } else {
             // 本机暂未拿到当前版本寝室密钥：准确标记为 KEY_UNAVAILABLE，并照常清理已离群室友
             dorm.members.forEach { member ->
@@ -733,6 +820,18 @@ internal class DormRepository(
             if (removed > 0) {
                 syncReport = DormSyncReport(removedCount = removed)
             }
+            DormDiagnosticLog.logSync(
+                message = "本机暂未获取到当前版本寝室密钥 (KEY_UNAVAILABLE)",
+                level = DiagnosticLevel.WARN,
+                dormId = dorm.dormId,
+                keyVersion = dorm.keyVersion,
+                fields = mapOf(
+                    "memberCount" to dorm.members.size,
+                    "hasEnvelope" to (dorm.myKeyEnvelope != null),
+                    "envelopeKeyVersion" to (dorm.myKeyEnvelope?.keyVersion ?: 0),
+                    "removedCount" to removed
+                )
+            )
         }
 
         val needsManualUpload = finalMyRemoteMember != null &&
@@ -761,11 +860,19 @@ internal class DormRepository(
             local.roomKeyB64.isNotBlank()
         ) {
             // 若本地缓存的密钥损坏，不要提前返回 null，继续尝试用服务端信封重新解包恢复
-            runCatching { DormCrypto.decodeRoomKey(local.roomKeyB64) }.getOrNull()?.let { return it }
+            val cachedResult = runCatching { DormCrypto.decodeRoomKey(local.roomKeyB64) }
+            cachedResult.getOrNull()?.let { return it }
+            DormDiagnosticLog.logCrypto(
+                message = "本地缓存寝室密钥解码异常，尝试用服务端信封恢复",
+                level = DiagnosticLevel.WARN,
+                dormId = dorm.dormId,
+                keyVersion = dorm.keyVersion,
+                throwable = cachedResult.exceptionOrNull()
+            )
         }
         val envelope = dorm.myKeyEnvelope ?: return null
         if (envelope.keyVersion != dorm.keyVersion) return null
-        return runCatching {
+        val unwrapResult = runCatching {
             DormCrypto.unwrapRoomKey(
                 envelope = DormCrypto.WrappedKeyEnvelope(
                     ephemeralPublicKeyB64 = envelope.ephemeralPublicKeyB64,
@@ -777,7 +884,18 @@ internal class DormRepository(
                 recipientMemberId = identity.memberId,
                 keyVersion = envelope.keyVersion
             )
-        }.getOrNull()
+        }
+        unwrapResult.exceptionOrNull()?.let { err ->
+            DormDiagnosticLog.logCrypto(
+                message = "服务端寝室密钥信封解包失败",
+                level = DiagnosticLevel.ERROR,
+                dormId = dorm.dormId,
+                keyVersion = envelope.keyVersion,
+                fields = mapOf("senderMemberId" to envelope.senderMemberId),
+                throwable = err
+            )
+        }
+        return unwrapResult.getOrNull()
     }
 
     private suspend fun tryRotateRoomKey(
@@ -791,8 +909,17 @@ internal class DormRepository(
 
         val newEnvelopes = LinkedHashMap<String, DormKeyEnvelopeUpload>(dorm.members.size)
         for (member in dorm.members) {
-            if (member.publicKeyB64.isBlank()) return null
-            val wrapped = runCatching {
+            if (member.publicKeyB64.isBlank()) {
+                DormDiagnosticLog.logCrypto(
+                    message = "密钥轮换中止：成员缺少公钥",
+                    level = DiagnosticLevel.WARN,
+                    dormId = dorm.dormId,
+                    keyVersion = dorm.keyVersion,
+                    fields = mapOf("targetMemberId" to member.memberId)
+                )
+                return null
+            }
+            val wrapResult = runCatching {
                 DormCrypto.wrapRoomKeyForRecipient(
                     roomKey = newRoomKey,
                     recipientPublicKeyB64 = member.publicKeyB64,
@@ -800,7 +927,19 @@ internal class DormRepository(
                     recipientMemberId = member.memberId,
                     keyVersion = newVersion
                 )
-            }.getOrNull() ?: return null
+            }
+            val wrapped = wrapResult.getOrNull()
+            if (wrapped == null) {
+                DormDiagnosticLog.logCrypto(
+                    message = "密钥轮换中止：成员密钥信封封装失败",
+                    level = DiagnosticLevel.WARN,
+                    dormId = dorm.dormId,
+                    keyVersion = newVersion,
+                    fields = mapOf("targetMemberId" to member.memberId),
+                    throwable = wrapResult.exceptionOrNull()
+                )
+                return null
+            }
             newEnvelopes[member.memberId] = wrapped.toUpload()
         }
 
@@ -859,13 +998,36 @@ internal class DormRepository(
                     ).build()
                 }
             }
+            DormDiagnosticLog.logCrypto(
+                message = "自动完成离群密钥轮换 (v${dorm.keyVersion} -> v$newVersion)",
+                dormId = dorm.dormId,
+                keyVersion = newVersion,
+                fields = mapOf(
+                    "fromKeyVersion" to dorm.keyVersion,
+                    "memberCount" to dorm.members.size,
+                    "isReencryptedSelf" to (reencryptedOwnMeta != null)
+                )
+            )
             rotated
         }.recoverCatching { err ->
             if (err is CancellationException) throw err
             // 并发情况下其他室友抢先完成轮换，重新拉取最新状态即可
             if (err is DormApiException && err.httpCode == 409) {
+                DormDiagnosticLog.logCrypto(
+                    message = "密钥轮换遇并发 409 [${err.errorCode}]，回查最新状态",
+                    dormId = dorm.dormId,
+                    keyVersion = dorm.keyVersion,
+                    fields = mapOf("errorCode" to err.errorCode)
+                )
                 apiClient.getMyState(identity.toAuth())
             } else {
+                DormDiagnosticLog.logCrypto(
+                    message = "自动密钥轮换失败",
+                    level = DiagnosticLevel.WARN,
+                    dormId = dorm.dormId,
+                    keyVersion = newVersion,
+                    throwable = err
+                )
                 null
             }
         }
