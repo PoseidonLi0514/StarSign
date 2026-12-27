@@ -38,7 +38,7 @@ open class ChaoxingHttpRequester internal constructor(
     val phoneNumber: String,
     val name: String,
     val puid: Int,
-    var deviceCode: String,
+    @Volatile var deviceCode: String,
     initialConfiguredFid: Int,
     internal val otherUserSession: ChaoxingOtherUserSession? = null,
     internal val sessionUniqueId: String,

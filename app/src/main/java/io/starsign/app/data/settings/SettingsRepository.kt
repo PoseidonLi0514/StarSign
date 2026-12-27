@@ -11,6 +11,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import io.starsign.app.api.ChaoxingDeviceInfoHelper
 import io.starsign.app.datastore.ChaoxingSignFakerDataStore
 import io.starsign.app.datastore.Preferences
 import io.starsign.app.entity.ChaoxingClientInfo
@@ -114,6 +115,7 @@ class SettingsRepository(
         store.updateData { current ->
             current.toBuilder().clearLoginSession().build()
         }
+        ChaoxingDeviceInfoHelper.invalidateLocalDeviceCodeResolution()
     }
 
     suspend fun clearLearntTooltips() {
