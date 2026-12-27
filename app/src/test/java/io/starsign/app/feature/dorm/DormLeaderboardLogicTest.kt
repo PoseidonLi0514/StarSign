@@ -112,4 +112,107 @@ class DormLeaderboardLogicTest {
         )
         assertEquals(listOf(6, 4, 2, 3, 1, 5), snapshot.toTypeItems().map { it.count })
     }
+
+    @Test
+    fun `display model shows top 3 and pins self when self is outside top 3 with hidden members`() {
+        val members = (1..12).map { index ->
+            DormMemberDto(
+                memberId = "m_$index",
+                displayName = "室友$index",
+                joinedAtMs = index.toLong(),
+                signStats = DormSignStatsDto(otherUserSign = 100 - index, locationSign = 100 - index)
+            )
+        }
+        val entries = buildDormLeaderboardEntries(
+            members = members,
+            myMemberId = "m_8",
+            localSignStats = null,
+            isAccountMismatch = false
+        )
+
+        val collapsed = buildDormLeaderboardDisplayModel(entries = entries, isExpanded = false)
+        assertTrue(collapsed.isCollapsible)
+        assertEquals(listOf("m_1", "m_2", "m_3"), collapsed.primaryEntries.map { it.member.memberId })
+        assertEquals("m_8", collapsed.pinnedSelfEntry?.member?.memberId)
+        assertEquals(12, collapsed.totalCount)
+        assertEquals(8, collapsed.hiddenCount)
+
+        val expanded = buildDormLeaderboardDisplayModel(entries = entries, isExpanded = true)
+        assertTrue(expanded.isCollapsible)
+        assertEquals(12, expanded.primaryEntries.size)
+        assertNull(expanded.pinnedSelfEntry)
+        assertEquals(0, expanded.hiddenCount)
+    }
+
+    @Test
+    fun `display model collapses without pinned self when self is already inside top 3`() {
+        val members = (1..6).map { index ->
+            DormMemberDto(
+                memberId = "m_$index",
+                displayName = "室友$index",
+                joinedAtMs = index.toLong(),
+                signStats = DormSignStatsDto(otherUserSign = 20 - index, locationSign = 20 - index)
+            )
+        }
+        val entries = buildDormLeaderboardEntries(
+            members = members,
+            myMemberId = "m_2",
+            localSignStats = null,
+            isAccountMismatch = false
+        )
+
+        val collapsed = buildDormLeaderboardDisplayModel(entries = entries, isExpanded = false)
+        assertTrue(collapsed.isCollapsible)
+        assertEquals(listOf("m_1", "m_2", "m_3"), collapsed.primaryEntries.map { it.member.memberId })
+        assertNull(collapsed.pinnedSelfEntry)
+        assertEquals(3, collapsed.hiddenCount)
+    }
+
+    @Test
+    fun `display model avoids redundant collapse when 4 members total and self is 4th`() {
+        val members = (1..4).map { index ->
+            DormMemberDto(
+                memberId = "m_$index",
+                displayName = "室友$index",
+                joinedAtMs = index.toLong(),
+                signStats = DormSignStatsDto(otherUserSign = 10 - index, locationSign = 10 - index)
+            )
+        }
+        val entries = buildDormLeaderboardEntries(
+            members = members,
+            myMemberId = "m_4",
+            localSignStats = null,
+            isAccountMismatch = false
+        )
+
+        val collapsed = buildDormLeaderboardDisplayModel(entries = entries, isExpanded = false)
+        assertFalse(collapsed.isCollapsible)
+        assertEquals(listOf("m_1", "m_2", "m_3", "m_4"), collapsed.primaryEntries.map { it.member.memberId })
+        assertNull(collapsed.pinnedSelfEntry)
+        assertEquals(0, collapsed.hiddenCount)
+    }
+
+    @Test
+    fun `display model does not collapse when entry count is within limit`() {
+        val members = (1..3).map { index ->
+            DormMemberDto(
+                memberId = "m_$index",
+                displayName = "室友$index",
+                joinedAtMs = index.toLong(),
+                signStats = DormSignStatsDto(otherUserSign = 10 - index)
+            )
+        }
+        val entries = buildDormLeaderboardEntries(
+            members = members,
+            myMemberId = "m_1",
+            localSignStats = null,
+            isAccountMismatch = false
+        )
+
+        val model = buildDormLeaderboardDisplayModel(entries = entries, isExpanded = false)
+        assertFalse(model.isCollapsible)
+        assertEquals(3, model.primaryEntries.size)
+        assertNull(model.pinnedSelfEntry)
+        assertEquals(0, model.hiddenCount)
+    }
 }

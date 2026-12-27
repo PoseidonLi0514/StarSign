@@ -99,23 +99,6 @@ internal fun DormDashboardSection(
             )
         }
 
-        DormMembersCard(
-            dorm = dorm,
-            uiState = uiState,
-            remoteState = remoteState,
-            isOwner = isOwner,
-            isBusy = isBusy,
-            onOpenPreImport = onOpenPreImport,
-            onOpenNominate = onOpenNominate,
-            onKickMember = onKickMember,
-            onDeleteUnclaimedAccount = onDeleteUnclaimedAccount
-        )
-
-        DormSignLeaderboardCard(
-            uiState = uiState,
-            remoteState = remoteState
-        )
-
         if (isOwner) {
             DormOwnerInviteCard(
                 dorm = dorm,
@@ -130,12 +113,33 @@ internal fun DormDashboardSection(
             )
         }
 
-        DormSelfFaceAndFooterCard(
+        DormMembersCard(
+            dorm = dorm,
             uiState = uiState,
             remoteState = remoteState,
             isOwner = isOwner,
             isBusy = isBusy,
-            onUpdateFacePreference = onUpdateFacePreference,
+            onOpenPreImport = onOpenPreImport,
+            onOpenNominate = onOpenNominate,
+            onKickMember = onKickMember,
+            onDeleteUnclaimedAccount = onDeleteUnclaimedAccount
+        )
+
+        DormSelfFaceCard(
+            uiState = uiState,
+            isBusy = isBusy,
+            onUpdateFacePreference = onUpdateFacePreference
+        )
+
+        DormSignLeaderboardCard(
+            uiState = uiState,
+            remoteState = remoteState
+        )
+
+        DormFooterActionsCard(
+            remoteState = remoteState,
+            isOwner = isOwner,
+            isBusy = isBusy,
             onOpenTransferOwner = onOpenTransferOwner,
             onRequestLeave = onRequestLeave,
             onRequestDissolve = onRequestDissolve
@@ -639,15 +643,10 @@ private fun DormOwnerInviteCard(
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun DormSelfFaceAndFooterCard(
+private fun DormSelfFaceCard(
     uiState: DormUiState,
-    remoteState: DormMeStateResponse,
-    isOwner: Boolean,
     isBusy: Boolean,
-    onUpdateFacePreference: (Boolean, List<String>) -> Unit,
-    onOpenTransferOwner: () -> Unit,
-    onRequestLeave: () -> Unit,
-    onRequestDissolve: () -> Unit
+    onUpdateFacePreference: (Boolean, List<String>) -> Unit
 ) {
     Card(
         modifier = Modifier.fillMaxWidth(),
@@ -734,11 +733,24 @@ private fun DormSelfFaceAndFooterCard(
                     }
                 }
             }
+        }
+    }
+}
 
-            Spacer(Modifier.height(10.dp))
-            HorizontalDivider()
-            Spacer(Modifier.height(10.dp))
-
+@Composable
+private fun DormFooterActionsCard(
+    remoteState: DormMeStateResponse,
+    isOwner: Boolean,
+    isBusy: Boolean,
+    onOpenTransferOwner: () -> Unit,
+    onRequestLeave: () -> Unit,
+    onRequestDissolve: () -> Unit
+) {
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(16.dp)
+    ) {
+        Column(modifier = Modifier.padding(14.dp)) {
             if (isOwner) {
                 val hasOtherMembers = remoteState.members.size > 1
                 Row(

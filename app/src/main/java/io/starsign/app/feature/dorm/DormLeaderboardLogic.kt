@@ -3,12 +3,22 @@ package io.starsign.app.feature.dorm
 import io.starsign.app.data.dorm.DormMemberDto
 import io.starsign.app.data.dorm.DormSignStatsDto
 
+internal const val DORM_LEADERBOARD_COLLAPSED_LIMIT = 3
+
 internal data class DormLeaderboardEntry(
     val member: DormMemberDto,
     val rank: Int?,
     val stats: DormSignStatsDto?,
     val isSelf: Boolean,
     val isLocalFallback: Boolean = false
+)
+
+internal data class DormLeaderboardDisplayModel(
+    val primaryEntries: List<DormLeaderboardEntry>,
+    val pinnedSelfEntry: DormLeaderboardEntry?,
+    val totalCount: Int,
+    val hiddenCount: Int,
+    val isCollapsible: Boolean
 )
 
 /**
@@ -79,4 +89,57 @@ internal fun buildDormLeaderboardEntries(
             isLocalFallback = item.isLocalFallback
         )
     }
+}
+
+/**
+ * 计算排行榜在折叠/展开状态下的展示切片：
+ * - 默认仅展示前 [collapsedLimit] 名；若本人不在其中，则额外附带一行本人排名（pinnedSelfEntry）；
+ * - 若折叠后剩余隐藏人数为 0（例如共 4 人且本人在第 4 位），直接全量展示且不显示冗余的展开按钮。
+ */
+internal fun buildDormLeaderboardDisplayModel(
+    entries: List<DormLeaderboardEntry>,
+    isExpanded: Boolean,
+    collapsedLimit: Int = DORM_LEADERBOARD_COLLAPSED_LIMIT
+): DormLeaderboardDisplayModel {
+    val safeLimit = collapsedLimit.coerceAtLeast(1)
+    if (entries.size <= safeLimit) {
+        return DormLeaderboardDisplayModel(
+            primaryEntries = entries,
+            pinnedSelfEntry = null,
+            totalCount = entries.size,
+            hiddenCount = 0,
+            isCollapsible = false
+        )
+    }
+
+    val remaining = entries.drop(safeLimit)
+    val selfInRemaining = remaining.firstOrNull { it.isSelf }
+    val collapsedHiddenCount = remaining.size - if (selfInRemaining != null) 1 else 0
+    if (collapsedHiddenCount <= 0) {
+        return DormLeaderboardDisplayModel(
+            primaryEntries = entries,
+            pinnedSelfEntry = null,
+            totalCount = entries.size,
+            hiddenCount = 0,
+            isCollapsible = false
+        )
+    }
+
+    if (isExpanded) {
+        return DormLeaderboardDisplayModel(
+            primaryEntries = entries,
+            pinnedSelfEntry = null,
+            totalCount = entries.size,
+            hiddenCount = 0,
+            isCollapsible = true
+        )
+    }
+
+    return DormLeaderboardDisplayModel(
+        primaryEntries = entries.take(safeLimit),
+        pinnedSelfEntry = selfInRemaining,
+        totalCount = entries.size,
+        hiddenCount = collapsedHiddenCount,
+        isCollapsible = true
+    )
 }
