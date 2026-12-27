@@ -5,6 +5,7 @@ import androidx.datastore.core.DataStore
 import io.starsign.app.api.ChaoxingDeviceInfoHelper
 import io.starsign.app.api.ChaoxingFaceHelper
 import io.starsign.app.api.ChaoxingHttpClient
+import io.starsign.app.datastore.ChaoxingAnalysis
 import io.starsign.app.datastore.ChaoxingOtherUserSession
 import io.starsign.app.datastore.ChaoxingSignFakerDataStore
 import io.starsign.app.datastore.DormLocalState
@@ -37,7 +38,8 @@ internal data class DormRefreshOutcome(
     val syncReport: DormSyncReport? = null,
     val noticeMessage: String? = null,
     val isAccountMismatch: Boolean = false,
-    val accountSyncStatuses: Map<String, DormAccountLocalSyncStatus> = emptyMap()
+    val accountSyncStatuses: Map<String, DormAccountLocalSyncStatus> = emptyMap(),
+    val isPreserveAccountSyncStatuses: Boolean = false
 )
 
 internal data class CreatedDormInvite(
@@ -196,14 +198,21 @@ internal class DormRepository(
                     dormOwnerPhone = snapshot.dormState.ownerPhoneNumber,
                     currentPhone = snapshot.loginSession.phoneNumber
                 )
-                // 即使远端无变更，也检查本机凭据是否已变动并静默补传；补传异常不拖垮本次 304 刷新
+                // 即使远端无变更，也检查本机凭据或签到统计是否已变动并静默补传；补传异常不拖垮本次 304 刷新
                 val uploadedState = if (!isMismatch) {
-                    runCatching { uploadSelfAccountIfDirtyInternal(shouldCommitEpoch = true) }
+                    val accountUploaded = runCatching { uploadSelfAccountIfDirtyInternal(shouldCommitEpoch = true) }
                         .onFailure { err ->
                             if (err is CancellationException) throw err
                             DormDiagnosticLog.logActionFailure("304 短路后静默补传本人凭据失败", err)
                         }
                         .getOrNull()
+                    val statsUploaded = runCatching { uploadSelfStatsIfDirtyInternal(shouldCommitEpoch = true) }
+                        .onFailure { err ->
+                            if (err is CancellationException) throw err
+                            DormDiagnosticLog.logActionFailure("304 短路后静默补传本人签到统计失败", err)
+                        }
+                        .getOrNull()
+                    statsUploaded ?: accountUploaded
                 } else {
                     null
                 }
@@ -227,6 +236,20 @@ internal class DormRepository(
     /** 当本机主账号密码、人脸选择或设备信息发生变化且处于 ACTIVE 无账号错配状态时，静默加密上传。 */
     override suspend fun uploadSelfAccountIfDirty(): Boolean = stateMutex.withLock {
         uploadSelfAccountIfDirtyInternal(shouldCommitEpoch = true) != null
+    }
+
+    /** 当本机签到统计发生变化且处于 ACTIVE 无账号错配状态时，静默上报至寝室排行榜并返回最新快照。 */
+    override suspend fun uploadSelfStatsIfDirty(): DormRefreshOutcome? = stateMutex.withLock {
+        val state = uploadSelfStatsIfDirtyInternal(shouldCommitEpoch = true) ?: return@withLock null
+        val snapshot = dataStore.data.first()
+        val dormState = snapshot.dormState
+        DormRefreshOutcome(
+            remoteState = state,
+            myMemberId = dormState.memberId,
+            hasRoomKey = DormCrypto.canDecodeRoomKey(dormState.roomKeyB64),
+            isAccountMismatch = isMainAccountMismatched(dormState.ownerPhoneNumber, snapshot.loginSession.phoneNumber),
+            isPreserveAccountSyncStatuses = true
+        )
     }
 
     /** 创建寝室（立即 ACTIVE），一次提交群主本人加密账号及可选首批预导入本地室友。 */
@@ -683,6 +706,9 @@ internal class DormRepository(
                 .setMembershipEpoch(if (isSameDorm) current.dormState.membershipEpoch else 0L)
                 .setPendingRequestId("")
                 .apply {
+                    if (!isSameDorm) {
+                        setLastSyncedStatsHash("")
+                    }
                     if (ownerPhoneNumber.isBlank() && loginPhone.isNotBlank()) {
                         setOwnerPhoneNumber(loginPhone)
                     }
@@ -829,6 +855,24 @@ internal class DormRepository(
                     ?.let { selfAcc -> statuses[selfAcc.accountId] = DormAccountLocalSyncStatus.SELF }
             }
         }
+        // 若本机无账号错配且本人签到统计缺失或已变更，静默上报用于寝室代签排行榜（失败隔离，兼容未升级服务端 404）
+        if (!isMismatch) {
+            val hasSelfStatsOnServer = finalState.members.any {
+                it.memberId == identity.memberId && it.signStats != null
+            }
+            val updatedStatsState = runCatching {
+                uploadSelfStatsIfDirtyInternal(
+                    forceUpload = !hasSelfStatsOnServer,
+                    shouldCommitEpoch = isFullySynced
+                )
+            }.onFailure { err ->
+                if (err is CancellationException) throw err
+                DormDiagnosticLog.logActionFailure("同步后静默补传本人签到统计失败", err)
+            }.getOrNull()
+            if (updatedStatsState != null) {
+                finalState = updatedStatsState
+            }
+        }
 
         return DormRefreshOutcome(
             remoteState = finalState,
@@ -890,6 +934,65 @@ internal class DormRepository(
             dormId = dorm.dormId,
             fields = mapOf("hasFaces" to upload.hasFacePhotos)
         )
+        return state
+    }
+
+    private suspend fun uploadSelfStatsIfDirtyInternal(
+        forceUpload: Boolean = false,
+        shouldCommitEpoch: Boolean = true
+    ): DormMeStateResponse? {
+        val snapshot = dataStore.data.first()
+        val dorm = snapshot.dormState
+        val login = snapshot.loginSession
+        if (dorm.membershipStatus != DormRules.STATUS_ACTIVE ||
+            dorm.dormId.isBlank() ||
+            dorm.memberId.isBlank() ||
+            dorm.authSecret.isBlank()
+        ) {
+            return null
+        }
+        if (isMainAccountMismatched(dorm.ownerPhoneNumber, login.phoneNumber)) return null
+
+        val analysis = snapshot.analysis
+        val statsHash = computeSignStatsHash(dorm.dormId, analysis)
+        if (!forceUpload && statsHash == dorm.lastSyncedStatsHash) {
+            return null
+        }
+
+        val state = runCatching {
+            apiClient.upsertSelfStats(
+                auth = dorm.toAuth(),
+                dormId = dorm.dormId,
+                stats = analysis.toUpsertDormSignStatsRequest()
+            )
+        }.onFailure { err ->
+            if (err is CancellationException) throw err
+            // 服务端未升级支持 /stats/self 时返回 404，按降级处理不中断主同步
+            if (err is DormApiException && err.httpCode == 404) {
+                DormDiagnosticLog.logSync(
+                    message = "寝室服务端暂不支持签到统计上报（404），已降级忽略",
+                    level = DiagnosticLevel.DEBUG,
+                    dormId = dorm.dormId
+                )
+                return null
+            }
+        }.getOrThrow()
+
+        dataStore.updateData { current ->
+            if (current.dormState.dormId != dorm.dormId) return@updateData current
+            val prevEpoch = current.dormState.membershipEpoch
+            val serverEpoch = state.dorm?.membershipEpoch ?: 0L
+            val nextEpoch = if (shouldCommitEpoch && prevEpoch > 0L && serverEpoch == prevEpoch + 1L) {
+                serverEpoch
+            } else {
+                prevEpoch
+            }
+            val nextDorm = current.dormState.toBuilder()
+                .setLastSyncedStatsHash(statsHash)
+                .setMembershipEpoch(nextEpoch)
+                .build()
+            current.toBuilder().setDormState(nextDorm).build()
+        }
         return state
     }
 
@@ -1030,6 +1133,7 @@ internal class DormRepository(
                 .setRoomKeyB64(roomKeyB64Url)
                 .setOwnerPhoneNumber(ownerPhoneNumber)
                 .setLastSyncedPayloadHash(lastSyncedPayloadHash)
+                .setLastSyncedStatsHash("")
                 .setMembershipStatus(membershipStatus)
                 .setRole(role)
                 .setMaxMembers(maxMembers)
@@ -1054,6 +1158,7 @@ internal class DormRepository(
                 .setRole("")
                 .setOwnerPhoneNumber("")
                 .setLastSyncedPayloadHash("")
+                .setLastSyncedStatsHash("")
                 .build()
             current.toBuilder().setDormState(nextDorm).build()
         }
@@ -1074,6 +1179,40 @@ internal fun computePayloadHash(payload: DormAccountPayload): String {
         payload.deviceCode.orEmpty(),
         payload.uniqueId.orEmpty(),
         payload.deviceModel.orEmpty()
+    ).joinToString("|")
+    return DormCrypto.sha256Hex(canonical)
+}
+
+internal fun ChaoxingAnalysis.toDormSignStatsDto(): DormSignStatsDto = DormSignStatsDto(
+    otherUserSign = otherUserSign,
+    photoSign = photoSign,
+    locationSign = locationSign,
+    qrcodeSign = qrcodeSign,
+    clickSign = clickSign,
+    gestureSign = gestureSign,
+    passwordSign = passwordSign
+)
+
+internal fun ChaoxingAnalysis.toUpsertDormSignStatsRequest(): UpsertDormSignStatsRequest = UpsertDormSignStatsRequest(
+    otherUserSign = otherUserSign,
+    photoSign = photoSign,
+    locationSign = locationSign,
+    qrcodeSign = qrcodeSign,
+    clickSign = clickSign,
+    gestureSign = gestureSign,
+    passwordSign = passwordSign
+)
+
+internal fun computeSignStatsHash(dormId: String, analysis: ChaoxingAnalysis): String {
+    val canonical = listOf(
+        dormId.trim(),
+        analysis.otherUserSign,
+        analysis.photoSign,
+        analysis.locationSign,
+        analysis.qrcodeSign,
+        analysis.clickSign,
+        analysis.gestureSign,
+        analysis.passwordSign
     ).joinToString("|")
     return DormCrypto.sha256Hex(canonical)
 }

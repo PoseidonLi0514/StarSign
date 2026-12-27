@@ -1,15 +1,16 @@
 #!/usr/bin/env python3
 """
-StarSign 寝室同步 v2 数据持久层与核心业务事务（SQLite WAL + 7 张轻量表）。
+StarSign 寝室同步 v2 数据持久层与核心业务事务（SQLite WAL + 8 张轻量表）。
 
 表结构：
-1. identities    : 设备身份与加盐鉴权哈希（无公钥、无明文密码/手机号）
-2. dorms         : 寝室元数据、单群主 owner_member_id 与 membership_epoch
-3. dorm_members  : 真实入群成员表（二期协作底座核心成员表）
-4. dorm_accounts : 共享代签账号池（统一 SELF / PREIMPORTED / NOMINATED 与盲哈希认领）
-5. invites       : 群主短时/限次邀请码（可选 requires_approval）
-6. join_requests : 审批制入群请求（批准后单事务激活并立即清空请求表密文）
-7. dorm_events   : 轻量动态日志（每寝室最多保留 50 条）
+1. identities        : 设备身份与加盐鉴权哈希（无公钥、无明文密码/手机号）
+2. dorms             : 寝室元数据、单群主 owner_member_id 与 membership_epoch
+3. dorm_members      : 真实入群成员表（二期协作底座核心成员表）
+4. dorm_accounts     : 共享代签账号池（统一 SELF / PREIMPORTED / NOMINATED 与盲哈希认领）
+5. invites           : 群主短时/限次邀请码（可选 requires_approval）
+6. join_requests     : 审批制入群请求（批准后单事务激活并立即清空请求表密文）
+7. dorm_events       : 轻量动态日志（每寝室最多保留 50 条）
+8. dorm_member_stats : 成员签到次数统计表（纯整数计数，用于寝室内代签排行榜）
 """
 
 from __future__ import annotations
@@ -39,6 +40,7 @@ from dorm_security import (
     clean_identifier,
     clean_int,
     clean_invite_code,
+    clean_sign_stats_input,
     clean_text,
     hash_auth_secret,
     now_ms,
@@ -49,7 +51,8 @@ from dorm_security import (
 MAX_TOTAL_DORMS_DEFAULT = 500
 MAX_PENDING_PER_DORM_DEFAULT = 20
 MAX_EVENTS_PER_DORM = 50
-SCHEMA_VERSION = 2
+MIN_COMPATIBLE_SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 REQUEST_TTL_MS = 24 * 60 * 60 * 1000
 CLEANUP_THROTTLE_MS = 5_000
 PURGE_INTERVAL_MS = 10 * 60 * 1000
@@ -133,10 +136,10 @@ class DormStore:
                 ).fetchall()
             ]
             current_version = int(self._conn.execute("PRAGMA user_version").fetchone()[0])
-            if existing_tables and current_version != SCHEMA_VERSION:
+            if existing_tables and not (MIN_COMPATIBLE_SCHEMA_VERSION <= current_version <= SCHEMA_VERSION):
                 raise RuntimeError(
                     f"检测到不兼容的旧版数据库 Schema（PRAGMA user_version={current_version}，"
-                    f"v2 要求 {SCHEMA_VERSION}）。请先备份并清空旧版 v1 SQLite 数据库后再启动服务。"
+                    f"v2 要求 {MIN_COMPATIBLE_SCHEMA_VERSION}..{SCHEMA_VERSION}）。请先备份并清空旧版 v1 SQLite 数据库后再启动服务。"
                 )
 
             self._conn.executescript(
@@ -249,6 +252,23 @@ class DormStore:
 
                 CREATE INDEX IF NOT EXISTS idx_dorm_events_dorm_time
                     ON dorm_events (dorm_id, created_at_ms DESC, event_id DESC);
+
+                CREATE TABLE IF NOT EXISTS dorm_member_stats (
+                    dorm_id TEXT NOT NULL,
+                    member_id TEXT NOT NULL,
+                    other_user_sign INTEGER NOT NULL DEFAULT 0,
+                    photo_sign INTEGER NOT NULL DEFAULT 0,
+                    location_sign INTEGER NOT NULL DEFAULT 0,
+                    qrcode_sign INTEGER NOT NULL DEFAULT 0,
+                    click_sign INTEGER NOT NULL DEFAULT 0,
+                    gesture_sign INTEGER NOT NULL DEFAULT 0,
+                    password_sign INTEGER NOT NULL DEFAULT 0,
+                    updated_at_ms INTEGER NOT NULL DEFAULT 0,
+                    PRIMARY KEY (dorm_id, member_id)
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_dorm_member_stats_dorm
+                    ON dorm_member_stats (dorm_id);
                 """
             )
             self._conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
@@ -721,6 +741,7 @@ class DormStore:
         self, conn: sqlite3.Connection, dorm_id: str, member_id: str
     ) -> None:
         conn.execute("DELETE FROM dorm_members WHERE dorm_id = ? AND member_id = ?", (dorm_id, member_id))
+        conn.execute("DELETE FROM dorm_member_stats WHERE dorm_id = ? AND member_id = ?", (dorm_id, member_id))
         conn.execute("DELETE FROM dorm_accounts WHERE dorm_id = ? AND owner_member_id = ?", (dorm_id, member_id))
         conn.execute(
             """
@@ -772,6 +793,7 @@ class DormStore:
 
     def _dissolve_dorm_locked(self, conn: sqlite3.Connection, dorm_id: str) -> None:
         conn.execute("DELETE FROM dorm_events WHERE dorm_id = ?", (dorm_id,))
+        conn.execute("DELETE FROM dorm_member_stats WHERE dorm_id = ?", (dorm_id,))
         conn.execute("DELETE FROM join_requests WHERE dorm_id = ?", (dorm_id,))
         conn.execute("DELETE FROM invites WHERE dorm_id = ?", (dorm_id,))
         conn.execute("DELETE FROM dorm_accounts WHERE dorm_id = ?", (dorm_id,))
@@ -830,6 +852,7 @@ class DormStore:
             if dorm is None:
                 # 防御性清理异常孤立成员记录
                 conn.execute("DELETE FROM dorm_members WHERE member_id = ?", (member_id,))
+                conn.execute("DELETE FROM dorm_member_stats WHERE member_id = ?", (member_id,))
             else:
                 epoch = int(dorm["membership_epoch"])
                 is_owner = membership["role"] == "OWNER"
@@ -842,6 +865,28 @@ class DormStore:
                     """,
                     (dorm_id,),
                 ).fetchall()
+                stat_rows = conn.execute(
+                    """
+                    SELECT member_id, other_user_sign, photo_sign, location_sign, qrcode_sign,
+                           click_sign, gesture_sign, password_sign, updated_at_ms
+                    FROM dorm_member_stats
+                    WHERE dorm_id = ?
+                    """,
+                    (dorm_id,),
+                ).fetchall()
+                stats_by_member = {
+                    row["member_id"]: {
+                        "otherUserSign": int(row["other_user_sign"]),
+                        "photoSign": int(row["photo_sign"]),
+                        "locationSign": int(row["location_sign"]),
+                        "qrcodeSign": int(row["qrcode_sign"]),
+                        "clickSign": int(row["click_sign"]),
+                        "gestureSign": int(row["gesture_sign"]),
+                        "passwordSign": int(row["password_sign"]),
+                        "updatedAtMs": int(row["updated_at_ms"]),
+                    }
+                    for row in stat_rows
+                }
                 members = [
                     {
                         "memberId": row["member_id"],
@@ -849,6 +894,7 @@ class DormStore:
                         "displayName": row["display_name"],
                         "maskedPhone": row["masked_phone"],
                         "joinedAtMs": int(row["joined_at_ms"]),
+                        "signStats": stats_by_member.get(row["member_id"]),
                     }
                     for row in member_rows
                 ]
@@ -1549,6 +1595,72 @@ class DormStore:
                 )
             state = self._build_state_dict_locked(conn, identity["member_id"], now)
             return state
+
+    def upsert_self_stats(
+        self,
+        raw_member_id: Any,
+        raw_auth_secret: Any,
+        dorm_id: str,
+        stats_raw: Any,
+    ) -> dict[str, Any]:
+        stats_in = clean_sign_stats_input(stats_raw, "stats")
+        now = now_ms()
+        with self._tx() as conn:
+            identity = self._auth_locked(conn, raw_member_id, raw_auth_secret, allow_register=False, now=now)
+            dorm, _ = self._require_member_locked(conn, dorm_id, identity["member_id"])
+            cid = dorm["dorm_id"]
+            member_id = identity["member_id"]
+            existing = conn.execute(
+                """
+                SELECT other_user_sign, photo_sign, location_sign, qrcode_sign,
+                       click_sign, gesture_sign, password_sign
+                FROM dorm_member_stats
+                WHERE dorm_id = ? AND member_id = ?
+                """,
+                (cid, member_id),
+            ).fetchone()
+            is_unchanged = existing is not None and (
+                int(existing["other_user_sign"]) == stats_in["other_user_sign"]
+                and int(existing["photo_sign"]) == stats_in["photo_sign"]
+                and int(existing["location_sign"]) == stats_in["location_sign"]
+                and int(existing["qrcode_sign"]) == stats_in["qrcode_sign"]
+                and int(existing["click_sign"]) == stats_in["click_sign"]
+                and int(existing["gesture_sign"]) == stats_in["gesture_sign"]
+                and int(existing["password_sign"]) == stats_in["password_sign"]
+            )
+            if not is_unchanged:
+                conn.execute(
+                    """
+                    INSERT INTO dorm_member_stats (
+                        dorm_id, member_id, other_user_sign, photo_sign, location_sign,
+                        qrcode_sign, click_sign, gesture_sign, password_sign, updated_at_ms
+                    )
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(dorm_id, member_id) DO UPDATE SET
+                        other_user_sign = excluded.other_user_sign,
+                        photo_sign = excluded.photo_sign,
+                        location_sign = excluded.location_sign,
+                        qrcode_sign = excluded.qrcode_sign,
+                        click_sign = excluded.click_sign,
+                        gesture_sign = excluded.gesture_sign,
+                        password_sign = excluded.password_sign,
+                        updated_at_ms = excluded.updated_at_ms
+                    """,
+                    (
+                        cid,
+                        member_id,
+                        stats_in["other_user_sign"],
+                        stats_in["photo_sign"],
+                        stats_in["location_sign"],
+                        stats_in["qrcode_sign"],
+                        stats_in["click_sign"],
+                        stats_in["gesture_sign"],
+                        stats_in["password_sign"],
+                        now,
+                    ),
+                )
+                self._bump_epoch_locked(conn, cid, now)
+            return self._build_state_dict_locked(conn, member_id, now)
 
     def preimport_accounts(
         self,

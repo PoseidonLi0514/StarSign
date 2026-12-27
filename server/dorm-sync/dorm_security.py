@@ -46,6 +46,7 @@ MAX_AUTH_SECRET_LEN = 128
 GCM_IV_BYTES = 12
 MIN_PAYLOAD_CIPHERTEXT_BYTES = 17
 MAX_PAYLOAD_CIPHERTEXT_BYTES = 65536
+MAX_SIGN_STAT_COUNT = 1_000_000
 
 UNIFIED_AUTH_ERROR_MSG = "设备身份未注册或鉴权失败"
 
@@ -307,6 +308,21 @@ def clean_encrypted_account_input(raw: Any, field_prefix: str = "account") -> di
         "has_face_photos": 1 if has_face_photos else 0,
         "iv_b64": iv_b64,
         "ciphertext_b64": ciphertext_b64,
+    }
+
+
+def clean_sign_stats_input(raw: Any, field_prefix: str = "stats") -> dict[str, int]:
+    """校验客户端上传的纯整数签到次数统计（不含任何 PII）。"""
+    if not isinstance(raw, dict):
+        raise ApiError(400, "INVALID_PARAM", f"签到统计对象格式错误：{field_prefix}")
+    return {
+        "other_user_sign": clean_int(raw.get("otherUserSign"), f"{field_prefix}.otherUserSign", 0, MAX_SIGN_STAT_COUNT),
+        "photo_sign": clean_int(raw.get("photoSign"), f"{field_prefix}.photoSign", 0, MAX_SIGN_STAT_COUNT),
+        "location_sign": clean_int(raw.get("locationSign"), f"{field_prefix}.locationSign", 0, MAX_SIGN_STAT_COUNT),
+        "qrcode_sign": clean_int(raw.get("qrcodeSign"), f"{field_prefix}.qrcodeSign", 0, MAX_SIGN_STAT_COUNT),
+        "click_sign": clean_int(raw.get("clickSign"), f"{field_prefix}.clickSign", 0, MAX_SIGN_STAT_COUNT),
+        "gesture_sign": clean_int(raw.get("gestureSign"), f"{field_prefix}.gestureSign", 0, MAX_SIGN_STAT_COUNT),
+        "password_sign": clean_int(raw.get("passwordSign"), f"{field_prefix}.passwordSign", 0, MAX_SIGN_STAT_COUNT),
     }
 
 

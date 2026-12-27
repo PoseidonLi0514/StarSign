@@ -1277,6 +1277,181 @@ class DormServerV2Test(unittest.TestCase):
         self.assertEqual(len(state_ev["events"]), 50)
         self.assertEqual(invite_id, inv["invite"]["inviteId"])
 
+    def test_member_sign_stats_sync_cleanup_and_v2_migration(self) -> None:
+        import sqlite3
+
+        owner = self.new_member("owner")
+        mate = self.new_member("mate")
+        outsider = self.new_member("outsider")
+        room_key = secrets.token_bytes(32)
+        dorm_id = f"dorm_{secrets.token_hex(12)}"
+
+        # 建寝并邀请室友直进
+        st, created, _ = self.request(
+            "POST",
+            "/v2/dorms",
+            member=owner,
+            body={
+                "dormId": dorm_id,
+                "dormName": "排行榜测试寝室",
+                "maxMembers": 4,
+                "displayName": "群主甲",
+                "maskedPhone": "138****0001",
+                "selfAccount": make_encrypted_account(room_key, dorm_id, "13800000001", "群主甲"),
+            },
+        )
+        self.assertEqual(st, 200)
+        assert created is not None
+        self.assertIsNone(created["members"][0]["signStats"])
+
+        st, inv, _ = self.request(
+            "POST",
+            f"/v2/dorms/{dorm_id}/invites",
+            member=owner,
+            body={"ttlMinutes": 30, "maxUses": 3, "requiresApproval": False},
+        )
+        self.assertEqual(st, 200)
+        assert inv is not None
+
+        st, joined, _ = self.request(
+            "POST",
+            "/v2/dorms/invites/join",
+            member=mate,
+            body={
+                "dormId": dorm_id,
+                "inviteCode": inv["inviteCode"],
+                "displayName": "室友乙",
+                "maskedPhone": "138****0002",
+                "account": make_encrypted_account(room_key, dorm_id, "13800000002", "室友乙"),
+            },
+        )
+        self.assertEqual(st, 200)
+        assert joined is not None
+        epoch_before = joined["dorm"]["membershipEpoch"]
+
+        # 群主上报统计 -> 写入成功且递增 epoch
+        owner_stats = {
+            "otherUserSign": 12,
+            "photoSign": 3,
+            "locationSign": 10,
+            "qrcodeSign": 5,
+            "clickSign": 4,
+            "gestureSign": 2,
+            "passwordSign": 1,
+        }
+        st, after_owner_stats, _ = self.request(
+            "PUT", f"/v2/dorms/{dorm_id}/stats/self", member=owner, body=owner_stats
+        )
+        self.assertEqual(st, 200)
+        assert after_owner_stats is not None
+        epoch_after_first = after_owner_stats["dorm"]["membershipEpoch"]
+        self.assertEqual(epoch_after_first, epoch_before + 1)
+        by_id = {m["memberId"]: m for m in after_owner_stats["members"]}
+        self.assertEqual(by_id[owner[0]]["signStats"]["otherUserSign"], 12)
+        self.assertEqual(by_id[owner[0]]["signStats"]["locationSign"], 10)
+        self.assertIsNone(by_id[mate[0]]["signStats"])
+
+        # 相同统计重复上报必须幂等且不递增 epoch
+        st, after_dup, _ = self.request(
+            "PUT", f"/v2/dorms/{dorm_id}/stats/self", member=owner, body=owner_stats
+        )
+        self.assertEqual(st, 200)
+        assert after_dup is not None
+        self.assertEqual(after_dup["dorm"]["membershipEpoch"], epoch_after_first)
+
+        # 室友上报更高代签数
+        mate_stats = {
+            "otherUserSign": 25,
+            "photoSign": 1,
+            "locationSign": 20,
+            "qrcodeSign": 8,
+            "clickSign": 2,
+            "gestureSign": 0,
+            "passwordSign": 3,
+        }
+        st, after_mate_stats, _ = self.request(
+            "PUT", f"/v2/dorms/{dorm_id}/stats/self", member=mate, body=mate_stats
+        )
+        self.assertEqual(st, 200)
+        assert after_mate_stats is not None
+        self.assertEqual(after_mate_stats["dorm"]["membershipEpoch"], epoch_after_first + 1)
+        by_id = {m["memberId"]: m for m in after_mate_stats["members"]}
+        self.assertEqual(by_id[mate[0]]["signStats"]["otherUserSign"], 25)
+        self.assertEqual(by_id[owner[0]]["signStats"]["otherUserSign"], 12)
+
+        # 参数校验与越权拦截
+        st, _, _ = self.request(
+            "PUT",
+            f"/v2/dorms/{dorm_id}/stats/self",
+            member=owner,
+            body={**owner_stats, "otherUserSign": -1},
+        )
+        self.assertEqual(st, 400)
+        st, _, _ = self.request(
+            "PUT",
+            f"/v2/dorms/{dorm_id}/stats/self",
+            member=owner,
+            body={**owner_stats, "photoSign": True},
+        )
+        self.assertEqual(st, 400)
+        st, _, _ = self.request(
+            "PUT",
+            f"/v2/dorms/{dorm_id}/stats/self",
+            member=owner,
+            body={**owner_stats, "locationSign": 2_000_000},
+        )
+        self.assertEqual(st, 400)
+        st, _, _ = self.request(
+            "POST",
+            "/v2/identities/register",
+            member=outsider,
+            body={"displayName": "外部成员", "maskedPhone": "138****0099"},
+        )
+        self.assertEqual(st, 200)
+        st, _, _ = self.request(
+            "PUT", f"/v2/dorms/{dorm_id}/stats/self", member=outsider, body=owner_stats
+        )
+        self.assertEqual(st, 403)
+
+        # 移出成员后应同步清理该成员的统计记录
+        st, _, _ = self.request("POST", f"/v2/dorms/{dorm_id}/members/{mate[0]}/kick", member=owner)
+        self.assertEqual(st, 200)
+        with self.store._lock:
+            mate_stat_row = self.store._conn.execute(
+                "SELECT 1 FROM dorm_member_stats WHERE dorm_id = ? AND member_id = ?",
+                (dorm_id, mate[0]),
+            ).fetchone()
+            self.assertIsNone(mate_stat_row)
+
+        # 解散寝室后应清理全寝统计记录
+        st, _, _ = self.request("DELETE", f"/v2/dorms/{dorm_id}", member=owner)
+        self.assertEqual(st, 200)
+        with self.store._lock:
+            remaining = self.store._conn.execute(
+                "SELECT COUNT(*) FROM dorm_member_stats WHERE dorm_id = ?",
+                (dorm_id,),
+            ).fetchone()[0]
+            self.assertEqual(remaining, 0)
+
+        # 模拟旧版 v2 数据库（user_version=2 且无 dorm_member_stats 表）应无损自动迁移至 Schema 3
+        v2_db = self.store.db_path.parent / "upgrade_from_v2.sqlite3"
+        raw_conn = sqlite3.connect(str(v2_db))
+        raw_conn.execute("CREATE TABLE dorms (dorm_id TEXT PRIMARY KEY)")
+        raw_conn.execute("PRAGMA user_version = 2")
+        raw_conn.commit()
+        raw_conn.close()
+
+        migrated_store = DormStore(v2_db)
+        try:
+            ver = int(migrated_store._conn.execute("PRAGMA user_version").fetchone()[0])
+            self.assertEqual(ver, 3)
+            has_table = migrated_store._conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'dorm_member_stats'"
+            ).fetchone()
+            self.assertIsNotNone(has_table)
+        finally:
+            migrated_store.close()
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -18,6 +18,7 @@ import io.starsign.app.data.dorm.DormRules
 import io.starsign.app.data.dorm.DormSuperLink
 import io.starsign.app.data.dorm.filterCandidateLocalOtherUsers
 import io.starsign.app.data.dorm.isMainAccountMismatched
+import io.starsign.app.data.dorm.toDormSignStatsDto
 import io.starsign.app.datastore.ChaoxingSignFakerDataStore
 import io.starsign.app.utilities.ChaoxingPredictableException
 import io.starsign.app.utilities.chaoxingDataStore
@@ -109,6 +110,7 @@ internal class DormViewModel(
                 _uiState.update { prev ->
                     prev.copy(
                         localDormState = dormState,
+                        localSignStats = snapshot.analysis.toDormSignStatsDto(),
                         hasRoomKey = roomKey != null,
                         isAccountMismatch = isMismatch,
                         availableSelfFaces = faces,
@@ -649,7 +651,11 @@ internal class DormViewModel(
                 isAccountMismatch = outcome.isAccountMismatch,
                 remoteState = effectiveRemote,
                 serverClockAnchor = anchor ?: prev.serverClockAnchor,
-                accountSyncStatuses = outcome.accountSyncStatuses,
+                accountSyncStatuses = if (outcome.isPreserveAccountSyncStatuses && outcome.accountSyncStatuses.isEmpty()) {
+                    prev.accountSyncStatuses
+                } else {
+                    outcome.accountSyncStatuses
+                },
                 lastSyncReport = nextLastSyncReport,
                 clipboardInvite = if (effectiveRemote?.status == DormRules.STATUS_NONE) prev.clipboardInvite else null,
                 dialog = if (shouldCloseDialog) null else prev.dialog,

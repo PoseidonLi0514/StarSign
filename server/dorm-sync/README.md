@@ -10,7 +10,7 @@
 
 - `dorm_server.py`：入口文件，负责环境变量加载、Fail-Closed 校验、加固 HTTP/1.1 + 异步 TLS 握手服务器与 `/v2/*` 路由分发；
 - `dorm_security.py`：设备密钥加盐 HMAC-SHA256 鉴权、滑动窗口限流器、受信任反代 CIDR 解析及 AES-256-GCM 密文与盲哈希校验；
-- `dorm_store.py`：SQLite WAL 7 表（`identities` / `dorms` / `dorm_members` / `dorm_accounts` / `invites` / `join_requests` / `dorm_events`）与核心事务引擎。
+- `dorm_store.py`：SQLite WAL 8 表（`identities` / `dorms` / `dorm_members` / `dorm_accounts` / `invites` / `join_requests` / `dorm_events` / `dorm_member_stats`）与核心事务引擎（已有 v2 库自动无损升级至 Schema 3）。
 
 ## 安全边界
 

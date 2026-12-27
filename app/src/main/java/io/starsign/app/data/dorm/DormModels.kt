@@ -92,6 +92,17 @@ internal data class DecideRequest(
     val decision: String
 )
 
+@Serializable
+internal data class UpsertDormSignStatsRequest(
+    val otherUserSign: Int = 0,
+    val photoSign: Int = 0,
+    val locationSign: Int = 0,
+    val qrcodeSign: Int = 0,
+    val clickSign: Int = 0,
+    val gestureSign: Int = 0,
+    val passwordSign: Int = 0
+)
+
 // ====================== 响应 DTO（/v2/*） ======================
 
 @Serializable
@@ -116,12 +127,29 @@ internal data class DormSummaryDto(
 )
 
 @Serializable
+internal data class DormSignStatsDto(
+    val otherUserSign: Int = 0,
+    val photoSign: Int = 0,
+    val locationSign: Int = 0,
+    val qrcodeSign: Int = 0,
+    val clickSign: Int = 0,
+    val gestureSign: Int = 0,
+    val passwordSign: Int = 0,
+    val updatedAtMs: Long = 0L
+) {
+    /** 6 种签到方式次数总和（含自己签到与帮他人代签，代签次数已包含在其中）。 */
+    val totalSignCount: Int
+        get() = photoSign + locationSign + qrcodeSign + clickSign + gestureSign + passwordSign
+}
+
+@Serializable
 internal data class DormMemberDto(
     val memberId: String = "",
     val role: String = DormRules.ROLE_MEMBER,
     val displayName: String = "",
     val maskedPhone: String = "",
-    val joinedAtMs: Long = 0L
+    val joinedAtMs: Long = 0L,
+    val signStats: DormSignStatsDto? = null
 )
 
 @Serializable

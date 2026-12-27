@@ -22,6 +22,7 @@ import io.starsign.app.data.dorm.DormMeStateResponse
 import io.starsign.app.data.dorm.DormMemberDto
 import io.starsign.app.data.dorm.DormRules
 import io.starsign.app.data.dorm.DormServerConfigStatus
+import io.starsign.app.data.dorm.DormSignStatsDto
 import io.starsign.app.data.dorm.DormSuperLink
 import io.starsign.app.data.dorm.DormSyncReport
 import io.starsign.app.datastore.DormLocalState
@@ -122,6 +123,7 @@ internal data class DormUiState(
     val hasRoomKey: Boolean = false,
     val isAccountMismatch: Boolean = false,
     val localDormState: DormLocalState = DormLocalState.getDefaultInstance(),
+    val localSignStats: DormSignStatsDto = DormSignStatsDto(),
     val remoteState: DormMeStateResponse? = null,
     val serverClockAnchor: DormServerClockAnchor? = null,
     val accountSyncStatuses: Map<String, DormAccountLocalSyncStatus> = emptyMap(),
