@@ -199,14 +199,9 @@ internal fun CreateDormDialog(
 
                 if (candidates.isNotEmpty()) {
                     Text(
-                        text = "顺手预导入本地已有室友（可选，已选 ${selectedPhones.size}/$maxSelectable）",
+                        text = "同时导入本地室友（${selectedPhones.size}/$maxSelectable）",
                         fontSize = 13.sp,
                         fontWeight = FontWeight.Medium
-                    )
-                    Text(
-                        text = "预导入后全寝立刻可用；对方日后入寝凭手机号自动认领，且你本地原手动账号不会受影响。",
-                        fontSize = 11.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     candidates.forEach { candidate ->
                         key(candidate.phoneNumber) {
@@ -233,7 +228,7 @@ internal fun CreateDormDialog(
             Button(
                 onClick = { onConfirm(dormName.trim(), maxMembers, selectedPhones.toList()) },
                 enabled = !isBusy && isNameValid
-            ) { Text(if (isBusy) "创建中…" else "立即创建") }
+            ) { Text(if (isBusy) "创建中…" else "创建") }
         },
         dismissButton = {
             TextButton(onClick = onDismiss, enabled = !isBusy) { Text("取消") }
@@ -258,7 +253,7 @@ internal fun CreateInviteOptionsDialog(
 
     AlertDialog(
         onDismissRequest = { if (!isBusy) onDismiss() },
-        title = { Text("生成 SuperLink 邀请") },
+        title = { Text("邀请室友") },
         text = {
             Column(
                 modifier = Modifier
@@ -268,7 +263,7 @@ internal fun CreateInviteOptionsDialog(
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 DialogInlineErrorBanner(errorMessage)
-                Text("选择邀请有效期", fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                Text("有效期", fontSize = 13.sp, fontWeight = FontWeight.Medium)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     ttlPresets.forEach { (minutes, label) ->
                         FilterChip(
@@ -281,7 +276,7 @@ internal fun CreateInviteOptionsDialog(
                 }
 
                 DormIntStepperRow(
-                    label = "可用次数上限：$maxUses 次",
+                    label = "可用次数：$maxUses 次",
                     value = maxUses,
                     minValue = 1,
                     maxValue = 20,
@@ -294,14 +289,7 @@ internal fun CreateInviteOptionsDialog(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text("入寝需群主审批", fontSize = 14.sp, fontWeight = FontWeight.Medium)
-                        Text(
-                            text = if (isRequiresApproval) "室友点开链接提交加密账号后，需你点击同意才生效" else "默认免审批：室友点开链接或扫码一步直进",
-                            fontSize = 12.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
+                    Text("需要群主同意", fontSize = 14.sp, fontWeight = FontWeight.Medium)
                     Switch(
                         checked = isRequiresApproval,
                         onCheckedChange = { isRequiresApproval = it },
@@ -314,7 +302,7 @@ internal fun CreateInviteOptionsDialog(
             Button(
                 onClick = { onConfirm(selectedTtl, maxUses, isRequiresApproval) },
                 enabled = !isBusy
-            ) { Text(if (isBusy) "生成中…" else "生成邀请") }
+            ) { Text(if (isBusy) "生成中…" else "生成") }
         },
         dismissButton = {
             TextButton(onClick = onDismiss, enabled = !isBusy) { Text("取消") }
@@ -361,7 +349,7 @@ internal fun ShowDormInviteQrDialog(
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 DialogInlineErrorBanner(errorMessage)
-                val modeLabel = if (created.invite.requiresApproval) "需群主审批" else "免审批一步直进"
+                val modeLabel = if (created.invite.requiresApproval) "需审批" else "免审批"
                 Text(
                     text = "「${dormName.ifBlank { "我的寝室" }}」· $modeLabel · 限 ${created.invite.maxUses} 次",
                     fontSize = 13.sp,
@@ -391,7 +379,7 @@ internal fun ShowDormInviteQrDialog(
                     clockAnchor = clockAnchor
                 ) { remain, isExpired ->
                     Text(
-                        text = if (isExpired) "该邀请链接已过期，请关闭后重新生成" else "剩余有效：$remain（含本地端到端密钥 #k=）",
+                        text = if (isExpired) "邀请已过期" else "剩余有效：$remain",
                         fontSize = 12.sp,
                         color = if (isExpired) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -400,23 +388,23 @@ internal fun ShowDormInviteQrDialog(
                         onClick = {
                             copySensitiveToClipboard(context, "StarSign 寝室邀请", created.shareMessage)
                             if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
-                                Toast.makeText(context, "已复制分享文案，可直接发到寝室群", Toast.LENGTH_SHORT).show()
+                                Toast.makeText(context, "已复制分享文案", Toast.LENGTH_SHORT).show()
                             }
                         },
                         enabled = !isExpired && !isBusy,
                         modifier = Modifier.fillMaxWidth()
-                    ) { Text("复制微信分享文案") }
+                    ) { Text("复制分享文案") }
 
                     OutlinedButton(
                         onClick = {
                             copySensitiveToClipboard(context, "StarSign 邀请链接", created.inviteUrl)
                             if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
-                                Toast.makeText(context, "已复制纯邀请链接", Toast.LENGTH_SHORT).show()
+                                Toast.makeText(context, "已复制邀请链接", Toast.LENGTH_SHORT).show()
                             }
                         },
                         enabled = !isExpired && !isBusy,
                         modifier = Modifier.fillMaxWidth()
-                    ) { Text("仅复制 SuperLink 链接") }
+                    ) { Text("复制链接") }
                 }
             }
         },
@@ -427,7 +415,7 @@ internal fun ShowDormInviteQrDialog(
             TextButton(
                 onClick = { onRevoke(created.invite.inviteId) },
                 enabled = !isBusy
-            ) { Text("作废此链接", color = MaterialTheme.colorScheme.error) }
+            ) { Text("作废", color = MaterialTheme.colorScheme.error) }
         }
     )
 }
@@ -445,22 +433,17 @@ internal fun PasteDormInviteDialog(
 
     AlertDialog(
         onDismissRequest = { if (!isBusy) onDismiss() },
-        title = { Text("粘贴寝室邀请链接") },
+        title = { Text("粘贴邀请链接") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 DialogInlineErrorBanner(errorMessage)
-                Text(
-                    text = "支持直接粘贴完整微信分享文案、https:// SuperLink 或 starsign://dorm-join 链接。",
-                    fontSize = 12.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
                 OutlinedTextField(
                     value = inputText,
                     onValueChange = {
                         inputText = it
                         parseError = null
                     },
-                    label = { Text("邀请链接或分享文本") },
+                    label = { Text("邀请链接或分享文案") },
                     minLines = 3,
                     maxLines = 5,
                     isError = parseError != null,
@@ -477,13 +460,13 @@ internal fun PasteDormInviteDialog(
                 onClick = {
                     val parsed = DormSuperLink.parseInviteInput(inputText)
                     if (parsed == null) {
-                        parseError = "未识别到合法邀请链接（需包含 d、c 参数与 #k= 密钥片段）"
+                        parseError = "未识别到有效邀请链接"
                     } else {
                         onParsedInvite(parsed)
                     }
                 },
                 enabled = !isBusy && inputText.isNotBlank()
-            ) { Text(if (isBusy) "校验中…" else "校验并预览") }
+            ) { Text(if (isBusy) "校验中…" else "下一步") }
         },
         dismissButton = {
             TextButton(onClick = onDismiss, enabled = !isBusy) { Text("取消") }
@@ -501,26 +484,27 @@ internal fun PreviewDormInviteDialog(
     onDismiss: () -> Unit,
     onConfirmJoin: () -> Unit
 ) {
-    val joinButtonText = if (preview.requiresApproval) "提交入寝申请" else "立即加入并同步"
+    val joinButtonText = if (preview.requiresApproval) "申请加入" else "加入"
     var isInviteExpired by remember(preview.expiresAtMs) { mutableStateOf(false) }
     val canJoin = !preview.isLocked && !preview.isFull && preview.remainingUses > 0 && !isInviteExpired
 
     AlertDialog(
         onDismissRequest = { if (!isBusy) onDismiss() },
-        title = { Text("加入寝室「${preview.dormName}」") },
+        title = { Text("加入「${preview.dormName}」") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 DialogInlineErrorBanner(errorMessage)
-                Text("群主：${preview.ownerName}", fontSize = 14.sp)
                 Text(
-                    text = "成员：${preview.memberCount} 人 · 共享账号：${preview.activeAccountCount}/${preview.maxMembers}",
+                    text = "群主：${preview.ownerName} · 成员 ${preview.activeAccountCount}/${preview.maxMembers}",
                     fontSize = 14.sp
                 )
-                Text(
-                    text = if (preview.requiresApproval) "入寝方式：需群主点击同意（加密账号随申请一并提交）" else "入寝方式：免审批一步直进",
-                    fontSize = 13.sp,
-                    color = MaterialTheme.colorScheme.primary
-                )
+                if (preview.requiresApproval) {
+                    Text(
+                        text = "需群主同意后加入",
+                        fontSize = 13.sp,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
                 if (preview.expiresAtMs > 0L) {
                     DormCountdownText(
                         expiresAtMs = preview.expiresAtMs,
@@ -529,27 +513,22 @@ internal fun PreviewDormInviteDialog(
                     ) { remain, isExpired ->
                         isInviteExpired = isExpired
                         Text(
-                            text = if (isExpired) "该邀请链接已过期" else "邀请剩余有效：$remain · 剩余次数：${preview.remainingUses}",
+                            text = if (isExpired) "邀请已过期" else "剩余有效：$remain · 剩余 ${preview.remainingUses} 次",
                             fontSize = 12.sp,
                             color = if (isExpired) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                 }
                 when {
-                    preview.isLocked -> Text("该寝室已锁定，暂无法加入。", color = MaterialTheme.colorScheme.error, fontSize = 12.sp)
-                    preview.isFull -> Text("该寝室成员人数已满。", color = MaterialTheme.colorScheme.error, fontSize = 12.sp)
-                    preview.remainingUses <= 0 -> Text("该邀请链接使用次数已耗尽。", color = MaterialTheme.colorScheme.error, fontSize = 12.sp)
+                    preview.isLocked -> Text("该寝室已锁定", color = MaterialTheme.colorScheme.error, fontSize = 12.sp)
+                    preview.isFull -> Text("寝室人数已满", color = MaterialTheme.colorScheme.error, fontSize = 12.sp)
+                    preview.remainingUses <= 0 -> Text("邀请次数已用完", color = MaterialTheme.colorScheme.error, fontSize = 12.sp)
                     preview.canClaimOnly -> Text(
-                        text = "提示：账号名额已满，仅群主已预导入的室友可凭同手机号自动认领加入。",
+                        text = "名额已满，仅已导入的室友可直接加入",
                         fontSize = 12.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
-                Text(
-                    text = "加入后你的学习通凭据与所选人脸将使用链接中的本地密钥端到端加密同步，服务器无法解密。",
-                    fontSize = 12.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
             }
         },
         confirmButton = {
@@ -583,13 +562,8 @@ internal fun SelectLocalRoommatesDialog(
         if (pruned != selectedPhones) selectedPhones = pruned
     }
 
-    val title = if (mode == LocalRoommatePickerMode.PRE_IMPORT) "预导入本地室友" else "推荐本地室友给群主"
-    val subtitle = if (mode == LocalRoommatePickerMode.PRE_IMPORT) {
-        "勾选你本地手动扫码添加过的室友，端到端加密后立即共享给全寝；对方本人日后入寝可自动认领。"
-    } else {
-        "勾选你本地手动添加过的室友提交给群主，群主一键同意后全寝可用。"
-    }
-    val confirmLabel = if (mode == LocalRoommatePickerMode.PRE_IMPORT) "立即预导入" else "提交推荐"
+    val title = if (mode == LocalRoommatePickerMode.PRE_IMPORT) "导入本地室友" else "推荐本地室友"
+    val confirmLabel = if (mode == LocalRoommatePickerMode.PRE_IMPORT) "导入" else "推荐"
 
     AlertDialog(
         onDismissRequest = { if (!isBusy) onDismiss() },
@@ -603,16 +577,15 @@ internal fun SelectLocalRoommatesDialog(
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 DialogInlineErrorBanner(errorMessage)
-                Text(subtitle, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 if (maxSelectable == 0) {
                     Text(
-                        text = "当前寝室活跃账号名额已满，请先让群主调高人数上限或移除未认领账号后再导入。",
+                        text = "寝室人数已满",
                         fontSize = 12.sp,
                         color = MaterialTheme.colorScheme.error
                     )
                 } else {
                     Text(
-                        text = "当前剩余可用账号名额：$maxSelectable（已选 ${selectedPhones.size}/$maxSelectable）",
+                        text = "已选 ${selectedPhones.size}/$maxSelectable",
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Medium,
                         color = MaterialTheme.colorScheme.primary
@@ -620,7 +593,7 @@ internal fun SelectLocalRoommatesDialog(
                 }
                 if (candidates.isEmpty()) {
                     Text(
-                        text = "暂无可导入的本地手动室友（已排除本人、已在寝室池中的室友及无密码账号）。",
+                        text = "暂无可导入的本地室友",
                         fontSize = 13.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(vertical = 8.dp)
@@ -679,7 +652,7 @@ internal fun EditDormSettingsDialog(
 
     AlertDialog(
         onDismissRequest = { if (!isBusy) onDismiss() },
-        title = { Text("修改寝室设置") },
+        title = { Text("寝室设置") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 DialogInlineErrorBanner(errorMessage)
@@ -726,7 +699,7 @@ internal fun TransferOwnerDialog(
 
     AlertDialog(
         onDismissRequest = { if (!isBusy) onDismiss() },
-        title = { Text("转让群主身份") },
+        title = { Text("转让群主") },
         text = {
             Column(
                 modifier = Modifier
@@ -737,7 +710,7 @@ internal fun TransferOwnerDialog(
             ) {
                 DialogInlineErrorBanner(errorMessage)
                 Text(
-                    text = "转让后你将变为普通成员，新群主将拥有邀请、审批、移出成员与解散寝室权限。",
+                    text = "转让后你将变为普通成员",
                     fontSize = 12.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )

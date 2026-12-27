@@ -49,41 +49,28 @@ internal fun DormPendingSection(
                     Icon(
                         painterResource(R.drawable.ic_clock_fading),
                         contentDescription = null,
-                        modifier = Modifier.size(22.dp),
+                        modifier = Modifier.size(20.dp),
                         tint = MaterialTheme.colorScheme.onSecondaryContainer
                     )
                     Spacer(Modifier.width(8.dp))
                     Text(
-                        text = "等待群主审批入寝",
-                        fontSize = 18.sp,
+                        text = "等待群主同意",
+                        fontSize = 17.sp,
                         fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.onSecondaryContainer
                     )
                 }
-                Spacer(Modifier.height(8.dp))
-                Text(
-                    text = "目标寝室：${pendingRequest.dormName.ifBlank { "寝室" }}",
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.Medium,
-                    color = MaterialTheme.colorScheme.onSecondaryContainer
-                )
                 Spacer(Modifier.height(6.dp))
-                Text(
-                    text = "你的加密账号已随申请提交。群主点击同意后将自动连通并完成同步，无需再次操作。",
-                    fontSize = 13.sp,
-                    lineHeight = 19.sp,
-                    color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.9f)
-                )
-                Spacer(Modifier.height(10.dp))
                 DormCountdownText(
                     expiresAtMs = pendingRequest.expiresAtMs,
                     clockAnchor = clockAnchor,
                     onExpired = onRefresh
                 ) { remain, isExpired ->
+                    val dormLabel = pendingRequest.dormName.ifBlank { "寝室" }
                     Text(
-                        text = if (isExpired) "申请已超时，正在同步最新状态…" else "申请有效剩余：$remain（页面每 5 秒自动刷新）",
-                        fontSize = 12.sp,
-                        color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.78f)
+                        text = if (isExpired) "$dormLabel · 申请已过期" else "$dormLabel · 剩余 $remain",
+                        fontSize = 13.sp,
+                        color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.85f)
                     )
                 }
             }
@@ -100,7 +87,7 @@ internal fun DormPendingSection(
             ) {
                 Icon(painterResource(R.drawable.ic_refresh_rounded), null, Modifier.size(18.dp))
                 Spacer(Modifier.width(6.dp))
-                Text("立即刷新")
+                Text("刷新")
             }
             OutlinedButton(
                 onClick = { onCancelRequest(pendingRequest.requestId) },

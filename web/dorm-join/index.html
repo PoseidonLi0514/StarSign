@@ -171,18 +171,17 @@
   </div>
 
   <main class="card">
-    <span class="badge">StarSign · 寝室端到端同步</span>
-    <h1>加入寝室账号池</h1>
-    <p id="subtitle" class="subtitle">正在解析邀请参数并唤起 StarSign 客户端…</p>
+    <span class="badge">StarSign</span>
+    <h1>加入寝室</h1>
+    <p id="subtitle" class="subtitle">正在打开 StarSign…</p>
 
     <div id="statusBanner" class="banner"></div>
 
     <button id="openAppBtn" class="btn btn-primary" type="button">在 StarSign 中打开</button>
-    <button id="copyLinkBtn" class="btn btn-secondary" type="button">复制邀请链接（粘贴兜底）</button>
+    <button id="copyLinkBtn" class="btn btn-secondary" type="button">复制邀请链接</button>
 
     <div class="note">
-      <strong>隐私与零知识说明：</strong><br />
-      寝室加密密钥仅保存在链接 <code>#k=</code> 片段中，根据 HTTP 协议规范<strong>永不会上传至本中转页服务器</strong>。本页无任何外链资源与第三方统计脚本，仅在本地浏览器完成深链拼装。
+      本地端到端加密同步，密钥仅保存在链接 <code>#k=</code> 中，不会上传至中转页服务器。
     </div>
   </main>
 
@@ -231,8 +230,8 @@
 
       var isValid = ID_RE.test(dormId) && CODE_RE.test(inviteCode) && KEY_RE.test(roomKey);
       if (!isValid) {
-        subtitleEl.textContent = "邀请链接不完整或已损坏，请联系寝室群主重新复制完整的邀请链接。";
-        showBanner("err", "缺少有效的寝室标识（d）、邀请码（c）或本地密钥片段（#k=）。");
+        subtitleEl.textContent = "邀请链接无效，请让群主重新发送。";
+        showBanner("err", "链接参数不完整或已损坏。");
         openBtn.disabled = true;
         copyBtn.disabled = true;
         return;
@@ -284,10 +283,10 @@
       copyBtn.addEventListener("click", function () {
         copyText(deepLink).then(
           function () {
-            showBanner("ok", "已复制深链，现在打开 StarSign 进入「寝室」页即可自动识别加入。");
+            showBanner("ok", "已复制链接，打开 StarSign 寝室页即可自动识别加入。");
           },
           function () {
-            showBanner("warn", "浏览器未授予剪贴板权限，请手动全选复制地址栏链接后粘贴至 StarSign 寝室页。");
+            showBanner("warn", "无法自动复制，请手动复制地址栏链接后粘贴到 StarSign 寝室页。");
           }
         );
       });
@@ -296,11 +295,11 @@
       });
 
       if (isInAppBrowser) {
-        subtitleEl.textContent = "检测到微信/QQ 内置浏览器，受系统限制无法直接唤起应用。";
-        showBanner("warn", "请点右上角「在浏览器打开」，或直接点下方按钮复制链接后打开 StarSign 寝室页。");
+        subtitleEl.textContent = "请点右上角「在浏览器打开」，或复制链接后打开 StarSign。";
+        showBanner("warn", "微信/QQ 内置浏览器无法直接唤起应用。");
         maskEl.classList.add("show");
       } else {
-        subtitleEl.textContent = "若未自动跳转，请点击下方按钮打开 StarSign，或复制链接在寝室页粘贴加入。";
+        subtitleEl.textContent = "若未自动打开，请点击下方按钮或复制链接在 StarSign 中粘贴。";
         setTimeout(triggerOpenApp, 260);
       }
     })();

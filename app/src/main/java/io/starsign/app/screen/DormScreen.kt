@@ -210,7 +210,6 @@ fun DormScreen(
                 }
 
                 activeRemote == null && uiState.errorMessage != null && isLocalJoinedOrPending -> {
-                    val dormLabel = uiState.localDormState.dormName.ifBlank { "你的寝室" }
                     Card(
                         modifier = Modifier.fillMaxWidth(),
                         shape = RoundedCornerShape(16.dp),
@@ -221,13 +220,13 @@ fun DormScreen(
                             verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             Text(
-                                text = "暂时无法连接寝室服务",
-                                fontSize = 16.sp,
+                                text = "无法连接寝室服务",
+                                fontSize = 15.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 color = MaterialTheme.colorScheme.onErrorContainer
                             )
                             Text(
-                                text = "本地仍保留「$dormLabel」及已同步账号，不影响本地代签。失败原因：${uiState.errorMessage}",
+                                text = "不影响本地已有账号（${uiState.errorMessage}）",
                                 fontSize = 13.sp,
                                 color = MaterialTheme.colorScheme.onErrorContainer
                             )
@@ -235,7 +234,7 @@ fun DormScreen(
                                 onClick = { viewModel.refresh(isForceFull = true, isInitial = true) },
                                 enabled = !uiState.isActionBusy
                             ) {
-                                Text("重新连接")
+                                Text("重试")
                             }
                         }
                     }
@@ -278,9 +277,9 @@ fun DormScreen(
                         onRejectJoinRequest = { reqId, name ->
                             viewModel.openDialog(
                                 DormDialogState.ConfirmAction(
-                                    title = "拒绝入寝申请",
-                                    message = "确定要拒绝「$name」加入本寝室吗？对方提交的临时密文将被立即清空。",
-                                    confirmText = "确认拒绝",
+                                    title = "拒绝加入",
+                                    message = "确定拒绝「$name」加入寝室？",
+                                    confirmText = "拒绝",
                                     isDestructive = true,
                                     action = DormPendingConfirmAction.RejectJoinRequest(dorm.dormId, reqId)
                                 )
@@ -292,9 +291,9 @@ fun DormScreen(
                         onRejectNomination = { accId, name ->
                             viewModel.openDialog(
                                 DormDialogState.ConfirmAction(
-                                    title = "拒绝推荐导入",
-                                    message = "确定要拒绝导入成员推荐的「$name」吗？",
-                                    confirmText = "确认拒绝",
+                                    title = "拒绝导入",
+                                    message = "确定拒绝导入「$name」？",
+                                    confirmText = "拒绝",
                                     isDestructive = true,
                                     action = DormPendingConfirmAction.RejectNomination(dorm.dormId, accId)
                                 )
@@ -310,8 +309,8 @@ fun DormScreen(
                             viewModel.openDialog(
                                 DormDialogState.ConfirmAction(
                                     title = "移出成员",
-                                    message = "确定要将「${member.displayName}（${member.maskedPhone}）」移出寝室吗？服务端将立即吊销其访问权限并从账号池移除其账号。",
-                                    confirmText = "确认移出",
+                                    message = "确定移出「${member.displayName}（${member.maskedPhone}）」？",
+                                    confirmText = "移出",
                                     isDestructive = true,
                                     action = DormPendingConfirmAction.KickMember(dorm.dormId, member.memberId)
                                 )
@@ -320,9 +319,9 @@ fun DormScreen(
                         onDeleteUnclaimedAccount = { account ->
                             viewModel.openDialog(
                                 DormDialogState.ConfirmAction(
-                                    title = "移除托管账号",
-                                    message = "确定要从寝室账号池移除未认领的「${account.displayName}（${account.maskedPhone}）」吗？",
-                                    confirmText = "确认移除",
+                                    title = "移除成员",
+                                    message = "确定移除「${account.displayName}（${account.maskedPhone}）」？",
+                                    confirmText = "移除",
                                     isDestructive = true,
                                     action = DormPendingConfirmAction.DeleteUnclaimedAccount(dorm.dormId, account.accountId)
                                 )
@@ -339,15 +338,15 @@ fun DormScreen(
                         },
                         onRequestLeave = {
                             val ownerExtra = if (dorm.myRole == DormRules.ROLE_OWNER) {
-                                if (remote.members.size > 1) "你是群主，退出后群主身份将自动顺延给最早入寝的室友。" else "你是最后一位成员，退出后寝室将自动解散。"
+                                if (remote.members.size > 1) "退出后群主将自动顺延。" else "你是最后一位成员，退出后将自动解散。"
                             } else {
                                 ""
                             }
                             viewModel.openDialog(
                                 DormDialogState.ConfirmAction(
-                                    title = "退出寝室「${dorm.dormName}」",
-                                    message = "${ownerExtra}退出后将自动清理通过寝室新导入的室友账号，但会完整保留你原本手动扫码添加的本地账号。",
-                                    confirmText = "确认退出",
+                                    title = "退出「${dorm.dormName}」",
+                                    message = "${ownerExtra}退出后将清理寝室同步来的账号，手动添加的账号不受影响。",
+                                    confirmText = "退出",
                                     isDestructive = true,
                                     action = DormPendingConfirmAction.LeaveDorm(dorm.dormId)
                                 )
@@ -356,9 +355,9 @@ fun DormScreen(
                         onRequestDissolve = {
                             viewModel.openDialog(
                                 DormDialogState.ConfirmAction(
-                                    title = "解散寝室「${dorm.dormName}」",
-                                    message = "解散后服务端将彻底删除寝室及全部加密数据，全员本地将自动清理寝室新导入的账号（原手动扫码添加的账号仍会保留）。此操作不可撤销。",
-                                    confirmText = "确认解散",
+                                    title = "解散「${dorm.dormName}」",
+                                    message = "解散后将清理全员寝室同步账号（手动添加的账号不受影响），不可撤销。",
+                                    confirmText = "解散",
                                     isDestructive = true,
                                     action = DormPendingConfirmAction.DissolveDorm(dorm.dormId)
                                 )
@@ -377,9 +376,9 @@ fun DormScreen(
                         onCancelRequest = { requestId ->
                             viewModel.openDialog(
                                 DormDialogState.ConfirmAction(
-                                    title = "撤回入寝申请",
-                                    message = "确定要撤回加入「${req.dormName}」的申请吗？撤回后服务端暂存的密文将立即清空。",
-                                    confirmText = "确认撤回",
+                                    title = "撤回申请",
+                                    message = "确定撤回加入「${req.dormName}」的申请？",
+                                    confirmText = "撤回",
                                     isDestructive = true,
                                     action = DormPendingConfirmAction.CancelPendingRequest(requestId)
                                 )
@@ -477,7 +476,7 @@ private fun DormInviteScanOverlay(
             }
         ) {
             Text(
-                text = "请扫描寝室群主展示的 StarSign SuperLink 邀请二维码",
+                text = "扫描寝室邀请二维码",
                 fontSize = 14.sp,
                 fontWeight = FontWeight.Medium,
                 color = Color.White,

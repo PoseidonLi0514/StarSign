@@ -5,7 +5,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -107,8 +106,17 @@ internal fun DormLandingSection(
                 shape = RoundedCornerShape(14.dp),
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Column(modifier = Modifier.padding(14.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.weight(1f)
+                    ) {
                         Icon(
                             painterResource(R.drawable.ic_sparkles),
                             contentDescription = null,
@@ -118,21 +126,20 @@ internal fun DormLandingSection(
                         Spacer(Modifier.width(6.dp))
                         Text(
                             text = clipboardInvite.sourceHint,
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Medium,
                             color = MaterialTheme.colorScheme.onSecondaryContainer
                         )
                     }
-                    Spacer(Modifier.height(8.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        TextButton(onClick = onDismissClipboardInvite, enabled = !isBusy) {
+                            Text("忽略")
+                        }
                         Button(
                             onClick = { onAcceptClipboardInvite(clipboardInvite.parsed) },
                             enabled = !isBusy
                         ) {
-                            Text("一键查看并加入")
-                        }
-                        TextButton(onClick = onDismissClipboardInvite, enabled = !isBusy) {
-                            Text("忽略")
+                            Text("加入")
                         }
                     }
                 }
@@ -141,50 +148,12 @@ internal fun DormLandingSection(
 
         Card(
             modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(16.dp),
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer)
-        ) {
-            Column(modifier = Modifier.padding(16.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(
-                        painterResource(R.drawable.ic_dorm_house),
-                        contentDescription = null,
-                        modifier = Modifier.size(26.dp),
-                        tint = MaterialTheme.colorScheme.onPrimaryContainer
-                    )
-                    Spacer(Modifier.width(8.dp))
-                    Text(
-                        text = "寝室端到端共享账号池",
-                        fontSize = 18.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onPrimaryContainer
-                    )
-                }
-                Spacer(Modifier.height(6.dp))
-                Text(
-                    text = "建群即用，支持群主预导入本地已有室友、SuperLink 微信一键拉人，密码与人脸照片在本地端到端加密后静默自动同步。",
-                    fontSize = 13.sp,
-                    lineHeight = 19.sp,
-                    color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.88f)
-                )
-            }
-        }
-
-        // 主操作 1：创建寝室（支持顺手预导入本地室友）
-        Card(
-            modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(16.dp)
         ) {
-            Column(modifier = Modifier.padding(16.dp)) {
-                Text("创建新寝室", fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
-                Spacer(Modifier.height(4.dp))
-                Text(
-                    "立即生效，无需等全员同时上线；可顺手勾选你本地已扫码加过的室友一键预导入，室友日后入寝凭手机号盲哈希自动认领。",
-                    fontSize = 13.sp,
-                    lineHeight = 18.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Spacer(Modifier.height(12.dp))
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
                 Button(
                     onClick = onCreateDorm,
                     enabled = isServerReady && !isBusy,
@@ -194,29 +163,11 @@ internal fun DormLandingSection(
                     Spacer(Modifier.width(6.dp))
                     Text("创建寝室")
                 }
-            }
-        }
-
-        // 主操作 2：扫码 / 粘贴 SuperLink 加入寝室
-        Card(
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(16.dp)
-        ) {
-            Column(modifier = Modifier.padding(16.dp)) {
-                Text("加入已有寝室", fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
-                Spacer(Modifier.height(4.dp))
-                Text(
-                    "扫描群主二维码，或直接点开/粘贴微信群里的 SuperLink 邀请链接即可加入并自动同步全寝代签账号。",
-                    fontSize = 13.sp,
-                    lineHeight = 18.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Spacer(Modifier.height(12.dp))
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Button(
+                    OutlinedButton(
                         onClick = onScanInvite,
                         enabled = isServerReady && !isBusy,
                         modifier = Modifier.weight(1f)
@@ -239,10 +190,9 @@ internal fun DormLandingSection(
         }
 
         Text(
-            text = "零知识隐私保护：寝室加密密钥仅存于邀请链接 #k= 片段与本机，服务器不接触明文手机号、密码或人脸照片。退寝后自动清理寝室新导入账号，保留你原手动扫码添加的室友。",
-            fontSize = 12.sp,
-            lineHeight = 17.sp,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            text = "账号与人脸经本地端到端加密同步，服务器不存明文",
+            fontSize = 11.sp,
+            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
             modifier = Modifier.padding(horizontal = 4.dp)
         )
     }

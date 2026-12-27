@@ -313,7 +313,7 @@ internal object DormSuperLink {
         val modeNote = if (requiresApproval) "（需群主确认）" else "（点开直接入寝）"
         return buildString {
             append("邀请你加入 StarSign 寝室「${dormName.ifBlank { "我的寝室" }}」$modeNote\n")
-            append("点击链接或在 StarSign 寝室页扫码/粘贴即可端到端加密同步代签账号：\n")
+            append("点击链接或在 StarSign 寝室页扫码/粘贴即可加入：\n")
             append(inviteUrl)
         }
     }

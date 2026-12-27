@@ -254,11 +254,7 @@ internal class DormViewModel(
         }
         val key = "${parsed.dormId}:${parsed.inviteCode}"
         if (key == dismissedClipboardKey) return
-        val hint = if (rawClipboard.contains("https://", ignoreCase = true)) {
-            "检测到剪贴板中的寝室 SuperLink 邀请"
-        } else {
-            "检测到剪贴板中的 StarSign 寝室邀请链接"
-        }
+        val hint = "检测到剪贴板中的寝室邀请"
         _uiState.update {
             it.copy(clipboardInvite = DormClipboardInviteBanner(parsed = parsed, sourceHint = hint))
         }
@@ -362,7 +358,7 @@ internal class DormViewModel(
             val msg = if (res.primaryCount > 0) {
                 "已提交 ${res.primaryCount} 位室友给群主审批"
             } else {
-                "所选室友已在寝室账号池或待审批列表中"
+                "所选室友已在寝室成员或待审批列表中"
             }
             emitSnackbar(msg)
         }
@@ -382,7 +378,7 @@ internal class DormViewModel(
             val outcome = repository.deleteUnclaimedAccount(dormId, accountId)
             dismissDialog()
             applyRefreshOutcome(outcome, isSilent = true)
-            emitSnackbar("已从寝室账号池移除该托管账号")
+            emitSnackbar("已移除该成员")
         }
     }
 
