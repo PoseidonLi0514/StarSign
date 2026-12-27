@@ -2,6 +2,7 @@ package io.starsign.app.data.dorm
 
 import android.content.Context
 import androidx.datastore.core.DataStore
+import io.starsign.app.api.ChaoxingDeviceInfoHelper
 import io.starsign.app.api.ChaoxingFaceHelper
 import io.starsign.app.api.ChaoxingHttpRequesterPool
 import io.starsign.app.api.ChaoxingOtherUserHelper
@@ -294,7 +295,8 @@ internal class DormAccountSyncEngine(
         if (existing.isObsoleteSession || existing.cookiesCount == 0) return false
         val normalizedPwd = payload.encryptedPassword.replace(" ", "+")
         if (existing.password != normalizedPwd) return false
-        if (!payload.deviceCode.isNullOrBlank() && existing.deviceCode != payload.deviceCode.trim()) return false
+        val normalizedDeviceCode = ChaoxingDeviceInfoHelper.normalizeSharedDeviceCode(payload.deviceCode)
+        if (normalizedDeviceCode != null && existing.deviceCode != normalizedDeviceCode) return false
         if (!payload.uniqueId.isNullOrBlank() && existing.uniqueId != payload.uniqueId.trim()) return false
         if (!payload.deviceModel.isNullOrBlank() && existing.deviceModel != payload.deviceModel.trim()) return false
 

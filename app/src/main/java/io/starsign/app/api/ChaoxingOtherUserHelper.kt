@@ -449,7 +449,7 @@ object ChaoxingOtherUserHelper {
                     excludePhoneNumber = sharedEntity.phoneNumber
                 )
                 val sharedDeviceCode =
-            ChaoxingDeviceInfoHelper.normalizeSharedDeviceCode(sharedEntity.deviceCode)
+                    ChaoxingDeviceInfoHelper.normalizeSharedDeviceCode(sharedEntity.deviceCode)
                 val isSharedDeviceCodeUsable = sharedDeviceCode != null &&
                         ChaoxingDeviceInfoHelper.isUsableDeviceCode(
                             sharedDeviceCode,
@@ -582,7 +582,11 @@ object ChaoxingOtherUserHelper {
                 }
             }.build()
         }
-        if (!isLoginSession) ChaoxingHttpRequesterPool.invalidate(phoneNumber)
+        if (isLoginSession) {
+            ChaoxingDeviceInfoHelper.invalidateLocalDeviceCodeResolution()
+        } else {
+            ChaoxingHttpRequesterPool.invalidate(phoneNumber)
+        }
         deviceCode
     }
 

@@ -210,8 +210,10 @@ fun SettingScreen(
                             oaid.isAvailable &&
                                 resolution.source == ChaoxingDeviceInfoHelper.DeviceCodeSource.OAID_COLLIDED_FALLBACK ->
                                 "真机 OAID 与本地代签账号冲突，已继续使用独立设备码"
-                            oaid.isAvailable ->
+                            oaid.isAvailable && resolution.isNotRandomizedDeviceCode ->
                                 "已通过 ${LocalOaidReader.providerDisplayName(oaid.provider)} 验证真机 OAID，设备码与官方学在西电一致"
+                            oaid.isAvailable ->
+                                "已检测到真机 OAID，当前继续沿用独立设备码"
                             oaid.status == LocalOaidStatus.ZERO_OR_LIMITED ->
                                 "仍未获取到 OAID：请在系统隐私设置开启广告标识符（OAID）"
                             oaid.status == LocalOaidStatus.UNSUPPORTED ->

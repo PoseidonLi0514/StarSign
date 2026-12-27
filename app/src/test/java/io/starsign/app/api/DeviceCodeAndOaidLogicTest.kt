@@ -60,12 +60,21 @@ class DeviceCodeAndOaidLogicTest {
     }
 
     @Test
-    fun oaidValidatorRejectsZeroEmptyAndLimited() {
+    fun oaidValidatorRejectsZeroEmptyPlaceholdersAndLimited() {
+        assertTrue(OaidValidator.isInvalidZeroOaid("0"))
+        assertTrue(OaidValidator.isInvalidZeroOaid("00000000"))
         assertTrue(OaidValidator.isInvalidZeroOaid("0000000000000000"))
         assertTrue(OaidValidator.isInvalidZeroOaid("00000000-0000-0000-0000-000000000000"))
         assertTrue(OaidValidator.isInvalidZeroOaid("0".repeat(64)))
         assertFalse(OaidValidator.isInvalidZeroOaid("f770663f1f22c33a"))
         assertFalse(OaidValidator.isInvalidZeroOaid("dfeb1639-fc7b-4e81-8cd4-8cc3d4e309a4"))
+
+        assertTrue(OaidValidator.parseTrackLimitFlag("true"))
+        assertTrue(OaidValidator.parseTrackLimitFlag("TRUE"))
+        assertTrue(OaidValidator.parseTrackLimitFlag("1"))
+        assertFalse(OaidValidator.parseTrackLimitFlag("false"))
+        assertFalse(OaidValidator.parseTrackLimitFlag("0"))
+        assertFalse(OaidValidator.parseTrackLimitFlag(null))
 
         assertEquals(
             LocalOaidStatus.ZERO_OR_LIMITED,
@@ -74,6 +83,14 @@ class DeviceCodeAndOaidLogicTest {
         assertEquals(
             LocalOaidStatus.ZERO_OR_LIMITED,
             OaidValidator.evaluateRawOaid("00000000-0000-0000-0000-000000000000", provider = "honor").status
+        )
+        assertEquals(
+            LocalOaidStatus.ZERO_OR_LIMITED,
+            OaidValidator.evaluateRawOaid("null", provider = "xiaomi").status
+        )
+        assertEquals(
+            LocalOaidStatus.ZERO_OR_LIMITED,
+            OaidValidator.evaluateRawOaid("UNKNOWN", provider = "oppo_oplus").status
         )
         assertEquals(
             LocalOaidStatus.ZERO_OR_LIMITED,
@@ -205,12 +222,98 @@ class DeviceCodeAndOaidLogicTest {
     }
 
     @Test
-    fun normalizeSharedDeviceCodeRestoresSpacesToPlus() {
+    fun resolveLocalDecisionRespectsDuplicatedSignFlagUntilManualRefresh() {
+        val fallbackCode = ChaoxingDeviceInfoHelper.encryptDeviceCode("d53f1d9cc99e42f0acb095e538b56524")
+        val realOaid = LocalOaidResult(
+            status = LocalOaidStatus.OK,
+            oaid = "f770663f1f22c33a",
+            provider = "xiaomi"
+        )
+
+        val autoDecision = ChaoxingDeviceInfoHelper.resolveLocalDeviceCodeDecision(
+            storedDeviceCode = fallbackCode,
+            isStoredNotRandomized = false,
+            isStoredDuplicatedBefore = true,
+            storedUniqueId = "d53f1d9cc99e42f0acb095e538b56524",
+            oaidResult = realOaid,
+            occupiedDeviceCodes = emptySet(),
+            isForceUpgradeOaid = false
+        )
+        assertEquals(fallbackCode, autoDecision.deviceCode)
+        assertFalse(autoDecision.isNotRandomizedDeviceCode)
+        assertEquals(ChaoxingDeviceInfoHelper.DeviceCodeSource.FALLBACK_CACHED, autoDecision.source)
+        assertFalse(autoDecision.shouldWrite)
+
+        val manualDecision = ChaoxingDeviceInfoHelper.resolveLocalDeviceCodeDecision(
+            storedDeviceCode = fallbackCode,
+            isStoredNotRandomized = false,
+            isStoredDuplicatedBefore = true,
+            storedUniqueId = "d53f1d9cc99e42f0acb095e538b56524",
+            oaidResult = realOaid,
+            occupiedDeviceCodes = emptySet(),
+            isForceUpgradeOaid = true
+        )
+        assertEquals("mOW8MOt4Ewb+gVfX0OZbtMo+3W2FKfGichnoLiFd2iU=", manualDecision.deviceCode)
+        assertTrue(manualDecision.isNotRandomizedDeviceCode)
+        assertEquals(ChaoxingDeviceInfoHelper.DeviceCodeSource.UPGRADED_TO_OAID, manualDecision.source)
+        assertTrue(manualDecision.shouldWrite)
+        assertTrue(manualDecision.shouldClearDuplicatedFlag)
+    }
+
+    @Test
+    fun resolveLocalDecisionReturnsCachedWhenAlreadyUsingRealOaid() {
+        val oaidCode = ChaoxingDeviceInfoHelper.encryptDeviceCode("f770663f1f22c33a")
+        val realOaid = LocalOaidResult(
+            status = LocalOaidStatus.OK,
+            oaid = "f770663f1f22c33a",
+            provider = "xiaomi"
+        )
+
+        val decision = ChaoxingDeviceInfoHelper.resolveLocalDeviceCodeDecision(
+            storedDeviceCode = oaidCode,
+            isStoredNotRandomized = true,
+            isStoredDuplicatedBefore = false,
+            storedUniqueId = "d53f1d9cc99e42f0acb095e538b56524",
+            oaidResult = realOaid,
+            occupiedDeviceCodes = emptySet()
+        )
+        assertEquals(oaidCode, decision.deviceCode)
+        assertTrue(decision.isNotRandomizedDeviceCode)
+        assertEquals(ChaoxingDeviceInfoHelper.DeviceCodeSource.OAID_CACHED, decision.source)
+        assertFalse(decision.shouldWrite)
+    }
+
+    @Test
+    fun resolveLocalDecisionFallsBackToRandomWhenUniqueIdCodeAlsoCollides() {
+        val uniqueId = "d53f1d9cc99e42f0acb095e538b56524"
+        val uniqueIdCode = ChaoxingDeviceInfoHelper.encryptDeviceCode(uniqueId)
+
+        val decision = ChaoxingDeviceInfoHelper.resolveLocalDeviceCodeDecision(
+            storedDeviceCode = "",
+            isStoredNotRandomized = false,
+            isStoredDuplicatedBefore = false,
+            storedUniqueId = uniqueId,
+            oaidResult = LocalOaidResult(status = LocalOaidStatus.UNSUPPORTED),
+            occupiedDeviceCodes = setOf(uniqueIdCode)
+        )
+        assertNotEquals(uniqueIdCode, decision.deviceCode)
+        assertEquals(64, decision.deviceCode.length)
+        assertFalse(decision.isNotRandomizedDeviceCode)
+        assertTrue(decision.shouldWrite)
+        assertEquals(ChaoxingDeviceInfoHelper.DeviceCodeSource.FALLBACK_RANDOM, decision.source)
+    }
+
+    @Test
+    fun normalizeSharedDeviceCodeRestoresSpacesToPlusAndStripsLineBreaks() {
         assertEquals(
             "mOW8MOt4Ewb+gVfX0OZbtMo+3W2FKfGichnoLiFd2iU=",
             ChaoxingDeviceInfoHelper.normalizeSharedDeviceCode(" mOW8MOt4Ewb gVfX0OZbtMo 3W2FKfGichnoLiFd2iU= ")
         )
-        assertNull(ChaoxingDeviceInfoHelper.normalizeSharedDeviceCode("   "))
+        assertEquals(
+            "mOW8MOt4Ewb+gVfX0OZbtMo+3W2FKfGichnoLiFd2iU=",
+            ChaoxingDeviceInfoHelper.normalizeSharedDeviceCode("mOW8MOt4Ewb gVfX0OZbtMo\r\n 3W2FKfGichnoLiFd2iU=\n")
+        )
+        assertNull(ChaoxingDeviceInfoHelper.normalizeSharedDeviceCode("   \r\n "))
         assertNull(ChaoxingDeviceInfoHelper.normalizeSharedDeviceCode(null))
     }
 }

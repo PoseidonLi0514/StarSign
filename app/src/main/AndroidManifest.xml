@@ -40,6 +40,7 @@
         <package android:name="com.huawei.hms" />
         <package android:name="com.heytap.openid" />
         <package android:name="com.coloros.mcs" />
+        <package android:name="com.oplus.stdid" />
         <package android:name="com.vivo.vms" />
         <package android:name="com.samsung.android.deviceidservice" />
         <package android:name="com.zui.deviceidservice" />

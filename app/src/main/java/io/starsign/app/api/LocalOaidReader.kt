@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.ServiceConnection
 import android.content.pm.PackageManager
+import android.content.pm.ResolveInfo
 import android.net.Uri
 import android.os.Binder
 import android.os.Build
@@ -65,11 +66,29 @@ data class LocalOaidResult(
  * 纯逻辑 OAID 合法性校验工具（对齐学在西电 `rn/b.java:51-54`，便于 JVM 单元测试）。
  */
 internal object OaidValidator {
-    private val INVALID_ZERO_REGEX = Regex("^0{16,64}$")
+    private val INVALID_ZERO_REGEX = Regex("^0+$")
+    private val INVALID_PLACEHOLDER_VALUES = setOf(
+        "null",
+        "unknown",
+        "none",
+        "n/a",
+        "na",
+        "undefined",
+        "invalid"
+    )
 
     fun isInvalidZeroOaid(raw: String): Boolean {
         val normalized = raw.trim().replace("-", "")
         return normalized.isNotEmpty() && INVALID_ZERO_REGEX.matches(normalized)
+    }
+
+    fun isInvalidPlaceholderOaid(raw: String): Boolean =
+        raw.trim().lowercase(Locale.US) in INVALID_PLACEHOLDER_VALUES
+
+    /** 兼容厂商 Settings.Global / ContentProvider 中的布尔表示（"true"/"1" 均视为已开启限制）。 */
+    fun parseTrackLimitFlag(raw: String?): Boolean {
+        val trimmed = raw?.trim().orEmpty()
+        return trimmed.equals("true", ignoreCase = true) || trimmed == "1"
     }
 
     fun evaluateRawOaid(
@@ -84,7 +103,7 @@ internal object OaidValidator {
             )
         }
         val trimmed = rawOaid?.trim().orEmpty()
-        if (trimmed.isEmpty() || isInvalidZeroOaid(trimmed)) {
+        if (trimmed.isEmpty() || isInvalidZeroOaid(trimmed) || isInvalidPlaceholderOaid(trimmed)) {
             return LocalOaidResult(
                 status = LocalOaidStatus.ZERO_OR_LIMITED,
                 provider = provider
@@ -105,6 +124,7 @@ internal object OaidValidator {
  */
 object LocalOaidReader {
     private const val BIND_TIMEOUT_MS = 2_000L
+    private const val ERROR_CACHE_TTL_MS = 30_000L
 
     private val queryMutex = Mutex()
     private val _latestResult = MutableStateFlow<LocalOaidResult?>(null)
@@ -112,6 +132,21 @@ object LocalOaidReader {
 
     @Volatile
     private var cachedResult: LocalOaidResult? = null
+
+    @Volatile
+    private var cachedAtMonotonicMs: Long = 0L
+
+    private fun monotonicMillis(): Long = System.nanoTime() / 1_000_000L
+
+    private fun usableCachedResult(): LocalOaidResult? {
+        val current = cachedResult ?: return null
+        if (current.status == LocalOaidStatus.ERROR &&
+            monotonicMillis() - cachedAtMonotonicMs >= ERROR_CACHE_TTL_MS
+        ) {
+            return null
+        }
+        return current
+    }
 
     fun providerDisplayName(provider: String): String = when (provider) {
         "xiaomi" -> "小米 / HyperOS"
@@ -135,23 +170,27 @@ object LocalOaidReader {
         forceRefresh: Boolean = false
     ): LocalOaidResult {
         if (!forceRefresh) {
-            cachedResult?.let { return it }
+            usableCachedResult()?.let { return it }
         }
         val appContext = context.applicationContext
         return withContext(Dispatchers.IO) {
             queryMutex.withLock {
                 if (!forceRefresh) {
-                    cachedResult?.let { return@withLock it }
+                    usableCachedResult()?.let { return@withLock it }
                 }
-                val result = probeAllProviders(appContext)
+                val result = probeAllProviders(appContext, isForceRefresh = forceRefresh)
                 cachedResult = result
+                cachedAtMonotonicMs = monotonicMillis()
                 _latestResult.value = result
                 result
             }
         }
     }
 
-    private fun probeAllProviders(context: Context): LocalOaidResult {
+    private fun probeAllProviders(
+        context: Context,
+        isForceRefresh: Boolean
+    ): LocalOaidResult {
         var fallbackResult: LocalOaidResult? = null
         fun consider(candidate: LocalOaidResult?): LocalOaidResult? {
             if (candidate == null) return null
@@ -170,8 +209,8 @@ object LocalOaidReader {
         // 1. 优先按本机 ROM / 厂商特征匹配对应通道
         val primaryProbes: List<() -> LocalOaidResult?> = buildList {
             if (isXiaomiFamily()) add { readXiaomiOaid(context) }
-            if (isHonorOnly()) add { readHonorOaid(context) }
-            if (isHuaweiOrHonorFamily()) add { readHuaweiOaid(context) }
+            if (isHonorOnly()) add { readHonorOaid(context, isForceRefresh) }
+            if (isHuaweiOrHonorFamily()) add { readHuaweiOaid(context, isForceRefresh) }
             if (isOppoFamily()) {
                 add { readOppoHeyTapOaid(context) }
                 add { readOppoOplusOaid(context) }
@@ -197,14 +236,17 @@ object LocalOaidReader {
         // 3. 若厂商字段被改写/子品牌未命中，再基于已安装系统服务包做一次静默兜底探测
         if (fallbackResult == null) {
             val serviceFallbackProbes: List<Pair<() -> Boolean, () -> LocalOaidResult?>> = listOf(
-                { isHonorServiceAvailable(context) } to { readHonorOaid(context) },
-                { findHuaweiHmsPackage(context) != null } to { readHuaweiOaid(context) },
+                { isXiaomiIdProviderPresent() } to { readXiaomiOaid(context) },
+                { isHonorServiceAvailable(context) } to { readHonorOaid(context, isForceRefresh) },
+                { findHuaweiHmsPackage(context) != null } to { readHuaweiOaid(context, isForceRefresh) },
                 { isPackageInstalled(context, "com.heytap.openid") } to { readOppoHeyTapOaid(context) },
-                { isPackageInstalled(context, "com.coloros.mcs") } to { readOppoOplusOaid(context) },
+                { resolveOplusServiceComponent(context) != null } to { readOppoOplusOaid(context) },
                 { resolveProvider(context, "com.vivo.vms.IdProvider") } to { readVivoOaid(context) },
                 { isPackageInstalled(context, "com.samsung.android.deviceidservice") } to { readSamsungOaid(context) },
                 { isPackageInstalled(context, "com.zui.deviceidservice") } to { readLenovoOaid(context) },
                 { resolveProvider(context, "com.meizu.flyme.openidsdk") } to { readMeizuOaid(context) },
+                { Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && resolveProvider(context, "cn.nubia.identity") } to { readNubiaOaid(context) },
+                { isPackageInstalled(context, "com.asus.msa.SupplementaryDID") } to { readAsusOaid(context) },
                 { isPackageInstalled(context, "com.android.creator") } to { readFreemeOaid(context) }
             )
             for ((isPresent, probe) in serviceFallbackProbes) {
@@ -221,6 +263,10 @@ object LocalOaidReader {
     }
 
     // ====================== 1. 小米 / Redmi / POCO / 黑鲨 ======================
+
+    @SuppressLint("PrivateApi")
+    private fun isXiaomiIdProviderPresent(): Boolean =
+        runCatching { Class.forName("com.android.id.impl.IdProviderImpl") }.isSuccess
 
     @SuppressLint("PrivateApi")
     private fun readXiaomiOaid(context: Context): LocalOaidResult? {
@@ -243,110 +289,110 @@ object LocalOaidReader {
     private fun isHonorServiceAvailable(context: Context): Boolean {
         if (!isPackageInstalled(context, "com.hihonor.id")) return false
         val intent = Intent("com.hihonor.id.HnOaIdService").setPackage("com.hihonor.id")
-        return runCatching {
-            context.packageManager.queryIntentServices(intent, 0).isNotEmpty()
-        }.getOrDefault(false)
+        return queryIntentServicesCompat(context, intent).isNotEmpty()
     }
 
-    private fun readHonorOaid(context: Context): LocalOaidResult? {
+    private fun readHonorOaid(
+        context: Context,
+        isForceRefresh: Boolean
+    ): LocalOaidResult? {
         if (!isHonorServiceAvailable(context)) return null
 
-        // 对齐荣耀 AdvertisingIdClient：优先读取 Settings.Global 缓存（oaid + oaid_limit_state）
+        var globalSettingsFallback: LocalOaidResult? = null
+        // 对齐荣耀 AdvertisingIdClient：非强制刷新时尝试 Settings.Global 缓存；
+        // 若缓存受限/失效或处于手动刷新，继续走实时 HnOaIdService AIDL，避免陈旧缓存锁死。
         runCatching {
             val cr = context.contentResolver
             val limitState = Settings.Global.getString(cr, "oaid_limit_state")
             val cachedOaid = Settings.Global.getString(cr, "oaid")
             if (!limitState.isNullOrEmpty() && !cachedOaid.isNullOrEmpty()) {
-                return OaidValidator.evaluateRawOaid(
+                val evaluated = OaidValidator.evaluateRawOaid(
                     rawOaid = cachedOaid,
-                    isTrackLimited = limitState.toBoolean(),
+                    isTrackLimited = OaidValidator.parseTrackLimitFlag(limitState),
+                    provider = "honor"
+                )
+                if (!isForceRefresh && evaluated.isAvailable) {
+                    return evaluated
+                }
+                globalSettingsFallback = evaluated
+            }
+        }
+
+        // 绑定 com.hihonor.id.HnOaIdService，在当前 IO 线程执行 IOAIDService(tx=2,3) 避免阻塞主线程
+        val intent = Intent("com.hihonor.id.HnOaIdService").setPackage("com.hihonor.id")
+        val serviceResult = bindAndQuery(context, intent, provider = "honor") { service ->
+            val callbackLatch = CountDownLatch(2)
+            val oaidRef = AtomicReference<String?>(null)
+            val oaidErrorCodeRef = AtomicReference<Int?>(null)
+            val isLimitedRef = AtomicReference(false)
+            val limitErrorCodeRef = AtomicReference<Int?>(null)
+
+            val oaidCallback = createHonorCallback { retCode, bundle ->
+                if (retCode == 0 && bundle != null) {
+                    oaidRef.set(bundle.getString("oa_id_flag"))
+                } else {
+                    oaidErrorCodeRef.set(retCode)
+                }
+                callbackLatch.countDown()
+            }
+            val limitCallback = createHonorCallback { retCode, bundle ->
+                if (retCode == 0 && bundle != null) {
+                    isLimitedRef.set(bundle.getBoolean("oa_id_limit_state", false))
+                } else {
+                    limitErrorCodeRef.set(retCode)
+                }
+                callbackLatch.countDown()
+            }
+
+            transactHonorService(service, HONOR_TX_GET_OAID, oaidCallback)
+            transactHonorService(service, HONOR_TX_IS_TRACK_LIMITED, limitCallback)
+
+            val isCompleted = runCatching {
+                callbackLatch.await(BIND_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+            }.getOrElse { throwable ->
+                if (throwable is InterruptedException) Thread.currentThread().interrupt()
+                return@bindAndQuery errorResult("honor", throwable)
+            }
+            if (!isCompleted && oaidRef.get().isNullOrEmpty() && !isLimitedRef.get() && oaidErrorCodeRef.get() == null) {
+                return@bindAndQuery LocalOaidResult(
+                    status = LocalOaidStatus.ERROR,
+                    provider = "honor",
+                    errorSummary = "callback_timeout"
+                )
+            }
+            oaidErrorCodeRef.get()?.let { retCode ->
+                return@bindAndQuery LocalOaidResult(
+                    status = LocalOaidStatus.ERROR,
+                    provider = "honor",
+                    errorSummary = "oaid_retCode=$retCode"
+                )
+            }
+            if (isLimitedRef.get()) {
+                return@bindAndQuery OaidValidator.evaluateRawOaid(
+                    rawOaid = oaidRef.get(),
+                    isTrackLimited = true,
                     provider = "honor"
                 )
             }
-        }
-
-        // 绑定 com.hihonor.id.HnOaIdService，通过 IOAIDService(tx=2,3) + IOAIDCallBack 异步接收结果
-        val intent = Intent("com.hihonor.id.HnOaIdService").setPackage("com.hihonor.id")
-        val latch = CountDownLatch(2)
-        val oaidRef = AtomicReference<String?>(null)
-        val isLimitedRef = AtomicReference(false)
-        val errorRef = AtomicReference<Throwable?>(null)
-        val isBound = AtomicBoolean(false)
-
-        val oaidCallback = createHonorCallback { retCode, bundle ->
-            if (retCode == 0 && bundle != null) {
-                oaidRef.set(bundle.getString("oa_id_flag"))
-            }
-            latch.countDown()
-        }
-        val limitCallback = createHonorCallback { retCode, bundle ->
-            if (retCode == 0 && bundle != null) {
-                isLimitedRef.set(bundle.getBoolean("oa_id_limit_state", false))
-            }
-            latch.countDown()
-        }
-
-        val connection = object : ServiceConnection {
-            override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
-                if (service == null) {
-                    latch.countDown()
-                    latch.countDown()
-                    return
+            limitErrorCodeRef.get()?.let { retCode ->
+                if (oaidRef.get().isNullOrEmpty()) {
+                    return@bindAndQuery LocalOaidResult(
+                        status = LocalOaidStatus.ERROR,
+                        provider = "honor",
+                        errorSummary = "limit_retCode=$retCode"
+                    )
                 }
-                runCatching {
-                    transactHonorService(service, HONOR_TX_GET_OAID, oaidCallback)
-                    transactHonorService(service, HONOR_TX_IS_TRACK_LIMITED, limitCallback)
-                }.onFailure { throwable ->
-                    errorRef.set(throwable)
-                    latch.countDown()
-                    latch.countDown()
-                }
-            }
-
-            override fun onServiceDisconnected(name: ComponentName?) {
-                latch.countDown()
-                latch.countDown()
-            }
-        }
-
-        return try {
-            val bound = runCatching {
-                context.bindService(intent, connection, Context.BIND_AUTO_CREATE)
-            }.getOrElse { throwable ->
-                return errorResult("honor", throwable)
-            }
-            if (!bound) {
-                return LocalOaidResult(
-                    status = LocalOaidStatus.ERROR,
-                    provider = "honor",
-                    errorSummary = "bindService=false"
-                )
-            }
-            isBound.set(true)
-            val completed = runCatching {
-                latch.await(BIND_TIMEOUT_MS, TimeUnit.MILLISECONDS)
-            }.getOrElse { throwable ->
-                if (throwable is InterruptedException) Thread.currentThread().interrupt()
-                return errorResult("honor", throwable)
-            }
-            errorRef.get()?.let { return errorResult("honor", it) }
-            if (!completed && oaidRef.get().isNullOrEmpty() && !isLimitedRef.get()) {
-                return LocalOaidResult(
-                    status = LocalOaidStatus.ERROR,
-                    provider = "honor",
-                    errorSummary = "timeout"
-                )
             }
             OaidValidator.evaluateRawOaid(
                 rawOaid = oaidRef.get(),
                 isTrackLimited = isLimitedRef.get(),
                 provider = "honor"
             )
-        } finally {
-            if (isBound.compareAndSet(true, false)) {
-                runCatching { context.unbindService(connection) }
-            }
         }
+        if (serviceResult.status == LocalOaidStatus.ERROR && globalSettingsFallback?.isAvailable == true) {
+            return globalSettingsFallback
+        }
+        return serviceResult
     }
 
     private fun transactHonorService(service: IBinder, code: Int, callback: Binder) {
@@ -407,18 +453,26 @@ object LocalOaidReader {
     private fun findHuaweiHmsPackage(context: Context): String? =
         HUAWEI_HMS_PACKAGES.firstOrNull { isPackageInstalled(context, it) }
 
-    private fun readHuaweiOaid(context: Context): LocalOaidResult? {
-        // 3a. Settings.Global 明文缓存（EMUI / HarmonyOS 常用快速路径）
+    private fun readHuaweiOaid(
+        context: Context,
+        isForceRefresh: Boolean
+    ): LocalOaidResult? {
+        var globalSettingsFallback: LocalOaidResult? = null
+        // 3a. Settings.Global 明文缓存（非强制刷新且结果有效时直接返回；受限/陈旧缓存不短路实时通道）
         runCatching {
             val cr = context.contentResolver
             val cachedOaid = Settings.Global.getString(cr, "pps_oaid")
             val cachedLimit = Settings.Global.getString(cr, "pps_track_limit")
             if (!cachedOaid.isNullOrEmpty() && !cachedLimit.isNullOrEmpty()) {
-                return OaidValidator.evaluateRawOaid(
+                val evaluated = OaidValidator.evaluateRawOaid(
                     rawOaid = cachedOaid,
-                    isTrackLimited = cachedLimit.toBoolean(),
+                    isTrackLimited = OaidValidator.parseTrackLimitFlag(cachedLimit),
                     provider = "huawei"
                 )
+                if (!isForceRefresh && evaluated.isAvailable) {
+                    return evaluated
+                }
+                globalSettingsFallback = evaluated
             }
         }
 
@@ -433,7 +487,7 @@ object LocalOaidReader {
                     if (oaidIndex < 0) return@use null
                     val oaid = cursor.getString(oaidIndex)
                     val isLimited = if (limitIndex >= 0) {
-                        cursor.getString(limitIndex)?.toBoolean() ?: false
+                        OaidValidator.parseTrackLimitFlag(cursor.getString(limitIndex))
                     } else {
                         false
                     }
@@ -448,13 +502,17 @@ object LocalOaidReader {
         }
 
         // 3c. HMS Core AIDL 接口（OpenDeviceIdentifierService）
-        val hmsPackage = findHuaweiHmsPackage(context) ?: return null
+        val hmsPackage = findHuaweiHmsPackage(context) ?: return globalSettingsFallback
         val intent = Intent("com.uodis.opendevice.OPENIDS_SERVICE").setPackage(hmsPackage)
-        return bindAndQuery(context, intent, provider = "huawei") { binder ->
+        val aidlResult = bindAndQuery(context, intent, provider = "huawei") { binder ->
             val oaid = transactString(binder, HUAWEI_DESCRIPTOR, IBinder.FIRST_CALL_TRANSACTION)
             val isLimited = transactBoolean(binder, HUAWEI_DESCRIPTOR, IBinder.FIRST_CALL_TRANSACTION + 1)
             OaidValidator.evaluateRawOaid(oaid, isLimited, provider = "huawei")
         }
+        if (aidlResult.status == LocalOaidStatus.ERROR && globalSettingsFallback?.isAvailable == true) {
+            return globalSettingsFallback
+        }
+        return aidlResult
     }
 
     // ====================== 4. OPPO / 一加 / realme ======================
@@ -476,8 +534,27 @@ object LocalOaidReader {
         }
     }
 
+    private fun resolveOplusServiceComponent(context: Context): ComponentName? {
+        val intent = Intent("action.com.oplus.stdid.ID_SERVICE")
+        val resolved = queryIntentServicesCompat(context, intent)
+            .mapNotNull { it.serviceInfo }
+            .firstOrNull { info ->
+                info.packageName == "com.oplus.stdid" || info.packageName == "com.coloros.mcs"
+            }
+        if (resolved != null) {
+            return ComponentName(resolved.packageName, resolved.name)
+        }
+        return when {
+            isPackageInstalled(context, "com.oplus.stdid") ->
+                ComponentName("com.oplus.stdid", "com.oplus.stdid.IdentifyService")
+            isPackageInstalled(context, "com.coloros.mcs") ->
+                ComponentName("com.coloros.mcs", "com.oplus.stdid.IdentifyService")
+            else -> null
+        }
+    }
+
     private fun readOppoOplusOaid(context: Context): LocalOaidResult? {
-        if (!isPackageInstalled(context, "com.coloros.mcs")) return null
+        val targetComponent = resolveOplusServiceComponent(context) ?: return null
         val signSha1 = readOwnSigningCertSha1(context)
             ?: return LocalOaidResult(
                 status = LocalOaidStatus.ERROR,
@@ -485,7 +562,7 @@ object LocalOaidReader {
                 errorSummary = "missing_signing_sha1"
             )
         val intent = Intent("action.com.oplus.stdid.ID_SERVICE").apply {
-            component = ComponentName("com.coloros.mcs", "com.oplus.stdid.IdentifyService")
+            component = targetComponent
         }
         return bindAndQuery(context, intent, provider = "oppo_oplus") { binder ->
             val oaid = transactOppoSerId(binder, OPLUS_DESCRIPTOR, context.packageName, signSha1)
@@ -594,7 +671,7 @@ object LocalOaidReader {
             val isSupported = transactBoolean(binder, LENOVO_DESCRIPTOR, IBinder.FIRST_CALL_TRANSACTION + 2)
             if (!isSupported) {
                 return@bindAndQuery LocalOaidResult(
-                    status = LocalOaidStatus.ZERO_OR_LIMITED,
+                    status = LocalOaidStatus.UNSUPPORTED,
                     provider = "lenovo"
                 )
             }
@@ -628,14 +705,16 @@ object LocalOaidReader {
             val uri = Uri.parse("content://cn.nubia.identity/identity")
             val client = context.contentResolver.acquireContentProviderClient(uri)
                 ?: return@runCatching null
-            val bundle = try {
-                client.call("getOAID", null, null)
-            } finally {
-                client.close()
-            }
+            val bundle = client.use { it.call("getOAID", null, null) }
             val code = bundle?.getInt("code", -1) ?: -1
-            val oaid = if (code == 0) bundle?.getString("id") else null
-            OaidValidator.evaluateRawOaid(oaid, provider = "nubia")
+            if (code != 0) {
+                return@runCatching LocalOaidResult(
+                    status = LocalOaidStatus.ERROR,
+                    provider = "nubia",
+                    errorSummary = "code=$code"
+                )
+            }
+            OaidValidator.evaluateRawOaid(bundle?.getString("id"), provider = "nubia")
         }.getOrElse { throwable ->
             errorResult("nubia", throwable)
         }
@@ -655,7 +734,7 @@ object LocalOaidReader {
             val isSupported = transactBoolean(binder, ASUS_DESCRIPTOR, IBinder.FIRST_CALL_TRANSACTION)
             if (!isSupported) {
                 return@bindAndQuery LocalOaidResult(
-                    status = LocalOaidStatus.ZERO_OR_LIMITED,
+                    status = LocalOaidStatus.UNSUPPORTED,
                     provider = "asus"
                 )
             }
@@ -690,7 +769,7 @@ object LocalOaidReader {
             val isSupported = transactBoolean(binder, FREEME_DESCRIPTOR, IBinder.FIRST_CALL_TRANSACTION)
             if (!isSupported) {
                 return@bindAndQuery LocalOaidResult(
-                    status = LocalOaidStatus.ZERO_OR_LIMITED,
+                    status = LocalOaidStatus.UNSUPPORTED,
                     provider = "freeme"
                 )
             }
@@ -717,7 +796,7 @@ object LocalOaidReader {
             val isSupported = transactBoolean(binder, MSA_DESCRIPTOR, IBinder.FIRST_CALL_TRANSACTION)
             if (!isSupported) {
                 return@bindAndQuery LocalOaidResult(
-                    status = LocalOaidStatus.ZERO_OR_LIMITED,
+                    status = LocalOaidStatus.UNSUPPORTED,
                     provider = "msa"
                 )
             }
@@ -736,6 +815,7 @@ object LocalOaidReader {
     ): LocalOaidResult {
         val latch = CountDownLatch(1)
         val binderRef = AtomicReference<IBinder?>(null)
+        val failReasonRef = AtomicReference<String?>(null)
         val isBound = AtomicBoolean(false)
 
         val connection = object : ServiceConnection {
@@ -745,17 +825,29 @@ object LocalOaidReader {
             }
 
             override fun onServiceDisconnected(name: ComponentName?) {
+                failReasonRef.compareAndSet(null, "disconnected")
+                latch.countDown()
+            }
+
+            override fun onBindingDied(name: ComponentName?) {
+                failReasonRef.compareAndSet(null, "binding_died")
+                latch.countDown()
+            }
+
+            override fun onNullBinding(name: ComponentName?) {
+                failReasonRef.compareAndSet(null, "null_binding")
                 latch.countDown()
             }
         }
 
         return try {
-            val bound = runCatching {
+            val isBoundSuccess = runCatching {
                 context.bindService(intent, connection, Context.BIND_AUTO_CREATE)
             }.getOrElse { throwable ->
                 return errorResult(provider, throwable)
             }
-            if (!bound) {
+            if (!isBoundSuccess) {
+                runCatching { context.unbindService(connection) }
                 return LocalOaidResult(
                     status = LocalOaidStatus.ERROR,
                     provider = provider,
@@ -763,18 +855,20 @@ object LocalOaidReader {
                 )
             }
             isBound.set(true)
-            val connected = runCatching {
+            val isConnected = runCatching {
                 latch.await(BIND_TIMEOUT_MS, TimeUnit.MILLISECONDS)
             }.getOrElse { throwable ->
                 if (throwable is InterruptedException) Thread.currentThread().interrupt()
                 return errorResult(provider, throwable)
             }
             val binder = binderRef.get()
-            if (!connected || binder == null) {
+            if (!isConnected || binder == null) {
+                val reason = failReasonRef.get()
+                    ?: if (!isConnected) "timeout" else "null_binder"
                 return LocalOaidResult(
                     status = LocalOaidStatus.ERROR,
                     provider = provider,
-                    errorSummary = if (!connected) "timeout" else "null_binder"
+                    errorSummary = reason
                 )
             }
             runCatching {
@@ -839,6 +933,19 @@ object LocalOaidReader {
     }
 
     // ====================== ROM 与系统包探测工具 ======================
+
+    private fun queryIntentServicesCompat(context: Context, intent: Intent): List<ResolveInfo> =
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                context.packageManager.queryIntentServices(
+                    intent,
+                    PackageManager.ResolveInfoFlags.of(0L)
+                )
+            } else {
+                @Suppress("DEPRECATION")
+                context.packageManager.queryIntentServices(intent, 0)
+            }
+        }.getOrDefault(emptyList())
 
     private fun isPackageInstalled(context: Context, packageName: String): Boolean =
         runCatching {

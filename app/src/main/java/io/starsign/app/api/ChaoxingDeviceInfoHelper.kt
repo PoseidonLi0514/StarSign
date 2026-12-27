@@ -168,19 +168,23 @@ object ChaoxingDeviceInfoHelper {
     }.getOrNull()
 
     /**
-     * 规范化外部链接/二维码解析出的 deviceCode：
-     * 部分聊天工具或浏览器会将 `%2B` 还原为裸 `+`，经 `Uri.getQueryParameter` 解码后变成空格，此处与 pwd 保持一致还原为 `+`。
+     * 规范化外部链接/二维码/寝室同步解析出的 deviceCode：
+     * 清除意外折行换行符，并将经 URL query 解码变为空格的裸 `+` 还原为 `+`。
      */
     fun normalizeSharedDeviceCode(raw: String?): String? =
-        raw?.trim()?.replace(" ", "+")?.takeIf { it.isNotEmpty() }
+        raw?.replace("\r", "")
+            ?.replace("\n", "")
+            ?.trim()
+            ?.replace(" ", "+")
+            ?.takeIf { it.isNotEmpty() }
 
-    suspend fun getLocalMachineDeviceCode(
-        context: Context,
-        forceRefreshOaid: Boolean = false
-    ): String {
-        val oaidResult = LocalOaidReader.getOaid(context, forceRefresh = forceRefreshOaid)
-        if (!oaidResult.isAvailable) return ""
-        return encryptDeviceCode(oaidResult.oaid)
+    /**
+     * 当主账号因重复签到降级或退出登录时，清空内存中的本机 OAID/设备码解析快照，
+     * 防止设置页继续展示已过期的“已采集真机 OAID”状态。
+     */
+    fun invalidateLocalDeviceCodeResolution() {
+        _latestLocalDeviceCodeResolution.value = null
+        lastReportedOaidLogKey = null
     }
 
     fun isLegacyRandomizedDeviceCode(deviceCode: String): Boolean {
@@ -363,19 +367,13 @@ object ChaoxingDeviceInfoHelper {
         forceRefreshOaid: Boolean
     ): Pair<String, LocalDeviceCodeResolution> {
         val oaidResult = LocalOaidReader.getOaid(context, forceRefresh = forceRefreshOaid)
-        val initialDataStore = context.chaoxingDataStore.data.first()
-        val initialPhone = initialDataStore.loginSession.phoneNumber
-        val ensuredUniqueId = if (initialPhone.isNotEmpty()) {
-            getOrRandomUniqueId(context, initialPhone)
-        } else {
-            initialDataStore.loginSession.uniqueId.ifEmpty { randomUniqueId() }
-        }
+        val generatedUniqueId = randomUniqueId()
 
         var finalDecision: LocalDeviceCodeDecision? = null
         val updatedStore = context.chaoxingDataStore.updateData { currentDataStore ->
             val currentLogin = currentDataStore.loginSession
             val currentPhone = currentLogin.phoneNumber
-            val currentUniqueId = currentLogin.uniqueId.ifEmpty { ensuredUniqueId }
+            val currentUniqueId = currentLogin.uniqueId.ifEmpty { generatedUniqueId }
             val currentOccupied = collectOccupiedDeviceCodes(
                 currentDataStore,
                 excludePhoneNumber = currentPhone.takeIf { it.isNotEmpty() }
@@ -390,17 +388,21 @@ object ChaoxingDeviceInfoHelper {
                 isForceUpgradeOaid = forceRefreshOaid
             )
             finalDecision = decision
-            if (!decision.shouldWrite || currentPhone.isEmpty()) {
+            val shouldWriteUniqueId = currentPhone.isNotEmpty() && currentLogin.uniqueId.isEmpty()
+            if (currentPhone.isEmpty() || (!decision.shouldWrite && !shouldWriteUniqueId)) {
                 currentDataStore
             } else {
                 val loginBuilder = currentLogin.toBuilder()
-                    .setDeviceCode(decision.deviceCode)
-                    .setIsNotRandomizedDeviceCode(decision.isNotRandomizedDeviceCode)
-                if (currentLogin.uniqueId.isEmpty() && currentUniqueId.isNotEmpty()) {
-                    loginBuilder.setUniqueId(currentUniqueId)
+                if (decision.shouldWrite) {
+                    loginBuilder
+                        .setDeviceCode(decision.deviceCode)
+                        .setIsNotRandomizedDeviceCode(decision.isNotRandomizedDeviceCode)
+                    if (decision.shouldClearDuplicatedFlag) {
+                        loginBuilder.setIsDeviceCodeDuplicatedSignBefore(false)
+                    }
                 }
-                if (decision.shouldClearDuplicatedFlag) {
-                    loginBuilder.setIsDeviceCodeDuplicatedSignBefore(false)
+                if (shouldWriteUniqueId) {
+                    loginBuilder.setUniqueId(currentUniqueId)
                 }
                 currentDataStore.toBuilder()
                     .setLoginSession(loginBuilder.build())
@@ -412,7 +414,7 @@ object ChaoxingDeviceInfoHelper {
             storedDeviceCode = updatedStore.loginSession.deviceCode,
             isStoredNotRandomized = updatedStore.loginSession.isNotRandomizedDeviceCode,
             isStoredDuplicatedBefore = updatedStore.loginSession.isDeviceCodeDuplicatedSignBefore,
-            storedUniqueId = updatedStore.loginSession.uniqueId.ifEmpty { ensuredUniqueId },
+            storedUniqueId = updatedStore.loginSession.uniqueId.ifEmpty { generatedUniqueId },
             oaidResult = oaidResult,
             occupiedDeviceCodes = collectOccupiedDeviceCodes(
                 updatedStore,
@@ -425,6 +427,9 @@ object ChaoxingDeviceInfoHelper {
         val resolvedCode = updatedStore.loginSession.deviceCode.ifEmpty { decision.deviceCode }
         if (resolvedPhone.isNotEmpty() && resolvedCode.isNotEmpty()) {
             ChaoxingHttpClient.instance?.takeIf { it.phoneNumber == resolvedPhone }?.let { client ->
+                client.deviceCode = resolvedCode
+            }
+            ChaoxingHttpClient.cloneInstance?.takeIf { it.phoneNumber == resolvedPhone }?.let { client ->
                 client.deviceCode = resolvedCode
             }
         }

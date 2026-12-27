@@ -177,14 +177,17 @@ private fun DeviceOaidStatusCard(
     val source = resolution?.source
 
     val availableOaid = oaid?.takeIf { it.isAvailable }
-    val isOaidActive = availableOaid != null &&
-        source != ChaoxingDeviceInfoHelper.DeviceCodeSource.OAID_COLLIDED_FALLBACK
+    val isOaidActive = availableOaid != null && resolution.isNotRandomizedDeviceCode
+    val isOaidCollided = availableOaid != null &&
+        source == ChaoxingDeviceInfoHelper.DeviceCodeSource.OAID_COLLIDED_FALLBACK
+    val isOaidDuplicatedFallback = availableOaid != null &&
+        !resolution.isNotRandomizedDeviceCode &&
+        !isOaidCollided
     val title = when {
         resolution == null -> "本机 OAID 状态：检测中..."
         isOaidActive -> "本机已采集真机 OAID"
-        availableOaid != null &&
-            source == ChaoxingDeviceInfoHelper.DeviceCodeSource.OAID_COLLIDED_FALLBACK ->
-            "真机 OAID 与本地代签账号冲突"
+        isOaidCollided -> "真机 OAID 与本地代签账号冲突"
+        isOaidDuplicatedFallback -> "因历史重复签到暂用独立设备码"
         oaid?.status == LocalOaidStatus.ZERO_OR_LIMITED -> "本机 OAID 已被系统限制"
         oaid?.status == LocalOaidStatus.UNSUPPORTED -> "当前设备不支持 OAID"
         else -> "本机 OAID 读取异常"
@@ -193,9 +196,10 @@ private fun DeviceOaidStatusCard(
         resolution == null -> "正在探测本机系统 OAID 通道，用于与官方学在西电对齐设备码。"
         isOaidActive ->
             "通道：${LocalOaidReader.providerDisplayName(availableOaid.provider)}（${availableOaid.oaidLength} 位）· 设备码与官方学在西电一致，寝室成员自动同步。"
-        availableOaid != null &&
-            source == ChaoxingDeviceInfoHelper.DeviceCodeSource.OAID_COLLIDED_FALLBACK ->
+        isOaidCollided ->
             "通道：${LocalOaidReader.providerDisplayName(availableOaid.provider)} · 为避免同机重复签到已回退为独立设备码。"
+        isOaidDuplicatedFallback ->
+            "通道：${LocalOaidReader.providerDisplayName(availableOaid.provider)} · 此前命中同设备重复签到已自动回退；如需切回真机 OAID 请点击右侧刷新。"
         oaid?.status == LocalOaidStatus.ZERO_OR_LIMITED ->
             "通道：${LocalOaidReader.providerDisplayName(oaid.provider)} · 请在系统隐私设置开启广告标识符（OAID）后点击右侧刷新；当前使用固定设备码。"
         oaid?.status == LocalOaidStatus.UNSUPPORTED ->
@@ -258,7 +262,7 @@ private fun DeviceOaidStatusCard(
                 )
             }
             IconButton(
-                enabled = !isRefreshing,
+                enabled = !isRefreshing && resolution != null,
                 onClick = {
                     hapticFeedback.performHapticFeedback(HapticFeedbackType.ContextClick)
                     onRefresh()
