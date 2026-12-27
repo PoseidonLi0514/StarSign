@@ -9,6 +9,7 @@ package io.starsign.app.entity
 import androidx.compose.runtime.Immutable
 import androidx.core.net.toUri
 import com.google.mlkit.vision.barcode.common.Barcode
+import io.starsign.app.api.ChaoxingDeviceInfoHelper
 import io.starsign.app.api.ChaoxingOtherUserHelper
 import java.util.Locale
 
@@ -44,7 +45,9 @@ data class ChaoxingOtherUserSharedEntity(
                 ?.filter { it.isNotBlank() }
                 ?.distinct()
                 .orEmpty()
-            val deviceCode = uri.getQueryParameter("dc")?.takeIf { it.isNotEmpty() }
+            val deviceCode = ChaoxingDeviceInfoHelper.normalizeSharedDeviceCode(
+                uri.getQueryParameter("dc")
+            )
             val uniqueId = uri.getQueryParameter("uid")?.takeIf { it.isNotEmpty() }
             val deviceModel = uri.getQueryParameter("dm")?.takeIf { it.isNotEmpty() }
             return ChaoxingOtherUserSharedEntity(

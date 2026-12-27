@@ -17,6 +17,9 @@
     <uses-permission android:name="android.permission.READ_MEDIA_VISUAL_USER_SELECTED" />
     <uses-permission android:name="android.permission.CHANGE_WIFI_STATE" />
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <!-- 华硕 / 卓易厂商本地 OAID 服务声明权限（非运行时敏感权限） -->
+    <uses-permission android:name="com.asus.msa.SupplementaryDID.ACCESS" />
+    <uses-permission android:name="freemme.permission.msa" />
 
     <uses-feature android:name="android.hardware.camera" />
 
@@ -30,6 +33,48 @@
         <package android:name="com.netease.cloudmusic" />
         <package android:name="com.chaoxing.mobile" />
         <package android:name="com.chaoxing.mobile.xuezaixidian" />
+        <!-- Android 11+ 包可见性：主流厂商及 MSA 本地 OAID 服务 -->
+        <package android:name="com.hihonor.id" />
+        <package android:name="com.huawei.hwid" />
+        <package android:name="com.huawei.hwid.tv" />
+        <package android:name="com.huawei.hms" />
+        <package android:name="com.heytap.openid" />
+        <package android:name="com.coloros.mcs" />
+        <package android:name="com.oplus.stdid" />
+        <package android:name="com.vivo.vms" />
+        <package android:name="com.samsung.android.deviceidservice" />
+        <package android:name="com.zui.deviceidservice" />
+        <package android:name="com.meizu.flyme.openidsdk" />
+        <package android:name="cn.nubia.identity" />
+        <package android:name="com.asus.msa.SupplementaryDID" />
+        <package android:name="com.coolpad.deviceidsupport" />
+        <package android:name="com.android.creator" />
+        <package android:name="com.mdid.msa" />
+        <intent>
+            <action android:name="com.hihonor.id.HnOaIdService" />
+        </intent>
+        <intent>
+            <action android:name="com.uodis.opendevice.OPENIDS_SERVICE" />
+        </intent>
+        <intent>
+            <action android:name="action.com.heytap.openid.OPEN_ID_SERVICE" />
+        </intent>
+        <intent>
+            <action android:name="action.com.oplus.stdid.ID_SERVICE" />
+        </intent>
+        <intent>
+            <action android:name="com.bun.msa.action.bindto.service" />
+        </intent>
+        <intent>
+            <action android:name="android.service.action.msa" />
+        </intent>
+        <intent>
+            <action android:name="com.asus.msa.action.ACCESS_DID" />
+        </intent>
+        <provider android:authorities="com.huawei.hwid.pps.apiprovider" />
+        <provider android:authorities="com.vivo.vms.IdProvider" />
+        <provider android:authorities="com.meizu.flyme.openidsdk" />
+        <provider android:authorities="cn.nubia.identity" />
     </queries>
 
     <application

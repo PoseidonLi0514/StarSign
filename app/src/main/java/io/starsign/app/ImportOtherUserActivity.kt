@@ -43,6 +43,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.CancellationException
+import io.starsign.app.api.ChaoxingDeviceInfoHelper
 import io.starsign.app.api.ChaoxingHttpClient
 import io.starsign.app.api.ChaoxingOtherUserHelper
 import io.starsign.app.data.settings.AppPreferences
@@ -93,7 +94,9 @@ class ImportOtherUserActivity : ComponentActivity() {
                         ?.filter { it.isNotBlank() }
                         ?.distinct()
                         .orEmpty()
-                    val deviceCode = data?.getQueryParameter("dc")?.takeIf { it.isNotEmpty() }
+                    val deviceCode = ChaoxingDeviceInfoHelper.normalizeSharedDeviceCode(
+                        data?.getQueryParameter("dc")
+                    )
                     val uniqueId = data?.getQueryParameter("uid")?.takeIf { it.isNotEmpty() }
                     val deviceModel = data?.getQueryParameter("dm")?.takeIf { it.isNotEmpty() }
                     Crossfade(errorTips) {
