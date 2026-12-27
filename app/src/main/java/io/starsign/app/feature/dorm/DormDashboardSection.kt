@@ -111,6 +111,11 @@ internal fun DormDashboardSection(
             onDeleteUnclaimedAccount = onDeleteUnclaimedAccount
         )
 
+        DormSignLeaderboardCard(
+            uiState = uiState,
+            remoteState = remoteState
+        )
+
         if (isOwner) {
             DormOwnerInviteCard(
                 dorm = dorm,

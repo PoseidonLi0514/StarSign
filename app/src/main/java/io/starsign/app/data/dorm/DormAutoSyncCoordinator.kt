@@ -36,6 +36,7 @@ internal interface DormSyncGateway {
     val isServerConfigured: Boolean
     suspend fun syncIfChanged(): DormRefreshOutcome
     suspend fun uploadSelfAccountIfDirty(): Boolean
+    suspend fun uploadSelfStatsIfDirty(): DormRefreshOutcome? = null
 }
 
 internal class DormAutoSyncCoordinator(
@@ -46,6 +47,7 @@ internal class DormAutoSyncCoordinator(
 ) {
     private val pullMutex = Mutex()
     private val uploadMutex = Mutex()
+    private val statsUploadMutex = Mutex()
     private val isObserverStarted = AtomicBoolean(false)
     private val pendingNoticeRef = AtomicReference<String?>(null)
 
@@ -87,6 +89,32 @@ internal class DormAutoSyncCoordinator(
                         }.onFailure { throwable ->
                             if (throwable is CancellationException) throw throwable
                             DormDiagnosticLog.logActionFailure("静默上报本人寝室凭据失败", throwable)
+                        }
+                    }
+                }
+        }
+        scope.launch {
+            dataStore.data
+                .map(::extractSelfStatsAutoUploadWatchKey)
+                .distinctUntilChanged()
+                .collectLatest { statsKey ->
+                    if (statsKey == null) return@collectLatest
+                    delay(STATS_UPLOAD_DEBOUNCE_MS)
+                    statsUploadMutex.withLock {
+                        if (!repository.isServerConfigured) return@withLock
+                        runCatching {
+                            val outcome = repository.uploadSelfStatsIfDirty()
+                            if (outcome != null) {
+                                DormDiagnosticLog.logSync(
+                                    message = "检测到本地签到统计变更，已完成静默上报",
+                                    level = DiagnosticLevel.DEBUG,
+                                    dormId = statsKey.dormId
+                                )
+                                _syncEvents.tryEmit(outcome)
+                            }
+                        }.onFailure { throwable ->
+                            if (throwable is CancellationException) throw throwable
+                            DormDiagnosticLog.logActionFailure("静默上报本人签到统计失败", throwable)
                         }
                     }
                 }
@@ -172,7 +200,46 @@ internal class DormAutoSyncCoordinator(
         const val DORM_SCREEN_THROTTLE_MS = 5_000L
         const val SELECTOR_THROTTLE_MS = 30_000L
         const val UPLOAD_DEBOUNCE_MS = 1_500L
+        const val STATS_UPLOAD_DEBOUNCE_MS = 2_000L
     }
+}
+
+internal data class SelfStatsAutoUploadWatchKey(
+    val dormId: String,
+    val otherUserSign: Int,
+    val photoSign: Int,
+    val locationSign: Int,
+    val qrcodeSign: Int,
+    val clickSign: Int,
+    val gestureSign: Int,
+    val passwordSign: Int
+)
+
+/** 从 DataStore 快照提取需要触发签到统计静默上报的变更键；非 ACTIVE 或账号错配时返回 null。 */
+internal fun extractSelfStatsAutoUploadWatchKey(snapshot: ChaoxingSignFakerDataStore): SelfStatsAutoUploadWatchKey? {
+    val dorm = snapshot.dormState
+    val login = snapshot.loginSession
+    if (dorm.membershipStatus != DormRules.STATUS_ACTIVE ||
+        dorm.dormId.isBlank() ||
+        dorm.memberId.isBlank() ||
+        dorm.authSecret.isBlank()
+    ) {
+        return null
+    }
+    if (isMainAccountMismatched(dorm.ownerPhoneNumber, login.phoneNumber)) {
+        return null
+    }
+    val analysis = snapshot.analysis
+    return SelfStatsAutoUploadWatchKey(
+        dormId = dorm.dormId,
+        otherUserSign = analysis.otherUserSign,
+        photoSign = analysis.photoSign,
+        locationSign = analysis.locationSign,
+        qrcodeSign = analysis.qrcodeSign,
+        clickSign = analysis.clickSign,
+        gestureSign = analysis.gestureSign,
+        passwordSign = analysis.passwordSign
+    )
 }
 
 internal data class SelfAutoUploadWatchKey(

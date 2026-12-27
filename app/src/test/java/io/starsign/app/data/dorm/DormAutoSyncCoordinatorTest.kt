@@ -1,6 +1,7 @@
 package io.starsign.app.data.dorm
 
 import androidx.datastore.core.DataStore
+import io.starsign.app.datastore.ChaoxingAnalysis
 import io.starsign.app.datastore.ChaoxingLoginSession
 import io.starsign.app.datastore.ChaoxingSignFakerDataStore
 import io.starsign.app.datastore.DormLocalState
@@ -54,6 +55,8 @@ class DormAutoSyncCoordinatorTest {
                 .setDormState(
                     DormLocalState.newBuilder()
                         .setDormId("dorm_0123456789abcdef01234567")
+                        .setMemberId("mem_1234567890abcdef")
+                        .setAuthSecret("secret_value_at_least_16_chars")
                         .setMembershipStatus(DormRules.STATUS_ACTIVE)
                         .setRoomKeyB64(key)
                         .setOwnerPhoneNumber(ownerPhone)
@@ -199,6 +202,66 @@ class DormAutoSyncCoordinatorTest {
             delay(1_800L)
             assertEquals(1, uploadCount.get())
             assertTrue(store.data.first().loginSession.phoneNumber == "13999998888")
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun `observer debounces local sign stats changes and emits syncEvents`() = runBlocking {
+        val store = activeStore()
+        val statsUploadCount = AtomicInteger(0)
+        val emittedEpochs = mutableListOf<Long>()
+        val gateway = object : DormSyncGateway {
+            override val isServerConfigured: Boolean = true
+            override suspend fun syncIfChanged(): DormRefreshOutcome = DormRefreshOutcome(isNotModified = true)
+            override suspend fun uploadSelfAccountIfDirty(): Boolean = false
+            override suspend fun uploadSelfStatsIfDirty(): DormRefreshOutcome {
+                val n = statsUploadCount.incrementAndGet()
+                return DormRefreshOutcome(
+                    remoteState = DormMeStateResponse(
+                        status = DormRules.STATUS_ACTIVE,
+                        dorm = DormSummaryDto(
+                            dormId = "dorm_0123456789abcdef01234567",
+                            membershipEpoch = n.toLong()
+                        )
+                    ),
+                    isPreserveAccountSyncStatuses = true
+                )
+            }
+        }
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        try {
+            val coordinator = DormAutoSyncCoordinator(
+                dataStore = store,
+                repository = gateway,
+                scope = scope
+            )
+            val collector = launch {
+                coordinator.syncEvents.collect { outcome ->
+                    outcome.remoteState?.dorm?.membershipEpoch?.let { emittedEpochs.add(it) }
+                }
+            }
+            coordinator.ensureStarted()
+
+            // 短时间内批量代签连续触发多次统计递增，应被 2 秒防抖合并为 1 次上报
+            delay(100L)
+            store.updateData { cur ->
+                cur.toBuilder().setAnalysis(
+                    ChaoxingAnalysis.newBuilder().setLocationSign(2).setOtherUserSign(1).build()
+                ).build()
+            }
+            delay(200L)
+            store.updateData { cur ->
+                cur.toBuilder().setAnalysis(
+                    ChaoxingAnalysis.newBuilder().setLocationSign(4).setOtherUserSign(3).build()
+                ).build()
+            }
+
+            delay(2_400L)
+            assertEquals(1, statsUploadCount.get())
+            assertEquals(listOf(1L), emittedEpochs)
+            collector.cancel()
         } finally {
             scope.cancel()
         }

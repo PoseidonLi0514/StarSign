@@ -1,5 +1,6 @@
 package io.starsign.app.data.dorm
 
+import io.starsign.app.datastore.ChaoxingAnalysis
 import io.starsign.app.datastore.ChaoxingFaceRecognitionConfigure
 import io.starsign.app.datastore.ChaoxingFaceRecognitionImage
 import io.starsign.app.datastore.ChaoxingLoginSession
@@ -137,5 +138,46 @@ class DormStateLogicTest {
             .setDormState(base.dormState.toBuilder().setMembershipStatus(DormRules.STATUS_PENDING).build())
             .build()
         assertNull(extractSelfAutoUploadWatchKey(pending))
+    }
+
+    @Test
+    fun `computeSignStatsHash and extractSelfStatsAutoUploadWatchKey react to stats and guard state`() {
+        val dormId = "dorm_0123456789abcdef01234567"
+        val analysis1 = ChaoxingAnalysis.newBuilder()
+            .setOtherUserSign(3)
+            .setLocationSign(5)
+            .build()
+        val analysis2 = analysis1.toBuilder().setOtherUserSign(4).build()
+        assertNotEquals(computeSignStatsHash(dormId, analysis1), computeSignStatsHash(dormId, analysis2))
+        assertNotEquals(computeSignStatsHash(dormId, analysis1), computeSignStatsHash("dorm_other", analysis1))
+
+        val base = ChaoxingSignFakerDataStore.newBuilder()
+            .setLoginSession(ChaoxingLoginSession.newBuilder().setPhoneNumber("13800000001").build())
+            .setDormState(
+                DormLocalState.newBuilder()
+                    .setDormId(dormId)
+                    .setMemberId("mem_1234567890abcdef")
+                    .setAuthSecret("secret_value_at_least_16_chars")
+                    .setMembershipStatus(DormRules.STATUS_ACTIVE)
+                    .setOwnerPhoneNumber("13800000001")
+                    .build()
+            )
+            .setAnalysis(analysis1)
+            .build()
+
+        val key1 = extractSelfStatsAutoUploadWatchKey(base)
+        assertNotNull(key1)
+        val key2 = extractSelfStatsAutoUploadWatchKey(base.toBuilder().setAnalysis(analysis2).build())
+        assertNotEquals(key1, key2)
+
+        val mismatched = base.toBuilder()
+            .setLoginSession(ChaoxingLoginSession.newBuilder().setPhoneNumber("13900009999").build())
+            .build()
+        assertNull(extractSelfStatsAutoUploadWatchKey(mismatched))
+
+        val inactive = base.toBuilder()
+            .setDormState(base.dormState.toBuilder().setMembershipStatus(DormRules.STATUS_NONE).build())
+            .build()
+        assertNull(extractSelfStatsAutoUploadWatchKey(inactive))
     }
 }

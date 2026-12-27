@@ -107,6 +107,10 @@ class DormModelsTest {
             DormDiagnosticLog.normalizeApiPath(listOf("v2", "dorms", sampleDormId, "accounts", "self"))
         )
         assertEquals(
+            "/v2/dorms/{dormId}/stats/self",
+            DormDiagnosticLog.normalizeApiPath(listOf("v2", "dorms", sampleDormId, "stats", "self"))
+        )
+        assertEquals(
             "/v2/dorms/{dormId}/accounts/{accountId}",
             DormDiagnosticLog.normalizeApiPath(listOf("v2", "dorms", sampleDormId, "accounts", "acc_9999"))
         )

@@ -70,6 +70,7 @@ message DormLocalState{
   string ownerPhoneNumber = 23;
   uint64 membershipEpoch = 27;
   map<string, string> syncedAccountPhones = 28;
+  string lastSyncedStatsHash = 30;
 }
 
 message ChaoxingIMGroupClass{

@@ -536,6 +536,11 @@ class DormRequestHandler(BaseHTTPRequestHandler):
                     self._send_json(200, res)
                     return
 
+                if method == "PUT" and sub == ["stats", "self"]:
+                    res = store.upsert_self_stats(member_id, auth_secret, dorm_id, body)
+                    self._send_json(200, res)
+                    return
+
                 if method == "POST" and sub == ["accounts", "preimport"]:
                     res = store.preimport_accounts(member_id, auth_secret, dorm_id, body.get("accounts"))
                     self._send_json(200, res)

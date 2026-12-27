@@ -200,4 +200,77 @@ class DormApiClientTest {
 
         assertTrue("Expected CancellationException but got ${thrownRef.get()}", thrownRef.get() is CancellationException)
     }
+
+    @Test
+    fun `upsertSelfStats sends PUT to stats self route and parses member signStats`() = runBlocking {
+        val dormId = "dorm_0123456789abcdef01234567"
+        var capturedMethod = ""
+        var capturedBody = ""
+        val responseBody = """
+            {
+              "status": "ACTIVE",
+              "serverTimeMs": 1700000001000,
+              "dorm": {
+                "dormId": "$dormId",
+                "dormName": "302",
+                "ownerMemberId": "${auth.memberId}",
+                "myRole": "OWNER",
+                "maxMembers": 6,
+                "isLocked": false,
+                "membershipEpoch": 4,
+                "memberCount": 1,
+                "activeAccountCount": 1,
+                "createdAtMs": 1,
+                "updatedAtMs": 2
+              },
+              "members": [
+                {
+                  "memberId": "${auth.memberId}",
+                  "role": "OWNER",
+                  "displayName": "张三",
+                  "maskedPhone": "138****0001",
+                  "joinedAtMs": 1,
+                  "signStats": {
+                    "otherUserSign": 9,
+                    "photoSign": 2,
+                    "locationSign": 6,
+                    "qrcodeSign": 3,
+                    "clickSign": 1,
+                    "gestureSign": 0,
+                    "passwordSign": 4,
+                    "updatedAtMs": 1700000001000
+                  }
+                }
+              ]
+            }
+        """.trimIndent().toByteArray(Charsets.UTF_8)
+
+        server.createContext("/v2/dorms/$dormId/stats/self") { exchange ->
+            capturedMethod = exchange.requestMethod
+            capturedBody = exchange.requestBody.bufferedReader(Charsets.UTF_8).use { it.readText() }
+            exchange.responseHeaders.add("Content-Type", "application/json")
+            exchange.sendResponseHeaders(200, responseBody.size.toLong())
+            exchange.responseBody.use { it.write(responseBody) }
+        }
+
+        val state = client.upsertSelfStats(
+            auth = auth,
+            dormId = dormId,
+            stats = UpsertDormSignStatsRequest(
+                otherUserSign = 9,
+                photoSign = 2,
+                locationSign = 6,
+                qrcodeSign = 3,
+                clickSign = 1,
+                gestureSign = 0,
+                passwordSign = 4
+            )
+        )
+        assertEquals("PUT", capturedMethod)
+        assertTrue(capturedBody.contains("\"otherUserSign\":9"))
+        assertTrue(capturedBody.contains("\"locationSign\":6"))
+        val memberStats = state.members.single().signStats
+        assertEquals(9, memberStats?.otherUserSign)
+        assertEquals(16, memberStats?.totalSignCount)
+    }
 }

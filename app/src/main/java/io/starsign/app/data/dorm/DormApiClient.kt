@@ -230,6 +230,13 @@ internal class DormApiClient internal constructor(
     ): DormMeStateResponse =
         requestJson("PUT", listOf("v2", "dorms", dormId, "accounts", "self"), auth, json.encodeToString(account))
 
+    suspend fun upsertSelfStats(
+        auth: DormAuthCredentials,
+        dormId: String,
+        stats: UpsertDormSignStatsRequest
+    ): DormMeStateResponse =
+        requestJson("PUT", listOf("v2", "dorms", dormId, "stats", "self"), auth, json.encodeToString(stats))
+
     suspend fun preImportAccounts(
         auth: DormAuthCredentials,
         dormId: String,
