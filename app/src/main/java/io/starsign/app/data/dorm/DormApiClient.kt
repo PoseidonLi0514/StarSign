@@ -5,6 +5,7 @@ import io.starsign.app.utilities.ChaoxingPredictableException
 import io.starsign.app.utilities.requirePredictable
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.job
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
@@ -77,6 +78,7 @@ internal class DormApiClient internal constructor(
         encodeDefaults = true
         ignoreUnknownKeys = true
         explicitNulls = false
+        coerceInputValues = true
     }
 
     private val rawEndpointTrimmed: String = rawEndpoint.trim()
@@ -169,6 +171,9 @@ internal class DormApiClient internal constructor(
             }
         }.onFailure { throwable ->
             if (throwable is CancellationException) throw throwable
+            if (!coroutineContext.isActive) {
+                throw CancellationException("寝室同步请求已取消", throwable)
+            }
             val elapsedMs = (System.nanoTime() - startedNs) / 1_000_000L
             DormDiagnosticLog.logApiError("GET", pathSegments, elapsedMs, throwable)
         }.getOrThrow()
@@ -367,6 +372,9 @@ internal class DormApiClient internal constructor(
             }
         }.onFailure { throwable ->
             if (throwable is CancellationException) throw throwable
+            if (!coroutineContext.isActive) {
+                throw CancellationException("寝室同步请求已取消", throwable)
+            }
             val elapsedMs = (System.nanoTime() - startedNs) / 1_000_000L
             DormDiagnosticLog.logApiError(method, pathSegments, elapsedMs, throwable)
         }.getOrThrow()

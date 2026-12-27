@@ -118,6 +118,39 @@ class DormModelsTest {
         val sanitized = DormDiagnosticLog.sanitizeDormErrorReason("Failed to connect to https://1.2.3.4:52236/v2/me")
         assertTrue(!sanitized.contains("1.2.3.4"))
         assertTrue(sanitized.contains("<redacted-endpoint>"))
+
+        val hostErr = DormDiagnosticLog.sanitizeDormErrorReason(
+            """Unable to resolve host "secret.dorm.example.com": No address associated with hostname"""
+        )
+        assertTrue(!hostErr.contains("secret.dorm.example.com"))
+
+        val deepLinkErr = DormDiagnosticLog.sanitizeDormErrorReason(
+            "Invalid URI starsign://dorm-join?d=$sampleDormId&c=$sampleCode#k=SECRETKEY"
+        )
+        assertTrue(!deepLinkErr.contains("SECRETKEY"))
+
+        val jsonLeak = DormDiagnosticLog.sanitizeDormErrorReason(
+            """Unexpected JSON token at '{"phoneNumber":"13812345678","encryptedPassword":"cipher_secret","deviceCode":"dev_123","userName":"张三"}'"""
+        )
+        assertTrue(!jsonLeak.contains("cipher_secret"))
+        assertTrue(!jsonLeak.contains("dev_123"))
+        assertTrue(!jsonLeak.contains("13812345678"))
+    }
+
+    @Test
+    fun `DormSuperLink parses URLs adjacent to Chinese text and curly quotes`() {
+        val roomKeyB64Url = DormCrypto.encodeRoomKey(DormCrypto.generateRoomKey())
+        val gluedChinese = "快进寝室“https://dorm.example.com/dorm/join?d=$sampleDormId&c=$sampleCode#k=$roomKeyB64Url”点了就能同步！"
+        val parsed = DormSuperLink.parseInviteInput(gluedChinese)
+        assertNotNull(parsed)
+        assertEquals(sampleDormId, parsed!!.dormId)
+        assertEquals(sampleCode, parsed.inviteCode)
+        assertEquals(roomKeyB64Url, parsed.roomKeyB64Url)
+
+        val gluedNoQuote = "链接https://dorm.example.com/dorm/join?d=$sampleDormId&c=$sampleCode#k=${roomKeyB64Url}马上加入"
+        val parsed2 = DormSuperLink.parseInviteInput(gluedNoQuote)
+        assertNotNull(parsed2)
+        assertEquals(roomKeyB64Url, parsed2!!.roomKeyB64Url)
     }
 
     @Test

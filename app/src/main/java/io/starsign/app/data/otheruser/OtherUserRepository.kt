@@ -58,5 +58,13 @@ internal fun moveUser(data: ChaoxingSignFakerDataStore, id: String, targetId: St
     return data.toBuilder().removeOtherUsers(from).addOtherUsers(to, data.getOtherUsers(from)).build()
 }
 
-internal fun removeUser(data: ChaoxingSignFakerDataStore, id: String): ChaoxingSignFakerDataStore =
-    data.toBuilder().removeOtherUsers(data.userIndex(id)).build()
+internal fun removeUser(data: ChaoxingSignFakerDataStore, id: String): ChaoxingSignFakerDataStore {
+    val index = data.userIndex(id)
+    val removed = data.getOtherUsers(index)
+    val builder = data.toBuilder().removeOtherUsers(index)
+    // 若删除的是寝室导入成员，清零本地 membershipEpoch 使下次静默同步拉取全量以恢复（与删除确认弹窗提示一致）
+    if (removed.isFromDorm && data.dormState.membershipEpoch > 0L) {
+        builder.setDormState(data.dormState.toBuilder().setMembershipEpoch(0L).build())
+    }
+    return builder.build()
+}

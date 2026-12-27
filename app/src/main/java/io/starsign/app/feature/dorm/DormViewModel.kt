@@ -8,26 +8,33 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import io.starsign.app.api.ChaoxingFaceHelper
 import io.starsign.app.data.dorm.DormAutoSyncCoordinator
+import io.starsign.app.data.dorm.DormCrypto
 import io.starsign.app.data.dorm.DormDiagnosticLog
+import io.starsign.app.data.dorm.DormMeStateResponse
 import io.starsign.app.data.dorm.DormRefreshOutcome
 import io.starsign.app.data.dorm.DormRepository
 import io.starsign.app.data.dorm.DormRepositoryProvider
 import io.starsign.app.data.dorm.DormRules
 import io.starsign.app.data.dorm.DormSuperLink
 import io.starsign.app.data.dorm.filterCandidateLocalOtherUsers
+import io.starsign.app.data.dorm.isMainAccountMismatched
 import io.starsign.app.datastore.ChaoxingSignFakerDataStore
 import io.starsign.app.utilities.ChaoxingPredictableException
 import io.starsign.app.utilities.chaoxingDataStore
+import io.starsign.app.utilities.getThisOrCauseNetworkExceptionMessage
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 /**
  * 寝室同步 v2 页面 ViewModel：
@@ -48,23 +55,27 @@ internal class DormViewModel(
     )
     val uiState: StateFlow<DormUiState> = _uiState.asStateFlow()
 
-    private val _events = MutableSharedFlow<DormUiEvent>(extraBufferCapacity = 8)
-    val events: SharedFlow<DormUiEvent> = _events.asSharedFlow()
+    // 使用缓冲 Channel 承接一次性 Snackbar/通知事件，避免切 Tab 重建期间被 replay=0 的 SharedFlow 丢弃
+    private val _events = Channel<DormUiEvent>(Channel.BUFFERED)
+    val events: Flow<DormUiEvent> = _events.receiveAsFlow()
 
     private val actionMutex = Mutex()
     private var dismissedClipboardKey: String? = null
+    private var queuedIncomingInviteUrl: String? = null
+    private var pickerLoadJob: Job? = null
 
     init {
         autoSyncCoordinator.ensureStarted()
+        autoSyncCoordinator.consumePendingNotice()?.let { emitSnackbar(it) }
         observeLocalDataStore()
         observeAutoSyncEvents()
-        refresh(forceFull = true, isInitial = true)
+        refresh(isForceFull = true, isInitial = true)
     }
 
     private fun observeLocalDataStore() {
         viewModelScope.launch {
             dataStore.data.collect { snapshot ->
-                val loginPhone = snapshot.loginSession.phoneNumber
+                val loginPhone = snapshot.loginSession.phoneNumber.trim()
                 val faces = if (loginPhone.isBlank()) {
                     emptyList()
                 } else {
@@ -78,10 +89,14 @@ internal class DormViewModel(
                 }
                 val dormState = snapshot.dormState
                 val roomKey = if (dormState.roomKeyB64.isNotBlank()) {
-                    runCatching { io.starsign.app.data.dorm.DormCrypto.decodeRoomKey(dormState.roomKeyB64) }.getOrNull()
+                    runCatching { DormCrypto.decodeRoomKey(dormState.roomKeyB64) }.getOrNull()
                 } else {
                     null
                 }
+                val isMismatch = isMainAccountMismatched(
+                    dormOwnerPhone = dormState.ownerPhoneNumber,
+                    currentPhone = loginPhone
+                )
                 val existingHashes = _uiState.value.remoteState?.accounts
                     .orEmpty()
                     .mapTo(HashSet()) { it.phoneHash.lowercase() }
@@ -94,7 +109,8 @@ internal class DormViewModel(
                 _uiState.update { prev ->
                     prev.copy(
                         localDormState = dormState,
-                        hasRoomKey = dormState.roomKeyB64.isNotBlank(),
+                        hasRoomKey = roomKey != null,
+                        isAccountMismatch = isMismatch,
                         availableSelfFaces = faces,
                         candidateLocalUsers = candidates
                     )
@@ -106,22 +122,23 @@ internal class DormViewModel(
     private fun observeAutoSyncEvents() {
         viewModelScope.launch {
             autoSyncCoordinator.syncEvents.collect { outcome ->
-                applyRefreshOutcome(outcome, isSilent = true)
+                applyRefreshOutcome(outcome, isSilent = true, isFromAutoSync = true)
             }
         }
     }
 
     fun onScreenVisible() {
+        autoSyncCoordinator.consumePendingNotice()?.let { emitSnackbar(it) }
         if (!repository.isServerConfigured) return
         val currentRemote = _uiState.value.remoteState
         if (currentRemote == null) {
-            refresh(forceFull = true, isInitial = true)
+            refresh(isForceFull = true, isInitial = true)
         } else {
             autoSyncCoordinator.onDormScreenVisible()
         }
     }
 
-    fun refresh(forceFull: Boolean = true, isInitial: Boolean = false) {
+    fun refresh(isForceFull: Boolean = true, isInitial: Boolean = false) {
         if (!repository.isServerConfigured) {
             _uiState.update {
                 it.copy(
@@ -129,6 +146,7 @@ internal class DormViewModel(
                     serverConfigStatus = repository.serverConfigStatus
                 )
             }
+            drainQueuedIncomingInvite()
             return
         }
         viewModelScope.launch {
@@ -142,15 +160,20 @@ internal class DormViewModel(
                     )
                 }
                 runCatching {
-                    val outcome = repository.refreshAndSync(forceFull = forceFull)
+                    val outcome = repository.refreshAndSync(forceFull = isForceFull)
                     autoSyncCoordinator.markPullCompletedNow()
-                    applyRefreshOutcome(outcome, isSilent = isInitial)
+                    applyRefreshOutcome(outcome, isSilent = isInitial, isFromAutoSync = false)
                 }.onFailure { err ->
                     if (err is CancellationException) throw err
                     DormDiagnosticLog.logActionFailure("刷新寝室状态失败", err)
                     val msg = formatErrorMessage(err, "获取寝室状态失败")
                     _uiState.update {
-                        it.copy(isLoading = false, isActionBusy = false, errorMessage = msg)
+                        it.copy(
+                            isLoading = false,
+                            isActionBusy = false,
+                            serverConfigStatus = repository.serverConfigStatus,
+                            errorMessage = msg
+                        )
                     }
                     if (!isInitial) {
                         emitSnackbar(msg, isError = true)
@@ -158,36 +181,49 @@ internal class DormViewModel(
                 }
             } finally {
                 actionMutex.unlock()
+                drainQueuedIncomingInvite()
             }
         }
     }
 
-    /** PENDING 状态下由 DormScreen 生命周期轻频轮询。 */
+    /** PENDING 状态下由 DormScreen 生命周期轻频轮询；实际网络与同步运行在 viewModelScope，避免切 Tab 半途截断同步。 */
     suspend fun pollOnce(): Boolean {
         if (!repository.isServerConfigured) return false
-        if (!actionMutex.tryLock()) return true
-        return try {
-            runCatching {
-                val outcome = repository.refreshAndSync(forceFull = true)
-                autoSyncCoordinator.markPullCompletedNow()
-                applyRefreshOutcome(outcome, isSilent = true)
-            }.onFailure { err ->
-                if (err is CancellationException) throw err
-                DormDiagnosticLog.logActionFailure("寝室状态轮询失败", err)
-            }.isSuccess
-        } finally {
-            actionMutex.unlock()
+        val job = viewModelScope.async {
+            if (!actionMutex.tryLock()) return@async true
+            try {
+                runCatching {
+                    val outcome = repository.refreshAndSync(forceFull = true)
+                    autoSyncCoordinator.markPullCompletedNow()
+                    applyRefreshOutcome(outcome, isSilent = true, isFromAutoSync = false)
+                }.onFailure { err ->
+                    if (err is CancellationException) throw err
+                    DormDiagnosticLog.logActionFailure("寝室状态轮询失败", err)
+                }.isSuccess
+            } finally {
+                actionMutex.unlock()
+            }
         }
+        return job.await()
     }
 
-    /** 消费系统 Deep Link / SuperLink 传入的邀请链接。 */
+    /** 消费系统 Deep Link / SuperLink 传入的邀请链接；若首屏刷新尚未结束则入队等待，绝不静默丢弃。 */
     fun handleIncomingInviteUrl(rawInviteUrl: String) {
+        if (!repository.isServerConfigured) {
+            emitSnackbar("寝室同步服务未配置，无法处理邀请链接", isError = true)
+            return
+        }
         val parsed = DormSuperLink.parseInviteInput(rawInviteUrl)
         if (parsed == null) {
             emitSnackbar("邀请链接格式无效或缺少加密密钥片段", isError = true)
             return
         }
-        val currentStatus = _uiState.value.remoteState?.status ?: _uiState.value.localDormState.membershipStatus
+        val state = _uiState.value
+        if (state.isLoading && state.remoteState == null) {
+            queuedIncomingInviteUrl = rawInviteUrl
+            return
+        }
+        val currentStatus = state.remoteState?.status ?: state.localDormState.membershipStatus
         if (currentStatus == DormRules.STATUS_ACTIVE) {
             emitSnackbar("你已在寝室中；如需加入新寝室，请先退出当前寝室", isError = true)
             return
@@ -196,7 +232,13 @@ internal class DormViewModel(
             emitSnackbar("你已有待审批的入寝申请，请先等待结果或取消原申请", isError = true)
             return
         }
-        previewInvite(parsed)
+        previewInvite(parsed, isWaitForLock = true)
+    }
+
+    private fun drainQueuedIncomingInvite() {
+        val pendingUrl = queuedIncomingInviteUrl ?: return
+        queuedIncomingInviteUrl = null
+        handleIncomingInviteUrl(pendingUrl)
     }
 
     fun inspectClipboardText(rawClipboard: String?) {
@@ -229,37 +271,56 @@ internal class DormViewModel(
     }
 
     fun openDialog(dialog: DormDialogState) {
-        _uiState.update { it.copy(dialog = dialog) }
+        pickerLoadJob?.cancel()
+        _uiState.update { it.copy(dialog = dialog, dialogError = null) }
     }
 
     fun dismissDialog() {
-        _uiState.update { it.copy(dialog = null) }
+        pickerLoadJob?.cancel()
+        _uiState.update { it.copy(dialog = null, dialogError = null) }
     }
 
     fun openCreateDormDialog() {
-        viewModelScope.launch {
+        if (_uiState.value.isActionBusy) return
+        pickerLoadJob?.cancel()
+        pickerLoadJob = viewModelScope.launch {
             val candidates = runCatching {
                 repository.listCandidateOtherUsersForDorm(existingAccounts = emptyList(), dormIdOverride = "")
+            }.onFailure { err ->
+                if (err is CancellationException) throw err
             }.getOrDefault(emptyList())
             _uiState.update {
                 it.copy(
                     candidateLocalUsers = candidates,
-                    dialog = DormDialogState.CreateDorm
+                    dialog = DormDialogState.CreateDorm,
+                    dialogError = null
                 )
             }
         }
     }
 
     fun openLocalRoommatePicker(dormId: String, mode: LocalRoommatePickerMode) {
-        viewModelScope.launch {
-            val existing = _uiState.value.remoteState?.accounts.orEmpty()
+        if (_uiState.value.isActionBusy) return
+        pickerLoadJob?.cancel()
+        pickerLoadJob = viewModelScope.launch {
+            val remote = _uiState.value.remoteState
+            val existing = remote?.accounts.orEmpty()
+            val remainingSlots = remote?.dorm?.let { (it.maxMembers - it.activeAccountCount).coerceAtLeast(0) }
+                ?: DormRules.MAX_MAX_MEMBERS
             val candidates = runCatching {
                 repository.listCandidateOtherUsersForDorm(existingAccounts = existing, dormIdOverride = dormId)
+            }.onFailure { err ->
+                if (err is CancellationException) throw err
             }.getOrDefault(emptyList())
             _uiState.update {
                 it.copy(
                     candidateLocalUsers = candidates,
-                    dialog = DormDialogState.SelectLocalRoommates(dormId = dormId, mode = mode)
+                    dialog = DormDialogState.SelectLocalRoommates(
+                        dormId = dormId,
+                        mode = mode,
+                        remainingSlots = remainingSlots
+                    ),
+                    dialogError = null
                 )
             }
         }
@@ -347,13 +408,26 @@ internal class DormViewModel(
         }
     }
 
-    fun previewInvite(parsed: DormSuperLink.ParsedDormInvite) {
-        launchSerializedAction("校验邀请链接") {
+    fun previewInvite(
+        parsed: DormSuperLink.ParsedDormInvite,
+        isWaitForLock: Boolean = false
+    ) {
+        launchSerializedAction("校验邀请链接", isWaitForLock = isWaitForLock) {
+            val currentStatus = _uiState.value.remoteState?.status ?: _uiState.value.localDormState.membershipStatus
+            if (currentStatus == DormRules.STATUS_ACTIVE) {
+                emitSnackbar("你已在寝室中；如需加入新寝室，请先退出当前寝室", isError = true)
+                return@launchSerializedAction
+            }
+            if (currentStatus == DormRules.STATUS_PENDING) {
+                emitSnackbar("你已有待审批的入寝申请，请先等待结果或取消原申请", isError = true)
+                return@launchSerializedAction
+            }
             val preview = repository.previewInvite(parsed)
             _uiState.update {
                 it.copy(
                     clipboardInvite = null,
-                    dialog = DormDialogState.PreviewInvite(parsed = parsed, preview = preview)
+                    dialog = DormDialogState.PreviewInvite(parsed = parsed, preview = preview),
+                    dialogError = null
                 )
             }
         }
@@ -464,6 +538,7 @@ internal class DormViewModel(
     }
 
     fun updateFacePreference(isAttachFacePhotos: Boolean, selectedFaceObjectIds: List<String>) {
+        if (_uiState.value.isAccountMismatch) return
         viewModelScope.launch {
             runCatching {
                 repository.updateFacePreference(
@@ -484,35 +559,61 @@ internal class DormViewModel(
         emitSnackbar("未识别到有效的 StarSign 寝室邀请链接", isError = true)
     }
 
-    private fun launchSerializedAction(actionName: String, block: suspend () -> Unit) {
+    private fun launchSerializedAction(
+        actionName: String,
+        isWaitForLock: Boolean = false,
+        block: suspend () -> Unit
+    ) {
         if (!repository.isServerConfigured) {
             emitSnackbar("寝室同步服务未配置", isError = true)
             return
         }
         viewModelScope.launch {
-            if (!actionMutex.tryLock()) return@launch
-            try {
-                _uiState.update { it.copy(isActionBusy = true, errorMessage = null) }
-                runCatching {
-                    block()
-                }.onFailure { err ->
-                    if (err is CancellationException) throw err
-                    DormDiagnosticLog.logActionFailure("${actionName}失败", err)
-                    emitSnackbar(formatErrorMessage(err, "${actionName}失败"), isError = true)
+            val runBody: suspend () -> Unit = {
+                try {
+                    _uiState.update { it.copy(isActionBusy = true, errorMessage = null, dialogError = null) }
+                    runCatching {
+                        block()
+                        autoSyncCoordinator.markPullCompletedNow()
+                    }.onFailure { err ->
+                        if (err is CancellationException) throw err
+                        DormDiagnosticLog.logActionFailure("${actionName}失败", err)
+                        val msg = formatErrorMessage(err, "${actionName}失败")
+                        val activeDialog = _uiState.value.dialog
+                        // 弹窗处于打开状态时优先内联展示错误，避免被 AlertDialog 窗口遮挡在底层 Snackbar 中
+                        if (activeDialog != null && activeDialog != DormDialogState.ScanInviteQr) {
+                            _uiState.update { it.copy(dialogError = msg) }
+                        } else {
+                            emitSnackbar(msg, isError = true)
+                        }
+                    }
+                } finally {
+                    _uiState.update { it.copy(isActionBusy = false, isLoading = false) }
                 }
-            } finally {
-                _uiState.update { it.copy(isActionBusy = false, isLoading = false) }
-                actionMutex.unlock()
+            }
+            if (isWaitForLock) {
+                actionMutex.withLock { runBody() }
+            } else {
+                if (!actionMutex.tryLock()) return@launch
+                try {
+                    runBody()
+                } finally {
+                    actionMutex.unlock()
+                }
             }
         }
     }
 
-    private fun applyRefreshOutcome(outcome: DormRefreshOutcome, isSilent: Boolean) {
+    private fun applyRefreshOutcome(
+        outcome: DormRefreshOutcome,
+        isSilent: Boolean,
+        isFromAutoSync: Boolean = false
+    ) {
         if (outcome.isNotModified) {
             _uiState.update { prev ->
                 prev.copy(
                     isLoading = false,
-                    isActionBusy = false,
+                    isActionBusy = if (isFromAutoSync) prev.isActionBusy else false,
                     isAccountMismatch = outcome.isAccountMismatch
                 )
             }
@@ -523,18 +624,40 @@ internal class DormViewModel(
             DormServerClockAnchor(serverTimeMs = ts, elapsedRealtimeMs = SystemClock.elapsedRealtime())
         }
         _uiState.update { prev ->
+            // 防御后台旧回包覆盖更新后的同寝室状态
+            val prevDorm = prev.remoteState?.dorm
+            val nextDorm = remote?.dorm
+            val isStaleEpochRegression = isFromAutoSync &&
+                prev.remoteState?.status == DormRules.STATUS_ACTIVE &&
+                remote?.status == DormRules.STATUS_ACTIVE &&
+                prevDorm != null && nextDorm != null &&
+                prevDorm.dormId == nextDorm.dormId &&
+                nextDorm.membershipEpoch < prevDorm.membershipEpoch
+            if (isStaleEpochRegression) {
+                return@update prev
+            }
+
+            val effectiveRemote = remote ?: prev.remoteState
+            val shouldCloseDialog = shouldDismissDialogForRemoteState(prev.dialog, effectiveRemote)
+            val nextLastSyncReport = when {
+                effectiveRemote?.status != DormRules.STATUS_ACTIVE -> null
+                outcome.syncReport != null -> outcome.syncReport
+                else -> prev.lastSyncReport
+            }
             prev.copy(
                 isLoading = false,
-                isActionBusy = false,
+                isActionBusy = if (isFromAutoSync) prev.isActionBusy else false,
                 errorMessage = null,
                 myMemberId = outcome.myMemberId.ifBlank { prev.myMemberId },
                 hasRoomKey = outcome.hasRoomKey,
                 isAccountMismatch = outcome.isAccountMismatch,
-                remoteState = remote ?: prev.remoteState,
+                remoteState = effectiveRemote,
                 serverClockAnchor = anchor ?: prev.serverClockAnchor,
                 accountSyncStatuses = outcome.accountSyncStatuses,
-                lastSyncReport = outcome.syncReport ?: prev.lastSyncReport,
-                clipboardInvite = if (remote?.status == DormRules.STATUS_NONE) prev.clipboardInvite else null
+                lastSyncReport = nextLastSyncReport,
+                clipboardInvite = if (effectiveRemote?.status == DormRules.STATUS_NONE) prev.clipboardInvite else null,
+                dialog = if (shouldCloseDialog) null else prev.dialog,
+                dialogError = if (shouldCloseDialog) null else prev.dialogError
             )
         }
         outcome.noticeMessage?.takeIf { it.isNotBlank() }?.let { msg ->
@@ -552,14 +675,43 @@ internal class DormViewModel(
         }
     }
 
+    private fun shouldDismissDialogForRemoteState(
+        dialog: DormDialogState?,
+        remote: DormMeStateResponse?
+    ): Boolean {
+        if (dialog == null || remote == null) return false
+        val status = remote.status
+        val isOwner = remote.dorm?.myRole == DormRules.ROLE_OWNER
+        return when (dialog) {
+            DormDialogState.CreateDorm,
+            DormDialogState.PasteInviteLink,
+            DormDialogState.ScanInviteQr,
+            is DormDialogState.PreviewInvite -> status != DormRules.STATUS_NONE
+
+            is DormDialogState.CreateInvite,
+            is DormDialogState.ShowInviteQr,
+            is DormDialogState.EditDormSettings,
+            is DormDialogState.TransferOwner -> status != DormRules.STATUS_ACTIVE || !isOwner
+
+            is DormDialogState.SelectLocalRoommates -> status != DormRules.STATUS_ACTIVE ||
+                (dialog.mode == LocalRoommatePickerMode.PRE_IMPORT && !isOwner)
+
+            is DormDialogState.ConfirmAction -> when (dialog.action) {
+                is DormPendingConfirmAction.CancelPendingRequest -> status != DormRules.STATUS_PENDING
+                else -> status != DormRules.STATUS_ACTIVE
+            }
+        }
+    }
+
     private fun emitSnackbar(message: String, isError: Boolean = false) {
-        _events.tryEmit(DormUiEvent.ShowSnackbar(message = message, isError = isError))
+        _events.trySend(DormUiEvent.ShowSnackbar(message = message, isError = isError))
     }
 
     private fun formatErrorMessage(err: Throwable, fallback: String): String =
         when (err) {
             is ChaoxingPredictableException -> err.message?.takeIf { it.isNotBlank() } ?: fallback
-            else -> DormDiagnosticLog.sanitizeDormErrorReason(err).ifBlank { fallback }
+            else -> err.getThisOrCauseNetworkExceptionMessage()
+                ?: DormDiagnosticLog.sanitizeDormErrorReason(err).ifBlank { fallback }
         }
 
     companion object {

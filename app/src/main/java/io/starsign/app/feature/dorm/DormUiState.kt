@@ -84,7 +84,8 @@ internal sealed interface DormDialogState {
 
     data class SelectLocalRoommates(
         val dormId: String,
-        val mode: LocalRoommatePickerMode
+        val mode: LocalRoommatePickerMode,
+        val remainingSlots: Int = DormRules.MAX_MAX_MEMBERS
     ) : DormDialogState
 
     data class EditDormSettings(
@@ -128,7 +129,8 @@ internal data class DormUiState(
     val availableSelfFaces: List<DormSelfFaceOption> = emptyList(),
     val candidateLocalUsers: List<DormCandidateOtherUser> = emptyList(),
     val clipboardInvite: DormClipboardInviteBanner? = null,
-    val dialog: DormDialogState? = null
+    val dialog: DormDialogState? = null,
+    val dialogError: String? = null
 ) {
     val isServerConfigured: Boolean
         get() = serverConfigStatus == DormServerConfigStatus.READY
@@ -165,7 +167,7 @@ internal fun DormCountdownText(
         }
     }
 
-    val isExpired = expiresAtMs > 0L && nowMs >= expiresAtMs
+    val isExpired = expiresAtMs > 0L && (expiresAtMs - nowMs) < 1000L
     content(DormRules.formatRemainingTime(expiresAtMs, nowMs), isExpired)
 }
 
@@ -197,10 +199,11 @@ internal suspend fun generateDormQrBitmap(content: String, sizePx: Int = 640): B
         }
     }
 
-private val DORM_TIMESTAMP_FORMATTER: DateTimeFormatter =
-    DateTimeFormatter.ofPattern("MM-dd HH:mm").withZone(ZoneId.systemDefault())
+private val DORM_TIMESTAMP_PATTERN: DateTimeFormatter = DateTimeFormatter.ofPattern("MM-dd HH:mm")
 
 internal fun formatDormTimestamp(tsMs: Long): String {
     if (tsMs <= 0L) return ""
-    return runCatching { DORM_TIMESTAMP_FORMATTER.format(Instant.ofEpochMilli(tsMs)) }.getOrDefault("")
+    return runCatching {
+        DORM_TIMESTAMP_PATTERN.withZone(ZoneId.systemDefault()).format(Instant.ofEpochMilli(tsMs))
+    }.getOrDefault("")
 }

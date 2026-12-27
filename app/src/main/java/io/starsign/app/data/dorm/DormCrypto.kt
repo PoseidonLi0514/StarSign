@@ -54,6 +54,9 @@ internal object DormCrypto {
         return decoded
     }
 
+    fun canDecodeRoomKey(roomKeyB64Url: String): Boolean =
+        runCatching { decodeRoomKey(roomKeyB64Url) }.isSuccess
+
     /** 计算手机号盲哈希，用于服务端零明文去重及预导入/推荐账号自动认领。 */
     fun computePhoneHash(roomKey: ByteArray, dormId: String, phoneNumber: String): String {
         requirePredictable(roomKey.size == AES_KEY_BYTES) { "寝室密钥长度异常" }
@@ -72,8 +75,11 @@ internal object DormCrypto {
         plaintextJson: String
     ): EncryptedBlob {
         requirePredictable(roomKey.size == AES_KEY_BYTES) { "寝室密钥长度异常" }
+        val cleanDormId = dormId.trim()
+        val cleanPhoneHash = phoneHash.trim().lowercase()
+        requirePredictable(cleanDormId.isNotEmpty() && cleanPhoneHash.isNotEmpty()) { "加密载荷缺少必要绑定标识" }
         val iv = randomBytes(GCM_IV_BYTES)
-        val aad = "$PAYLOAD_AAD_PREFIX:$dormId:$phoneHash".toByteArray(Charsets.UTF_8)
+        val aad = "$PAYLOAD_AAD_PREFIX:$cleanDormId:$cleanPhoneHash".toByteArray(Charsets.UTF_8)
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.ENCRYPT_MODE, SecretKeySpec(roomKey, "AES"), GCMParameterSpec(GCM_TAG_BITS, iv))
         cipher.updateAAD(aad)
@@ -92,11 +98,14 @@ internal object DormCrypto {
         ciphertextB64: String
     ): String {
         requirePredictable(roomKey.size == AES_KEY_BYTES) { "寝室密钥长度异常" }
+        val cleanDormId = dormId.trim()
+        val cleanPhoneHash = phoneHash.trim().lowercase()
+        requirePredictable(cleanDormId.isNotEmpty() && cleanPhoneHash.isNotEmpty()) { "解密载荷缺少必要绑定标识" }
         val iv = runCatching { Base64.getDecoder().decode(ivB64.trim()) }.getOrNull()
         requirePredictable(iv != null && iv.size == GCM_IV_BYTES) { "加密 IV 长度非法" }
         val ciphertext = runCatching { Base64.getDecoder().decode(ciphertextB64.trim()) }.getOrNull()
         requirePredictable(ciphertext != null && ciphertext.size >= 17) { "密文格式非法" }
-        val aad = "$PAYLOAD_AAD_PREFIX:$dormId:$phoneHash".toByteArray(Charsets.UTF_8)
+        val aad = "$PAYLOAD_AAD_PREFIX:$cleanDormId:$cleanPhoneHash".toByteArray(Charsets.UTF_8)
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.DECRYPT_MODE, SecretKeySpec(roomKey, "AES"), GCMParameterSpec(GCM_TAG_BITS, iv))
         cipher.updateAAD(aad)

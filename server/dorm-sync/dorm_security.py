@@ -109,7 +109,15 @@ def parse_trusted_proxies(
         if not text:
             continue
         try:
-            networks.append(ipaddress.ip_network(text, strict=False))
+            net = ipaddress.ip_network(text, strict=False)
+            # 与 canonicalize_ip 对齐：将 IPv4-mapped IPv6 网段（如 ::ffff:127.0.0.1/128）规整为 IPv4 网段
+            if (
+                isinstance(net, ipaddress.IPv6Network)
+                and net.prefixlen >= 96
+                and net.network_address.ipv4_mapped is not None
+            ):
+                net = ipaddress.IPv4Network((net.network_address.ipv4_mapped, net.prefixlen - 96), strict=False)
+            networks.append(net)
         except ValueError:
             sys.stderr.write(f"[WARN] 忽略非法 DORM_TRUSTED_PROXIES 配置项: {text}\n")
     return networks

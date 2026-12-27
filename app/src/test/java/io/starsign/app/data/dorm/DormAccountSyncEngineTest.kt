@@ -286,4 +286,99 @@ class DormAccountSyncEngineTest {
         assertEquals(500_001, sameId)
         assertEquals("寝室·302旗舰", renamed.tagsLibraryList.first().name)
     }
+
+    @Test
+    fun `partitionVerifiedAccounts fails closed when maskedPhone or phoneHash is blank`() {
+        val roomKey = DormCrypto.generateRoomKey()
+        val dormId = "dorm_0123456789abcdef01234567"
+        val phone = "13800001111"
+        val phoneHash = DormCrypto.computePhoneHash(roomKey, dormId, phone)
+        val payload = DormAccountPayload(
+            phoneNumber = phone,
+            encryptedPassword = "enc",
+            userName = "张三"
+        )
+
+        val blankMask = DormDecryptedAccount(
+            accountId = "acc_blank_mask",
+            ownerMemberId = null,
+            sourceType = DormRules.SOURCE_PREIMPORTED,
+            displayName = "张三",
+            expectedMaskedPhone = "",
+            expectedPhoneHash = phoneHash,
+            payloadVersion = 1L,
+            payload = payload
+        )
+        val blankHash = DormDecryptedAccount(
+            accountId = "acc_blank_hash",
+            ownerMemberId = null,
+            sourceType = DormRules.SOURCE_PREIMPORTED,
+            displayName = "张三",
+            expectedMaskedPhone = DormCrypto.maskPhoneNumber(phone),
+            expectedPhoneHash = "   ",
+            payloadVersion = 1L,
+            payload = payload
+        )
+
+        val (verified, failures) = partitionVerifiedAccounts(
+            roomKey = roomKey,
+            dormId = dormId,
+            myPhoneNumber = "13800009999",
+            accounts = listOf(blankMask, blankHash)
+        )
+        assertTrue(verified.isEmpty())
+        assertEquals(setOf("acc_blank_mask", "acc_blank_hash"), failures.map { it.accountId }.toSet())
+    }
+
+    @Test
+    fun `markUserAsDormSynced preserves custom nickname of pre-existing manual roommate`() {
+        val manualUser = ChaoxingOtherUserSession.newBuilder()
+            .setPhoneNumber("13800002222")
+            .setName("我的自定义备注")
+            .setIsFromDorm(false)
+            .build()
+        val base = ChaoxingSignFakerDataStore.newBuilder()
+            .addOtherUsers(manualUser)
+            .build()
+
+        val updated = markUserAsDormSynced(
+            data = base,
+            phoneNumber = "13800002222",
+            dormId = "dorm_0123456789abcdef01234567",
+            managedTagId = 777,
+            displayName = "远端覆盖名",
+            allowedFaceObjectIds = emptyList(),
+            isNewlyImported = false
+        )
+        val resultUser = updated.otherUsersList.single()
+        assertFalse(resultUser.isFromDorm)
+        assertEquals("我的自定义备注", resultUser.name)
+        assertEquals(listOf(777), resultUser.tagsList)
+    }
+
+    @Test
+    fun `removing isFromDorm user resets membershipEpoch for auto recovery`() {
+        val dormMate = ChaoxingOtherUserSession.newBuilder()
+            .setPhoneNumber("13800003333")
+            .setName("寝室室友")
+            .setIsFromDorm(true)
+            .setDormId("dorm_0123456789abcdef01234567")
+            .build()
+        val manualMate = ChaoxingOtherUserSession.newBuilder()
+            .setPhoneNumber("13800004444")
+            .setName("手动室友")
+            .setIsFromDorm(false)
+            .build()
+        val base = ChaoxingSignFakerDataStore.newBuilder()
+            .addOtherUsers(dormMate)
+            .addOtherUsers(manualMate)
+            .setDormState(DormLocalState.newBuilder().setMembershipEpoch(12L).build())
+            .build()
+
+        val afterRemoveManual = io.starsign.app.data.otheruser.removeUser(base, "13800004444")
+        assertEquals(12L, afterRemoveManual.dormState.membershipEpoch)
+
+        val afterRemoveDorm = io.starsign.app.data.otheruser.removeUser(base, "13800003333")
+        assertEquals(0L, afterRemoveDorm.dormState.membershipEpoch)
+    }
 }

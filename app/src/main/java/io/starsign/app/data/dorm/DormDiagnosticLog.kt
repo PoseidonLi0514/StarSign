@@ -1,8 +1,11 @@
 package io.starsign.app.data.dorm
 
+import io.starsign.app.BuildConfig
 import io.starsign.app.logging.DiagnosticLevel
 import io.starsign.app.logging.DiagnosticLogSanitizer
 import io.starsign.app.logging.DiagnosticLogger
+import java.net.URI
+import java.util.Base64
 
 /**
  * 寝室同步 v2 诊断日志辅助工具：
@@ -10,9 +13,27 @@ import io.starsign.app.logging.DiagnosticLogger
  * - 严格脱敏：绝不记录服务端 IP/域名/端口、App Token、设备密钥、roomKey、邀请码、明文手机号与密码。
  */
 internal object DormDiagnosticLog {
-    private val URL_PATTERN = Regex("""https?://[^\s,)"']+""", RegexOption.IGNORE_CASE)
+    private val URL_PATTERN = Regex("""(?:https?|starsign)://[^\s,)"']+""", RegexOption.IGNORE_CASE)
     private val IPV4_WITH_PORT_PATTERN = Regex("""(?<!\d)(?:\d{1,3}\.){3}\d{1,3}(?::\d{1,5})?(?!\d)""")
     private val BRACKETED_IPV6_PATTERN = Regex("""\[[0-9a-fA-F:]+](?::\d{1,5})?""")
+    private val UNBRACKETED_IPV6_PATTERN = Regex("""(?<![0-9a-fA-F:])(?:[0-9a-fA-F]{0,4}:){2,7}[0-9a-fA-F]{0,4}(?![0-9a-fA-F:])""")
+    private val HOST_MESSAGE_PATTERN = Regex(
+        """(?i)(?:Unable to resolve host\s+"[^"]+"|Hostname\s+\S+\s+not verified|Failed to connect to\s+\S+)"""
+    )
+    private val SENSITIVE_JSON_FIELD_PATTERN = Regex(
+        """(?i)"(encryptedPassword|password|authSecret|roomKey|roomKeyB64|deviceCode|uniqueId|userName|phoneNumber)"\s*:\s*"[^"]*""""
+    )
+
+    private val configuredHosts: List<String> by lazy {
+        listOf(BuildConfig.DORM_ENDPOINT_B64, BuildConfig.DORM_SUPERLINK_BASE_URL_B64)
+            .mapNotNull { b64 ->
+                runCatching {
+                    val decoded = String(Base64.getDecoder().decode(b64.trim()), Charsets.UTF_8).trim()
+                    if (decoded.isEmpty()) null else URI(decoded).host?.trim()?.takeIf { it.isNotEmpty() }
+                }.getOrNull()
+            }
+            .distinct()
+    }
 
     /** 将动态 ID 路径段归一化为路由模板，便于日志聚合且不泄露路径参数细节。 */
     fun normalizeApiPath(pathSegments: List<String>): String {
@@ -45,12 +66,20 @@ internal object DormDiagnosticLog {
         return "/" + normalized.joinToString("/")
     }
 
-    /** 擦除异常消息中的服务端 URL、IP/端口、手机号与凭据片段，保留故障诊断所需语义。 */
+    /** 擦除异常消息中的服务端 URL、裸域名、IP/端口、手机号与凭据片段，保留故障诊断所需语义。 */
     fun sanitizeDormErrorReason(rawMessage: String?): String {
         if (rawMessage.isNullOrBlank()) return ""
         var cleaned = URL_PATTERN.replace(rawMessage, "<redacted-endpoint>")
+        cleaned = HOST_MESSAGE_PATTERN.replace(cleaned, "<redacted-endpoint>")
+        configuredHosts.forEach { host ->
+            cleaned = cleaned.replace(host, "<redacted-endpoint>", ignoreCase = true)
+        }
         cleaned = IPV4_WITH_PORT_PATTERN.replace(cleaned, "<redacted-endpoint>")
         cleaned = BRACKETED_IPV6_PATTERN.replace(cleaned, "<redacted-endpoint>")
+        cleaned = UNBRACKETED_IPV6_PATTERN.replace(cleaned, "<redacted-endpoint>")
+        cleaned = SENSITIVE_JSON_FIELD_PATTERN.replace(cleaned) { match ->
+            "\"${match.groupValues[1]}\":\"<redacted>\""
+        }
         return DiagnosticLogSanitizer.sanitizeText(cleaned, 300)
     }
 

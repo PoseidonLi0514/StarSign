@@ -3,6 +3,7 @@ package io.starsign.app.data.dorm
 import io.starsign.app.utilities.ChaoxingPredictableException
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -95,5 +96,14 @@ class DormCryptoTest {
         assertTrue(DormCrypto.generateMemberId().startsWith("mem_"))
         assertTrue(DormCrypto.generateDormId().startsWith("dorm_"))
         assertTrue(DormCrypto.generateMemberIdentitySecret().length >= 32)
+        assertTrue(DormCrypto.canDecodeRoomKey(DormCrypto.encodeRoomKey(DormCrypto.generateRoomKey())))
+        assertFalse(DormCrypto.canDecodeRoomKey("not+valid/standard==b64"))
+        assertFalse(DormCrypto.canDecodeRoomKey(""))
+    }
+
+    @Test(expected = io.starsign.app.utilities.ChaoxingPredictableException::class)
+    fun `encrypt rejects blank phoneHash AAD binding`() {
+        val roomKey = DormCrypto.generateRoomKey()
+        DormCrypto.encryptAccountPayload(roomKey, "dorm_0123456789abcdef01234567", "   ", """{"k":"v"}""")
     }
 }

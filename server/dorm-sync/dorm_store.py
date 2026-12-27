@@ -49,10 +49,15 @@ from dorm_security import (
 MAX_TOTAL_DORMS_DEFAULT = 500
 MAX_PENDING_PER_DORM_DEFAULT = 20
 MAX_EVENTS_PER_DORM = 50
+SCHEMA_VERSION = 2
 REQUEST_TTL_MS = 24 * 60 * 60 * 1000
 CLEANUP_THROTTLE_MS = 5_000
 PURGE_INTERVAL_MS = 10 * 60 * 1000
 PURGE_RETENTION_MS = 7 * 24 * 60 * 60 * 1000
+UNNOTIFIED_NOTICE_RETENTION_MS = 30 * 24 * 60 * 60 * 1000
+LAST_SEEN_UPDATE_INTERVAL_MS = 5 * 60 * 1000
+JOIN_REQUEST_RETRY_WINDOW_MS = 10 * 60 * 1000
+JOIN_REQUEST_MAX_PER_WINDOW = 3
 
 
 class DormStore:
@@ -72,6 +77,8 @@ class DormStore:
         self._lock = threading.RLock()
         self._last_cleanup_ms = 0
         self._last_purge_ms = 0
+        self._pending_cleanup_ms: int | None = None
+        self._pending_purge_ms: int | None = None
         self._conn = sqlite3.connect(
             str(db_path),
             check_same_thread=False,
@@ -79,7 +86,11 @@ class DormStore:
             timeout=10.0,
         )
         self._conn.row_factory = sqlite3.Row
-        self._init_schema()
+        try:
+            self._init_schema()
+        except BaseException:
+            self._conn.close()
+            raise
 
     def close(self) -> None:
         with self._lock:
@@ -88,16 +99,25 @@ class DormStore:
     @contextlib.contextmanager
     def _tx(self) -> Iterator[sqlite3.Connection]:
         with self._lock:
+            self._pending_cleanup_ms = None
+            self._pending_purge_ms = None
             self._conn.execute("BEGIN IMMEDIATE")
             try:
                 yield self._conn
                 self._conn.execute("COMMIT")
+                if self._pending_cleanup_ms is not None:
+                    self._last_cleanup_ms = self._pending_cleanup_ms
+                if self._pending_purge_ms is not None:
+                    self._last_purge_ms = self._pending_purge_ms
             except BaseException:
                 try:
                     self._conn.execute("ROLLBACK")
                 except sqlite3.Error:
                     pass
                 raise
+            finally:
+                self._pending_cleanup_ms = None
+                self._pending_purge_ms = None
 
     def _init_schema(self) -> None:
         with self._lock:
@@ -106,6 +126,19 @@ class DormStore:
             self._conn.execute("PRAGMA synchronous = NORMAL")
             self._conn.execute("PRAGMA busy_timeout = 5000")
             self._conn.execute("PRAGMA foreign_keys = ON")
+
+            existing_tables = [
+                row[0]
+                for row in self._conn.execute(
+                    "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'"
+                ).fetchall()
+            ]
+            current_version = int(self._conn.execute("PRAGMA user_version").fetchone()[0])
+            if existing_tables and current_version != SCHEMA_VERSION:
+                raise RuntimeError(
+                    f"检测到不兼容的旧版数据库 Schema（PRAGMA user_version={current_version}，"
+                    f"v2 要求 {SCHEMA_VERSION}）。请先备份并清空旧版 v1 SQLite 数据库后再启动服务。"
+                )
 
             self._conn.executescript(
                 """
@@ -219,6 +252,7 @@ class DormStore:
                     ON dorm_events (dorm_id, created_at_ms DESC, event_id DESC);
                 """
             )
+            self._conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
 
     # ====================== 内部辅助方法（须在事务内调用） ======================
 
@@ -283,7 +317,7 @@ class DormStore:
 
     def _cleanup_global_if_needed_locked(self, conn: sqlite3.Connection, now: int) -> None:
         if now - self._last_cleanup_ms >= CLEANUP_THROTTLE_MS:
-            self._last_cleanup_ms = now
+            self._pending_cleanup_ms = now
             affected_dorms = {
                 row["dorm_id"]
                 for row in conn.execute(
@@ -318,16 +352,22 @@ class DormStore:
                     self._bump_epoch_locked(conn, dorm_id, now)
 
         if now - self._last_purge_ms >= PURGE_INTERVAL_MS:
-            self._last_purge_ms = now
+            self._pending_purge_ms = now
             cutoff = now - PURGE_RETENTION_MS
+            unnotified_cutoff = now - UNNOTIFIED_NOTICE_RETENTION_MS
             conn.execute(
                 """
                 DELETE FROM join_requests
                 WHERE status IN ('APPROVED', 'REJECTED', 'CANCELLED', 'EXPIRED')
-                  AND COALESCE(resolved_at_ms, created_at_ms) < ?
-                  AND (status NOT IN ('REJECTED', 'EXPIRED') OR notified_at_ms IS NOT NULL)
+                  AND (
+                      (COALESCE(resolved_at_ms, created_at_ms) < ?
+                       AND (status NOT IN ('REJECTED', 'EXPIRED') OR notified_at_ms IS NOT NULL))
+                      OR (status IN ('REJECTED', 'EXPIRED')
+                          AND notified_at_ms IS NULL
+                          AND COALESCE(resolved_at_ms, created_at_ms) < ?)
+                  )
                 """,
-                (cutoff,),
+                (cutoff, unnotified_cutoff),
             )
             conn.execute(
                 """
@@ -336,6 +376,46 @@ class DormStore:
                 """,
                 (cutoff, cutoff),
             )
+
+    def _expire_member_pending_requests_locked(
+        self, conn: sqlite3.Connection, member_id: str, now: int
+    ) -> None:
+        expired_dorms = [
+            row["dorm_id"]
+            for row in conn.execute(
+                """
+                SELECT DISTINCT dorm_id FROM join_requests
+                WHERE applicant_member_id = ? AND status = 'PENDING' AND expires_at_ms <= ?
+                """,
+                (member_id, now),
+            ).fetchall()
+        ]
+        if not expired_dorms:
+            return
+        conn.execute(
+            """
+            UPDATE join_requests
+            SET status = 'EXPIRED', iv_b64 = '', ciphertext_b64 = '', resolved_at_ms = ?
+            WHERE applicant_member_id = ? AND status = 'PENDING' AND expires_at_ms <= ?
+            """,
+            (now, member_id, now),
+        )
+        for dorm_id in expired_dorms:
+            self._bump_epoch_locked(conn, dorm_id, now)
+
+    def _clear_old_notices_for_member_locked(
+        self, conn: sqlite3.Connection, member_id: str, now: int
+    ) -> None:
+        conn.execute(
+            """
+            UPDATE join_requests
+            SET notified_at_ms = ?
+            WHERE applicant_member_id = ?
+              AND status IN ('REJECTED', 'EXPIRED')
+              AND notified_at_ms IS NULL
+            """,
+            (now, member_id),
+        )
 
     def _auth_locked(
         self,
@@ -370,14 +450,16 @@ class DormStore:
                 else row["masked_phone"]
             )
             profile_changed = new_name != row["display_name"] or new_phone != row["masked_phone"]
-            conn.execute(
-                """
-                UPDATE identities
-                SET display_name = ?, masked_phone = ?, last_seen_at_ms = ?
-                WHERE member_id = ?
-                """,
-                (new_name, new_phone, now, member_id),
-            )
+            needs_last_seen_update = now - int(row["last_seen_at_ms"]) >= LAST_SEEN_UPDATE_INTERVAL_MS
+            if profile_changed or needs_last_seen_update:
+                conn.execute(
+                    """
+                    UPDATE identities
+                    SET display_name = ?, masked_phone = ?, last_seen_at_ms = ?
+                    WHERE member_id = ?
+                    """,
+                    (new_name, new_phone, now, member_id),
+                )
             if profile_changed:
                 membership = conn.execute(
                     "SELECT dorm_id FROM dorm_members WHERE member_id = ?",
@@ -393,7 +475,8 @@ class DormStore:
                         (new_name, new_phone, membership["dorm_id"], member_id),
                     )
                     self._bump_epoch_locked(conn, membership["dorm_id"], now)
-            return conn.execute("SELECT * FROM identities WHERE member_id = ?", (member_id,)).fetchone()
+                return conn.execute("SELECT * FROM identities WHERE member_id = ?", (member_id,)).fetchone()
+            return row
 
         if not allow_register:
             raise ApiError(401, "AUTH_FAILED", UNIFIED_AUTH_ERROR_MSG)
@@ -435,7 +518,7 @@ class DormStore:
         return dorm, member
 
     def _ensure_not_in_any_dorm_or_pending_locked(
-        self, conn: sqlite3.Connection, member_id: str
+        self, conn: sqlite3.Connection, member_id: str, now: int
     ) -> None:
         membership = conn.execute(
             "SELECT dorm_id FROM dorm_members WHERE member_id = ?",
@@ -443,6 +526,7 @@ class DormStore:
         ).fetchone()
         if membership is not None:
             raise ApiError(409, "ALREADY_IN_DORM", "你已在寝室中，请先退出当前寝室")
+        self._expire_member_pending_requests_locked(conn, member_id, now)
         pending = conn.execute(
             "SELECT request_id FROM join_requests WHERE applicant_member_id = ? AND status = 'PENDING'",
             (member_id,),
@@ -491,14 +575,20 @@ class DormStore:
 
             was_claimed = existing_owner is None
             if was_claimed:
-                # 若成员原先已持有另一条不同手机号的 SELF 账号，移除旧槽位防止违反唯一约束
-                conn.execute(
+                # 严禁已绑定本人 SELF 槽位的成员借 PUT /accounts/self 认领并覆盖其他未认领托管账号
+                existing_self = conn.execute(
                     """
-                    DELETE FROM dorm_accounts
+                    SELECT account_id FROM dorm_accounts
                     WHERE dorm_id = ? AND owner_member_id = ? AND account_id != ?
                     """,
                     (dorm_id, member_id, existing_by_hash["account_id"]),
-                )
+                ).fetchone()
+                if existing_self is not None:
+                    raise ApiError(
+                        409,
+                        "CLAIM_NOT_ALLOWED",
+                        "当前成员已绑定本人账号，禁止认领或覆盖其他未认领托管账号",
+                    )
                 # 若原槽位是 PENDING_NOMINATION，升格为 ACTIVE 前校验名额
                 if existing_by_hash["status"] != "ACTIVE":
                     _, active_count = self._count_dorm_occupancy_locked(conn, dorm_id)
@@ -672,8 +762,9 @@ class DormStore:
                 epoch = int(dorm["membership_epoch"])
                 if (
                     if_epoch is not None
+                    and if_dorm_id is not None
+                    and if_dorm_id == dorm_id
                     and epoch == if_epoch
-                    and (if_dorm_id is None or if_dorm_id == dorm_id)
                 ):
                     return True, epoch
 
@@ -979,6 +1070,54 @@ class DormStore:
         if_dorm_id: str | None = None,
     ) -> tuple[bool, dict[str, Any] | int, int]:
         now = now_ms()
+        # 稳态 304 只读快速路径：不触发 BEGIN IMMEDIATE 写盘事务，仅在 epoch 一致且无待过期项时短路返回
+        if if_epoch is not None and if_dorm_id:
+            with self._lock:
+                try:
+                    member_id = clean_identifier(raw_member_id, "memberId")
+                    auth_secret = clean_auth_secret(raw_auth_secret)
+                except ApiError:
+                    raise ApiError(401, "AUTH_FAILED", UNIFIED_AUTH_ERROR_MSG)
+                ident = self._conn.execute(
+                    "SELECT secret_hash, last_seen_at_ms FROM identities WHERE member_id = ?",
+                    (member_id,),
+                ).fetchone()
+                if ident is None or not verify_auth_secret(ident["secret_hash"], auth_secret):
+                    raise ApiError(401, "AUTH_FAILED", UNIFIED_AUTH_ERROR_MSG)
+                if now - int(ident["last_seen_at_ms"]) < LAST_SEEN_UPDATE_INTERVAL_MS:
+                    membership = self._conn.execute(
+                        "SELECT dorm_id FROM dorm_members WHERE member_id = ?",
+                        (member_id,),
+                    ).fetchone()
+                    if membership is not None and membership["dorm_id"] == if_dorm_id:
+                        dorm = self._conn.execute(
+                            "SELECT membership_epoch FROM dorms WHERE dorm_id = ?",
+                            (if_dorm_id,),
+                        ).fetchone()
+                        if dorm is not None and int(dorm["membership_epoch"]) == if_epoch:
+                            has_due_expiration = (
+                                self._conn.execute(
+                                    """
+                                    SELECT 1 FROM join_requests
+                                    WHERE dorm_id = ? AND status = 'PENDING' AND expires_at_ms <= ?
+                                    LIMIT 1
+                                    """,
+                                    (if_dorm_id, now),
+                                ).fetchone()
+                                is not None
+                                or self._conn.execute(
+                                    """
+                                    SELECT 1 FROM invites
+                                    WHERE dorm_id = ? AND is_revoked = 0 AND expires_at_ms <= ?
+                                    LIMIT 1
+                                    """,
+                                    (if_dorm_id, now),
+                                ).fetchone()
+                                is not None
+                            )
+                            if not has_due_expiration:
+                                return True, if_epoch, now
+
         with self._tx() as conn:
             identity = self._auth_locked(conn, raw_member_id, raw_auth_secret, allow_register=False, now=now)
             not_modified, payload = self._build_state_locked(
@@ -1039,19 +1178,20 @@ class DormStore:
 
         now = now_ms()
         with self._tx() as conn:
-            self._cleanup_global_if_needed_locked(conn, now)
             identity = self._auth_locked(
                 conn,
                 raw_member_id,
                 raw_auth_secret,
                 allow_register=True,
-                display_name=display_name_raw or self_account["display_name"],
-                masked_phone=masked_phone_raw or self_account["masked_phone"],
+                display_name=self_account["display_name"] if display_name_raw is None else display_name_raw,
+                masked_phone=self_account["masked_phone"] if masked_phone_raw is None else masked_phone_raw,
                 on_new_registration=on_new_registration,
                 now=now,
             )
+            self._cleanup_global_if_needed_locked(conn, now)
             member_id = identity["member_id"]
-            self._ensure_not_in_any_dorm_or_pending_locked(conn, member_id)
+            self._ensure_not_in_any_dorm_or_pending_locked(conn, member_id, now)
+            self._clear_old_notices_for_member_locked(conn, member_id, now)
 
             total_dorms = int(conn.execute("SELECT COUNT(*) FROM dorms").fetchone()[0])
             if total_dorms >= self.max_total_dorms:
@@ -1264,13 +1404,15 @@ class DormStore:
                         "UPDATE dorms SET owner_member_id = ? WHERE dorm_id = ?",
                         (next_owner["member_id"], cid),
                     )
+                    # 原群主退出时自动作废其创建的有效邀请码
+                    conn.execute("UPDATE invites SET is_revoked = 1 WHERE dorm_id = ? AND is_revoked = 0", (cid,))
                     self._add_event_locked(
                         conn,
                         cid,
                         "OWNER_TRANSFERRED",
                         identity["display_name"],
                         f"群主身份已自动顺延给 {next_owner['display_name']}",
-                        now,
+                        now + 1,
                     )
                 self._bump_epoch_locked(conn, cid, now)
 
@@ -1317,6 +1459,8 @@ class DormStore:
                 "UPDATE dorms SET owner_member_id = ?, membership_epoch = membership_epoch + 1, updated_at_ms = ? WHERE dorm_id = ?",
                 (target_id, now, dorm["dorm_id"]),
             )
+            # 转让群主时自动作废原群主生成的有效邀请码
+            conn.execute("UPDATE invites SET is_revoked = 1 WHERE dorm_id = ? AND is_revoked = 0", (dorm["dorm_id"],))
             self._add_event_locked(
                 conn,
                 dorm["dorm_id"],
@@ -1356,6 +1500,8 @@ class DormStore:
                 """,
                 (cid, target_id),
             )
+            # 移出成员时自动作废当前有效邀请码，防止被踢成员凭原链接直接重进
+            conn.execute("UPDATE invites SET is_revoked = 1 WHERE dorm_id = ? AND is_revoked = 0", (cid,))
             self._bump_epoch_locked(conn, cid, now)
             self._add_event_locked(
                 conn,
@@ -1556,6 +1702,8 @@ class DormStore:
                 raise ApiError(404, "ACCOUNT_NOT_FOUND", "托管账号不存在或已被移除")
             if account["owner_member_id"] is not None:
                 raise ApiError(400, "CANNOT_DELETE_MEMBER_ACCOUNT", "该账号已由真实成员认领，请通过移出成员操作处理")
+            if account["status"] != "ACTIVE":
+                raise ApiError(400, "INVALID_PARAM", "待审批的推荐账号请通过推荐审批操作处理")
 
             conn.execute("DELETE FROM dorm_accounts WHERE account_id = ?", (account_id,))
             self._bump_epoch_locked(conn, dorm["dorm_id"], now)
@@ -1902,13 +2050,14 @@ class DormStore:
                 raw_member_id,
                 raw_auth_secret,
                 allow_register=True,
-                display_name=display_name_raw or account_in["display_name"],
-                masked_phone=masked_phone_raw or account_in["masked_phone"],
+                display_name=account_in["display_name"] if display_name_raw is None else display_name_raw,
+                masked_phone=account_in["masked_phone"] if masked_phone_raw is None else masked_phone_raw,
                 on_new_registration=on_new_registration,
                 now=now,
             )
             member_id = identity["member_id"]
-            self._ensure_not_in_any_dorm_or_pending_locked(conn, member_id)
+            self._ensure_not_in_any_dorm_or_pending_locked(conn, member_id, now)
+            self._clear_old_notices_for_member_locked(conn, member_id, now)
 
             member_count, active_account_count = self._count_dorm_occupancy_locked(conn, cid)
             max_members = int(dorm["max_members"])
@@ -1956,6 +2105,18 @@ class DormStore:
                 )
             else:
                 # 需群主审批：加密载荷随申请一并暂存，待群主批准后自动激活
+                recent_attempts = int(
+                    conn.execute(
+                        """
+                        SELECT COUNT(*) FROM join_requests
+                        WHERE dorm_id = ? AND applicant_member_id = ? AND created_at_ms >= ?
+                        """,
+                        (cid, member_id, now - JOIN_REQUEST_RETRY_WINDOW_MS),
+                    ).fetchone()[0]
+                )
+                if recent_attempts >= JOIN_REQUEST_MAX_PER_WINDOW:
+                    raise ApiError(429, "REQUEST_RATE_LIMITED", "提交入群申请过于频繁，请稍后再试")
+
                 pending_count = int(
                     conn.execute(
                         "SELECT COUNT(*) FROM join_requests WHERE dorm_id = ? AND status = 'PENDING'",
@@ -1980,8 +2141,8 @@ class DormStore:
                         cid,
                         invite["invite_id"],
                         member_id,
-                        account_in["display_name"],
-                        account_in["masked_phone"],
+                        identity["display_name"],
+                        identity["masked_phone"],
                         account_in["phone_hash"],
                         account_in["has_face_photos"],
                         account_in["iv_b64"],
@@ -2068,6 +2229,16 @@ class DormStore:
                     self._bump_epoch_locked(conn, cid, now)
                     applicant_already_in_dorm = True
                 else:
+                    if int(dorm["is_locked"]) != 0:
+                        raise ApiError(409, "DORM_LOCKED", "寝室已锁定，请先解除锁定后再批准入群申请")
+
+                    invite_row = conn.execute(
+                        "SELECT used_count, max_uses FROM invites WHERE invite_id = ?",
+                        (req["invite_id"],),
+                    ).fetchone()
+                    if invite_row is not None and int(invite_row["used_count"]) >= int(invite_row["max_uses"]):
+                        raise ApiError(409, "INVITE_EXHAUSTED", "该邀请链接使用次数已达上限，请重新生成邀请或拒绝申请")
+
                     member_count, active_account_count = self._count_dorm_occupancy_locked(conn, cid)
                     max_members = int(dorm["max_members"])
                     if member_count >= max_members:
@@ -2140,6 +2311,7 @@ class DormStore:
         now = now_ms()
         with self._tx() as conn:
             identity = self._auth_locked(conn, raw_member_id, raw_auth_secret, allow_register=False, now=now)
+            self._expire_member_pending_requests_locked(conn, identity["member_id"], now)
             req = conn.execute(
                 """
                 SELECT * FROM join_requests

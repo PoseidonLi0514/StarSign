@@ -7,6 +7,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -19,6 +20,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * 寝室纯 HTTP 无感自动同步协调器（应用级单例）：
@@ -34,17 +36,27 @@ internal class DormAutoSyncCoordinator(
     private val dataStore: DataStore<ChaoxingSignFakerDataStore>,
     private val repository: DormRepository,
     private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
-    private val clockMs: () -> Long = System::currentTimeMillis
+    private val clockMs: () -> Long = { System.nanoTime() / 1_000_000L }
 ) {
     private val pullMutex = Mutex()
     private val uploadMutex = Mutex()
     private val isObserverStarted = AtomicBoolean(false)
+    private val pendingNoticeRef = AtomicReference<String?>(null)
+
+    @Volatile
+    private var hasCompletedPull: Boolean = false
 
     @Volatile
     private var lastPullAtMs: Long = 0L
 
-    private val _syncEvents = MutableSharedFlow<DormRefreshOutcome>(extraBufferCapacity = 1)
+    private val _syncEvents = MutableSharedFlow<DormRefreshOutcome>(
+        extraBufferCapacity = 1,
+        onBufferOverflow = BufferOverflow.DROP_OLDEST
+    )
     val syncEvents: SharedFlow<DormRefreshOutcome> = _syncEvents.asSharedFlow()
+
+    /** 取出在寝室页尚未创建/不在前台时由后台拉取暂存的一次性通知，防止 recentNotice/退群提示丢失。 */
+    fun consumePendingNotice(): String? = pendingNoticeRef.getAndSet(null)
 
     /** 启动应用级本地凭据变更监听（幂等，多次调用仅启动一次）。 */
     fun ensureStarted() {
@@ -93,18 +105,19 @@ internal class DormAutoSyncCoordinator(
     /** 记录由用户显式刷新完成的时间，避免紧接着的生命周期回调重复触发拉取。 */
     fun markPullCompletedNow() {
         lastPullAtMs = clockMs()
+        hasCompletedPull = true
     }
 
     fun triggerPull(
         reason: String,
         minIntervalMs: Long = FOREGROUND_THROTTLE_MS,
-        force: Boolean = false
+        isForce: Boolean = false
     ) {
         if (!repository.isServerConfigured) return
+        if (!isForce && isWithinThrottleWindow(minIntervalMs)) return
         scope.launch {
             pullMutex.withLock {
-                val now = clockMs()
-                if (!force && now - lastPullAtMs < minIntervalMs) return@withLock
+                if (!isForce && isWithinThrottleWindow(minIntervalMs)) return@withLock
 
                 val snapshot = runCatching { dataStore.data.first() }
                     .onFailure { if (it is CancellationException) throw it }
@@ -117,6 +130,7 @@ internal class DormAutoSyncCoordinator(
                 }
 
                 lastPullAtMs = clockMs()
+                hasCompletedPull = true
                 runCatching {
                     repository.syncIfChanged()
                 }.onSuccess { outcome ->
@@ -127,6 +141,11 @@ internal class DormAutoSyncCoordinator(
                             dormId = outcome.remoteState?.dorm?.dormId.orEmpty()
                         )
                     }
+                    // 若此时寝室 ViewModel 尚未订阅 syncEvents，暂存一次性通知，避免被踢/拒审提示永久丢失
+                    val notice = outcome.noticeMessage?.takeIf { it.isNotBlank() }
+                    if (notice != null && _syncEvents.subscriptionCount.value == 0) {
+                        pendingNoticeRef.set(notice)
+                    }
                     _syncEvents.tryEmit(outcome)
                 }.onFailure { throwable ->
                     if (throwable is CancellationException) throw throwable
@@ -134,6 +153,12 @@ internal class DormAutoSyncCoordinator(
                 }
             }
         }
+    }
+
+    private fun isWithinThrottleWindow(minIntervalMs: Long): Boolean {
+        if (!hasCompletedPull) return false
+        val elapsed = clockMs() - lastPullAtMs
+        return elapsed in 0L until minIntervalMs
     }
 
     companion object {

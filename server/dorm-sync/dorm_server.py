@@ -56,13 +56,13 @@ DB_PATH = Path(os.environ.get("DORM_DB_PATH", "/var/lib/starsign-dorm/dorm.sqlit
 MAX_BODY_BYTES = int(os.environ.get("DORM_MAX_BODY_BYTES", str(512 * 1024)))
 RATE_LIMIT_PER_MIN = int(os.environ.get("DORM_RATE_LIMIT_PER_MIN", "180"))
 CODE_FAIL_LIMIT_PER_MIN = int(os.environ.get("DORM_CODE_FAIL_LIMIT_PER_MIN", "12"))
-DORM_CREATE_LIMIT_PER_MIN = int(os.environ.get("DORM_CREATE_LIMIT_PER_MIN", "15"))
+DORM_CREATE_LIMIT_PER_MIN = int(os.environ.get("DORM_CREATE_LIMIT_PER_MIN", "6"))
 REGISTER_LIMIT_PER_MIN = int(os.environ.get("DORM_REGISTER_LIMIT_PER_MIN", "30"))
 MAX_TOTAL_DORMS = int(os.environ.get("DORM_MAX_TOTAL_DORMS", str(MAX_TOTAL_DORMS_DEFAULT)))
 MAX_PENDING_PER_DORM = int(os.environ.get("DORM_MAX_PENDING_PER_DORM", str(MAX_PENDING_PER_DORM_DEFAULT)))
 MAX_WORKERS = int(os.environ.get("DORM_MAX_WORKERS", "64"))
-REQUEST_TIMEOUT_SEC = float(os.environ.get("DORM_REQUEST_TIMEOUT_SEC", "15"))
-MAX_KEEPALIVE_REQUESTS = int(os.environ.get("DORM_MAX_KEEPALIVE_REQUESTS", "100"))
+REQUEST_TIMEOUT_SEC = float(os.environ.get("DORM_REQUEST_TIMEOUT_SEC", "10"))
+MAX_KEEPALIVE_REQUESTS = int(os.environ.get("DORM_MAX_KEEPALIVE_REQUESTS", "30"))
 TRUSTED_PROXIES_RAW = os.environ.get("DORM_TRUSTED_PROXIES", "")
 
 ALLOWED_METHODS = "GET, POST, PUT, PATCH, DELETE"
@@ -208,14 +208,16 @@ class DormRequestHandler(BaseHTTPRequestHandler):
             for candidate in reversed(hops):
                 parsed = canonicalize_ip(candidate)
                 if parsed is None:
-                    continue
+                    # 遇到非法 hop 时 fail-closed 回退为直连 peer_ip，避免继续向左读取客户端伪造头
+                    return peer_ip
                 _, canonical = parsed
                 if not self._is_trusted_proxy(canonical):
                     return canonical
+            return peer_ip
         x_real = (headers.get("X-Real-IP") or "").strip()
         if x_real:
             parsed_real = canonicalize_ip(x_real)
-            if parsed_real is not None:
+            if parsed_real is not None and not self._is_trusted_proxy(parsed_real[1]):
                 return parsed_real[1]
         return peer_ip
 
@@ -357,6 +359,10 @@ class DormRequestHandler(BaseHTTPRequestHandler):
             content_length = self._validate_request_framing(method)
 
             if method == "GET" and path == "/health":
+                self.close_connection = True
+                client_ip = self._get_client_ip()
+                if not self.server.general_limiter.allow(client_ip):
+                    raise ApiError(429, "RATE_LIMITED", "请求过于频繁，请稍后再试")
                 self._send_json(
                     200,
                     {

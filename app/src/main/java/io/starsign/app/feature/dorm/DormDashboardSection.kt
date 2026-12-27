@@ -28,6 +28,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -36,6 +37,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.starsign.app.R
@@ -113,6 +115,9 @@ internal fun DormDashboardSection(
                             text = dorm.dormName.ifBlank { "我的寝室" },
                             fontSize = 19.sp,
                             fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
                             color = MaterialTheme.colorScheme.onPrimaryContainer
                         )
                         Spacer(Modifier.width(8.dp))
@@ -142,7 +147,7 @@ internal fun DormDashboardSection(
 
                 Spacer(Modifier.height(6.dp))
                 val syncTimeText = formatDormTimestamp(uiState.localDormState.lastSyncTimestamp)
-                    .ifBlank { "刚刚" }
+                    .ifBlank { "尚未同步" }
                 val lockLabel = if (dorm.isLocked) "已锁定入寝" else "开放加入"
                 Text(
                     text = "成员 ${dorm.memberCount} 人 · 共享账号 ${dorm.activeAccountCount}/${dorm.maxMembers} · $lockLabel",
@@ -399,11 +404,21 @@ internal fun DormDashboardSection(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.weight(1f)
+                    ) {
                         Icon(painterResource(R.drawable.ic_users_round), null, Modifier.size(20.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text("成员与共享账号池", fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+                        Text(
+                            text = "成员与共享账号池",
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
+                    Spacer(Modifier.width(8.dp))
                     OutlinedButton(
                         onClick = if (isOwner) onOpenPreImport else onOpenNominate,
                         enabled = !isBusy && uiState.hasRoomKey
@@ -424,43 +439,52 @@ internal fun DormDashboardSection(
                 Spacer(Modifier.height(6.dp))
 
                 remoteState.members.forEachIndexed { index, member ->
-                    if (index > 0) HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
-                    val account = accountsByOwner[member.memberId]
-                    val syncStatus = account?.let { uiState.accountSyncStatuses[it.accountId] }
-                    val isSelf = member.memberId == uiState.myMemberId
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                Text(member.displayName, fontSize = 15.sp, fontWeight = FontWeight.Medium)
-                                if (member.role == DormRules.ROLE_OWNER) {
-                                    RoleBadge("群主")
+                    key(member.memberId) {
+                        if (index > 0) HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
+                        val account = accountsByOwner[member.memberId]
+                        val syncStatus = account?.let { uiState.accountSyncStatuses[it.accountId] }
+                        val isSelf = member.memberId == uiState.myMemberId
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Text(
+                                        text = member.displayName,
+                                        fontSize = 15.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f, fill = false)
+                                    )
+                                    if (member.role == DormRules.ROLE_OWNER) {
+                                        RoleBadge("群主")
+                                    }
+                                    if (isSelf) {
+                                        RoleBadge("本人")
+                                    }
                                 }
-                                if (isSelf) {
-                                    RoleBadge("本人")
-                                }
+                                Spacer(Modifier.height(2.dp))
+                                val faceLabel = if (account?.hasFacePhotos == true) "含人脸" else "无人脸"
+                                val statusLabel = formatAccountSyncStatus(syncStatus, isSelf)
+                                Text(
+                                    text = "${member.maskedPhone} · $faceLabel · $statusLabel",
+                                    fontSize = 12.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
                             }
-                            Spacer(Modifier.height(2.dp))
-                            val faceLabel = if (account?.hasFacePhotos == true) "含人脸" else "无人脸"
-                            val statusLabel = formatAccountSyncStatus(syncStatus, isSelf)
-                            Text(
-                                text = "${member.maskedPhone} · $faceLabel · $statusLabel",
-                                fontSize = 12.sp,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        if (isOwner && !isSelf) {
-                            TextButton(
-                                onClick = { onKickMember(member) },
-                                enabled = !isBusy
-                            ) {
-                                Text("移出", color = MaterialTheme.colorScheme.error, fontSize = 13.sp)
+                            if (isOwner && !isSelf) {
+                                TextButton(
+                                    onClick = { onKickMember(member) },
+                                    enabled = !isBusy
+                                ) {
+                                    Text("移出", color = MaterialTheme.colorScheme.error, fontSize = 13.sp)
+                                }
                             }
                         }
                     }
@@ -482,37 +506,46 @@ internal fun DormDashboardSection(
                     Spacer(Modifier.height(6.dp))
 
                     unclaimedAccounts.forEachIndexed { index, account ->
-                        if (index > 0) HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
-                        val syncStatus = uiState.accountSyncStatuses[account.accountId]
-                        val sourceLabel = if (account.sourceType == DormRules.SOURCE_NOMINATED) "成员推荐" else "群主预导入"
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    Text(account.displayName, fontSize = 15.sp, fontWeight = FontWeight.Medium)
-                                    RoleBadge("待认领")
+                        key(account.accountId) {
+                            if (index > 0) HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
+                            val syncStatus = uiState.accountSyncStatuses[account.accountId]
+                            val sourceLabel = if (account.sourceType == DormRules.SOURCE_NOMINATED) "成员推荐" else "群主预导入"
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Text(
+                                            text = account.displayName,
+                                            fontSize = 15.sp,
+                                            fontWeight = FontWeight.Medium,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f, fill = false)
+                                        )
+                                        RoleBadge("待认领")
+                                    }
+                                    Spacer(Modifier.height(2.dp))
+                                    val faceLabel = if (account.hasFacePhotos) "含人脸" else "无人脸"
+                                    val statusLabel = formatAccountSyncStatus(syncStatus, isSelf = false)
+                                    Text(
+                                        text = "${account.maskedPhone} · $sourceLabel · $faceLabel · $statusLabel",
+                                        fontSize = 12.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
                                 }
-                                Spacer(Modifier.height(2.dp))
-                                val faceLabel = if (account.hasFacePhotos) "含人脸" else "无人脸"
-                                val statusLabel = formatAccountSyncStatus(syncStatus, isSelf = false)
-                                Text(
-                                    text = "${account.maskedPhone} · $sourceLabel · $faceLabel · $statusLabel",
-                                    fontSize = 12.sp,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                            if (isOwner) {
-                                TextButton(
-                                    onClick = { onDeleteUnclaimedAccount(account) },
-                                    enabled = !isBusy
-                                ) {
-                                    Text("移除", color = MaterialTheme.colorScheme.error, fontSize = 13.sp)
+                                if (isOwner) {
+                                    TextButton(
+                                        onClick = { onDeleteUnclaimedAccount(account) },
+                                        enabled = !isBusy
+                                    ) {
+                                        Text("移除", color = MaterialTheme.colorScheme.error, fontSize = 13.sp)
+                                    }
                                 }
                             }
                         }
@@ -544,6 +577,30 @@ internal fun DormDashboardSection(
             shape = RoundedCornerShape(16.dp)
         ) {
             Column(modifier = Modifier.padding(16.dp)) {
+                val isAttach = if (uiState.localDormState.isFacePreferenceInitialized) {
+                    uiState.localDormState.isAttachFacePhotos
+                } else {
+                    true
+                }
+                val validFaceIdSet = remember(uiState.availableSelfFaces) {
+                    uiState.availableSelfFaces.mapTo(HashSet()) { it.objectId }
+                }
+                val selectedSet = remember(
+                    uiState.localDormState.isFacePreferenceInitialized,
+                    uiState.localDormState.selectedFaceObjectIdsList,
+                    validFaceIdSet,
+                    uiState.availableSelfFaces
+                ) {
+                    if (uiState.localDormState.isFacePreferenceInitialized) {
+                        uiState.localDormState.selectedFaceObjectIdsList
+                            .filter { it in validFaceIdSet }
+                            .take(ChaoxingFaceHelper.MAX_FACE_IMAGES)
+                            .toSet()
+                    } else {
+                        uiState.availableSelfFaces.take(ChaoxingFaceHelper.MAX_FACE_IMAGES).map { it.objectId }.toSet()
+                    }
+                }
+
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
@@ -557,16 +614,15 @@ internal fun DormDashboardSection(
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
-                    val isAttach = if (uiState.localDormState.isFacePreferenceInitialized) {
-                        uiState.localDormState.isAttachFacePhotos
-                    } else {
-                        true
-                    }
                     Switch(
                         checked = isAttach,
                         onCheckedChange = { checked ->
-                            val currentIds = uiState.localDormState.selectedFaceObjectIdsList.ifEmpty {
-                                uiState.availableSelfFaces.take(ChaoxingFaceHelper.MAX_FACE_IMAGES).map { it.objectId }
+                            val currentIds = selectedSet.toList().ifEmpty {
+                                if (checked) {
+                                    uiState.availableSelfFaces.take(ChaoxingFaceHelper.MAX_FACE_IMAGES).map { it.objectId }
+                                } else {
+                                    emptyList()
+                                }
                             }
                             onUpdateFacePreference(checked, currentIds)
                         },
@@ -574,11 +630,6 @@ internal fun DormDashboardSection(
                     )
                 }
 
-                val isAttach = if (uiState.localDormState.isFacePreferenceInitialized) {
-                    uiState.localDormState.isAttachFacePhotos
-                } else {
-                    true
-                }
                 if (isAttach) {
                     Spacer(Modifier.height(8.dp))
                     if (uiState.availableSelfFaces.isEmpty()) {
@@ -588,31 +639,27 @@ internal fun DormDashboardSection(
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     } else {
-                        val selectedSet = remember(uiState.localDormState.selectedFaceObjectIdsList, uiState.availableSelfFaces) {
-                            if (uiState.localDormState.isFacePreferenceInitialized) {
-                                uiState.localDormState.selectedFaceObjectIdsList.toSet()
-                            } else {
-                                uiState.availableSelfFaces.take(ChaoxingFaceHelper.MAX_FACE_IMAGES).map { it.objectId }.toSet()
-                            }
-                        }
                         FlowRow(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
                             uiState.availableSelfFaces.forEach { face ->
-                                val isSelected = face.objectId in selectedSet
-                                FilterChip(
-                                    selected = isSelected,
-                                    onClick = {
-                                        val next = if (isSelected) {
-                                            selectedSet - face.objectId
-                                        } else {
-                                            (selectedSet + face.objectId).take(ChaoxingFaceHelper.MAX_FACE_IMAGES).toSet()
-                                        }
-                                        onUpdateFacePreference(true, next.toList())
-                                    },
-                                    label = { Text(face.label, fontSize = 12.sp) }
-                                )
+                                key(face.objectId) {
+                                    val isSelected = face.objectId in selectedSet
+                                    FilterChip(
+                                        selected = isSelected,
+                                        enabled = !isBusy && !uiState.isAccountMismatch,
+                                        onClick = {
+                                            val next = if (isSelected) {
+                                                selectedSet - face.objectId
+                                            } else {
+                                                (selectedSet + face.objectId).take(ChaoxingFaceHelper.MAX_FACE_IMAGES).toSet()
+                                            }
+                                            onUpdateFacePreference(true, next.toList())
+                                        },
+                                        label = { Text(face.label, fontSize = 12.sp) }
+                                    )
+                                }
                             }
                         }
                     }

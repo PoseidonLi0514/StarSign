@@ -1,9 +1,11 @@
 package io.starsign.app.screen
 
+import android.content.ClipDescription
 import android.content.ClipboardManager
 import android.content.Context
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
@@ -14,6 +16,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -26,6 +31,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -33,6 +39,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -101,14 +108,14 @@ fun DormScreen(
     }
 
     val uiState by viewModel.uiState.collectAsState()
+    val latestOnPendingInviteConsumed by rememberUpdatedState(onPendingInviteConsumed)
+    val isWindowFocused = LocalWindowInfo.current.isWindowFocused
 
-    // 1) 消费系统深链 / SuperLink 传入的邀请链接
-    LaunchedEffect(pendingInviteUrl, uiState.isServerConfigured) {
+    // 1) 消费系统深链 / SuperLink 传入的邀请链接（ViewModel 内部支持首刷排队与未配置提示，不再静默丢弃）
+    LaunchedEffect(pendingInviteUrl) {
         val raw = pendingInviteUrl ?: return@LaunchedEffect
-        onPendingInviteConsumed()
-        if (uiState.isServerConfigured) {
-            viewModel.handleIncomingInviteUrl(raw)
-        }
+        latestOnPendingInviteConsumed()
+        viewModel.handleIncomingInviteUrl(raw)
     }
 
     // 2) 消费一次性 Snackbar 提示事件
@@ -125,13 +132,11 @@ fun DormScreen(
         }
     }
 
-    // 3) 页面可见（ON_START）时触发 5 秒节流静默同步；未入寝时检测剪贴板 SuperLink 展示轻提示横幅
-    DisposableEffect(lifecycleOwner, viewModel, context) {
+    // 3) 页面可见（ON_START）时触发 5 秒节流静默同步
+    DisposableEffect(lifecycleOwner, viewModel) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_START) {
                 viewModel.onScreenVisible()
-                val clipText = readPrimaryClipboardTextOrNull(context)
-                viewModel.inspectClipboardText(clipText)
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -140,9 +145,17 @@ fun DormScreen(
         }
     }
 
-    // 4) 仅在等待群主审批（PENDING）且页面处于 STARTED 时运行 5 秒轻频退避轮询
+    // 4) 仅在未入寝（STATUS_NONE）且窗口获得焦点时检测剪贴板，避免 Android 12+ 已入寝用户粘贴弹窗骚扰及 Android 10+ 无焦点读空
     val currentStatus = uiState.remoteState?.status
-    LaunchedEffect(lifecycleOwner, currentStatus, uiState.isServerConfigured) {
+    LaunchedEffect(isWindowFocused, uiState.isServerConfigured, currentStatus) {
+        if (isWindowFocused && uiState.isServerConfigured && currentStatus == DormRules.STATUS_NONE) {
+            val clipText = readPrimaryClipboardTextOrNull(context)
+            viewModel.inspectClipboardText(clipText)
+        }
+    }
+
+    // 5) 仅在等待群主审批（PENDING）且页面处于 STARTED 时运行 5 秒轻频退避轮询
+    LaunchedEffect(lifecycleOwner, viewModel, currentStatus, uiState.isServerConfigured) {
         if (!uiState.isServerConfigured || currentStatus != DormRules.STATUS_PENDING) return@LaunchedEffect
         lifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
             var consecutiveFailures = 0
@@ -178,8 +191,14 @@ fun DormScreen(
                 )
             }
 
+            val activeRemote = uiState.remoteState
+            val activeDorm = activeRemote?.dorm
+            val pendingReq = activeRemote?.pendingRequest
+            val isLocalJoinedOrPending = uiState.localDormState.membershipStatus == DormRules.STATUS_ACTIVE ||
+                uiState.localDormState.membershipStatus == DormRules.STATUS_PENDING
+
             when {
-                uiState.isLoading && uiState.remoteState == null -> {
+                uiState.isLoading && activeRemote == null -> {
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -190,13 +209,45 @@ fun DormScreen(
                     }
                 }
 
-                uiState.remoteState?.status == DormRules.STATUS_ACTIVE && uiState.remoteState?.dorm != null -> {
-                    val remote = uiState.remoteState!!
-                    val dorm = remote.dorm!!
+                activeRemote == null && uiState.errorMessage != null && isLocalJoinedOrPending -> {
+                    val dormLabel = uiState.localDormState.dormName.ifBlank { "你的寝室" }
+                    Card(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(16.dp),
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer)
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = "暂时无法连接寝室服务",
+                                fontSize = 16.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onErrorContainer
+                            )
+                            Text(
+                                text = "本地仍保留「$dormLabel」及已同步账号，不影响本地代签。失败原因：${uiState.errorMessage}",
+                                fontSize = 13.sp,
+                                color = MaterialTheme.colorScheme.onErrorContainer
+                            )
+                            Button(
+                                onClick = { viewModel.refresh(isForceFull = true, isInitial = true) },
+                                enabled = !uiState.isActionBusy
+                            ) {
+                                Text("重新连接")
+                            }
+                        }
+                    }
+                }
+
+                activeRemote?.status == DormRules.STATUS_ACTIVE && activeDorm != null -> {
+                    val remote = activeRemote
+                    val dorm = activeDorm
                     DormDashboardSection(
                         uiState = uiState,
                         remoteState = remote,
-                        onRefresh = { viewModel.refresh(forceFull = true) },
+                        onRefresh = { viewModel.refresh(isForceFull = true) },
                         onEditSettings = {
                             viewModel.openDialog(
                                 DormDialogState.EditDormSettings(
@@ -316,13 +367,13 @@ fun DormScreen(
                     )
                 }
 
-                uiState.remoteState?.status == DormRules.STATUS_PENDING && uiState.remoteState?.pendingRequest != null -> {
-                    val req = uiState.remoteState!!.pendingRequest!!
+                activeRemote?.status == DormRules.STATUS_PENDING && pendingReq != null -> {
+                    val req = pendingReq
                     DormPendingSection(
                         pendingRequest = req,
                         clockAnchor = uiState.serverClockAnchor,
                         isBusy = uiState.isActionBusy,
-                        onRefresh = { viewModel.refresh(forceFull = true) },
+                        onRefresh = { viewModel.refresh(isForceFull = true) },
                         onCancelRequest = { requestId ->
                             viewModel.openDialog(
                                 DormDialogState.ConfirmAction(
@@ -348,7 +399,7 @@ fun DormScreen(
                         onCreateDorm = { viewModel.openCreateDormDialog() },
                         onScanInvite = { viewModel.openDialog(DormDialogState.ScanInviteQr) },
                         onPasteInvite = { viewModel.openDialog(DormDialogState.PasteInviteLink) },
-                        onRetryRefresh = { viewModel.refresh(forceFull = true) }
+                        onRetryRefresh = { viewModel.refresh(isForceFull = true) }
                     )
                 }
             }
@@ -362,7 +413,7 @@ fun DormScreen(
                 onInvalidQr = { viewModel.notifyInvalidScanQr() },
                 onValidInvite = { parsed ->
                     viewModel.dismissDialog()
-                    viewModel.previewInvite(parsed)
+                    viewModel.previewInvite(parsed, isWaitForLock = true)
                 }
             )
         }
@@ -449,6 +500,7 @@ private fun DormDialogsHost(
         DormDialogState.CreateDorm -> CreateDormDialog(
             candidates = uiState.candidateLocalUsers,
             isBusy = uiState.isActionBusy,
+            errorMessage = uiState.dialogError,
             onDismiss = { viewModel.dismissDialog() },
             onConfirm = { name, maxMembers, phones ->
                 viewModel.createDorm(name, maxMembers, phones)
@@ -458,6 +510,7 @@ private fun DormDialogsHost(
         is DormDialogState.CreateInvite -> CreateInviteOptionsDialog(
             defaultMaxUses = dialog.defaultMaxUses,
             isBusy = uiState.isActionBusy,
+            errorMessage = uiState.dialogError,
             onDismiss = { viewModel.dismissDialog() },
             onConfirm = { ttl, maxUses, requiresApproval ->
                 viewModel.createInvite(dialog.dormId, ttl, maxUses, requiresApproval)
@@ -469,6 +522,7 @@ private fun DormDialogsHost(
             dormName = uiState.remoteState?.dorm?.dormName.orEmpty(),
             clockAnchor = uiState.serverClockAnchor,
             isBusy = uiState.isActionBusy,
+            errorMessage = uiState.dialogError,
             onDismiss = { viewModel.dismissDialog() },
             onRevoke = { inviteId ->
                 val dormId = uiState.remoteState?.dorm?.dormId.orEmpty()
@@ -480,13 +534,16 @@ private fun DormDialogsHost(
 
         DormDialogState.PasteInviteLink -> PasteDormInviteDialog(
             isBusy = uiState.isActionBusy,
+            errorMessage = uiState.dialogError,
             onDismiss = { viewModel.dismissDialog() },
             onParsedInvite = { parsed -> viewModel.previewInvite(parsed) }
         )
 
         is DormDialogState.PreviewInvite -> PreviewDormInviteDialog(
             preview = dialog.preview,
+            clockAnchor = uiState.serverClockAnchor,
             isBusy = uiState.isActionBusy,
+            errorMessage = uiState.dialogError,
             onDismiss = { viewModel.dismissDialog() },
             onConfirmJoin = { viewModel.joinByInvite(dialog.parsed) }
         )
@@ -494,7 +551,9 @@ private fun DormDialogsHost(
         is DormDialogState.SelectLocalRoommates -> SelectLocalRoommatesDialog(
             mode = dialog.mode,
             candidates = uiState.candidateLocalUsers,
+            remainingSlots = dialog.remainingSlots,
             isBusy = uiState.isActionBusy,
+            errorMessage = uiState.dialogError,
             onDismiss = { viewModel.dismissDialog() },
             onConfirm = { phones ->
                 when (dialog.mode) {
@@ -509,6 +568,7 @@ private fun DormDialogsHost(
             currentMaxMembers = dialog.currentMaxMembers,
             minAllowedMembers = dialog.minAllowedMembers,
             isBusy = uiState.isActionBusy,
+            errorMessage = uiState.dialogError,
             onDismiss = { viewModel.dismissDialog() },
             onConfirm = { newName, newMax ->
                 viewModel.updateSettings(dormId = dialog.dormId, dormName = newName, maxMembers = newMax)
@@ -518,6 +578,7 @@ private fun DormDialogsHost(
         is DormDialogState.TransferOwner -> TransferOwnerDialog(
             candidates = dialog.candidates,
             isBusy = uiState.isActionBusy,
+            errorMessage = uiState.dialogError,
             onDismiss = { viewModel.dismissDialog() },
             onConfirm = { targetId -> viewModel.transferOwner(dialog.dormId, targetId) }
         )
@@ -525,6 +586,7 @@ private fun DormDialogsHost(
         is DormDialogState.ConfirmAction -> DormGenericConfirmDialog(
             dialog = dialog,
             isBusy = uiState.isActionBusy,
+            errorMessage = uiState.dialogError,
             onDismiss = { viewModel.dismissDialog() },
             onConfirm = { viewModel.executeConfirmAction(dialog.action) }
         )
@@ -536,6 +598,10 @@ private fun DormDialogsHost(
 private fun readPrimaryClipboardTextOrNull(context: Context): String? = runCatching {
     val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return null
     if (!cm.hasPrimaryClip()) return null
+    val desc = cm.primaryClipDescription ?: return null
+    val hasTextMime = desc.hasMimeType(ClipDescription.MIMETYPE_TEXT_PLAIN) ||
+        desc.hasMimeType(ClipDescription.MIMETYPE_TEXT_HTML)
+    if (!hasTextMime) return null
     val clip = cm.primaryClip ?: return null
     if (clip.itemCount <= 0) return null
     clip.getItemAt(0)?.coerceToText(context)?.toString()

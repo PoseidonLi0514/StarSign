@@ -279,8 +279,12 @@ internal sealed interface DormStateFetchResult {
 internal object DormSuperLink {
     private const val FALLBACK_BASE_URL = "starsign://dorm-join"
     private val ID_REGEX = Regex("^[A-Za-z0-9_-]{12,64}$")
-    private val URL_EXTRACT_REGEX = Regex("""(?:https://|starsign://)[^\s"'<>）)】\]》」]+""", RegexOption.IGNORE_CASE)
-    private val TRAILING_PUNCTUATION = charArrayOf('.', ',', ';', '!', '?', '。', '，', '；', '！', '？', ')', ']', '}')
+    // 仅匹配合法 ASCII URL 字符，避免吞掉紧贴链接后的中文文本或中文弯引号
+    private val URL_EXTRACT_REGEX = Regex(
+        """(?:https://|starsign://)[A-Za-z0-9\-._~:/?#\[\]@!$&'()*+,;=%]+""",
+        RegexOption.IGNORE_CASE
+    )
+    private val TRAILING_PUNCTUATION = charArrayOf('.', ',', ';', '!', '?', ')', ']', '}')
 
     data class ParsedDormInvite(
         val dormId: String,

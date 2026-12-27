@@ -776,6 +776,334 @@ class DormServerV2Test(unittest.TestCase):
             self.assertEqual(row["iv_b64"], "")
             self.assertEqual(row["ciphertext_b64"], "")
 
+    # ====================== 8. Review 回归：越权防护、自动撤码、审批边界、v1 库守卫与反代安全 ======================
+
+    def test_member_cannot_hijack_unclaimed_account_via_self_update(self) -> None:
+        owner = self.new_member("owner")
+        mate = self.new_member("mate")
+        dorm_id, room_key, _ = self.create_sample_dorm(
+            owner,
+            max_members=4,
+            pre_imports=[("13700008888", "未认领室友")],
+        )
+        _, inv, _ = self.request("POST", f"/v2/dorms/{dorm_id}/invites", member=owner, body={"maxUses": 3})
+        assert inv is not None
+        status, joined, _ = self.request(
+            "POST",
+            "/v2/dorms/invites/join",
+            member=mate,
+            body={
+                "dormId": dorm_id,
+                "inviteCode": inv["inviteCode"],
+                "account": make_encrypted_account(room_key, dorm_id, "13700001111", "普通成员"),
+            },
+        )
+        self.assertEqual(status, 200, joined)
+        assert joined is not None
+        unclaimed = next(a for a in joined["accounts"] if a["ownerMemberId"] is None)
+
+        # 普通成员尝试用未认领账号的 phoneHash 覆盖/劫持托管槽位，必须被 409 CLAIM_NOT_ALLOWED 拦截
+        hijack_payload = make_encrypted_account(room_key, dorm_id, "13700008888", "劫持尝试", tag_byte=99)
+        hijack_payload["phoneHash"] = unclaimed["phoneHash"]
+        status, err, _ = self.request(
+            "PUT",
+            f"/v2/dorms/{dorm_id}/accounts/self",
+            member=mate,
+            body=hijack_payload,
+        )
+        self.assertEqual(status, 409, err)
+        assert err is not None
+        self.assertEqual(err["error"], "CLAIM_NOT_ALLOWED")
+
+        # 验证未认领托管账号与成员本人账号均完好无损
+        status, state_after, _ = self.request("GET", "/v2/me/state", member=owner)
+        self.assertEqual(status, 200)
+        assert state_after is not None
+        still_unclaimed = next(a for a in state_after["accounts"] if a["accountId"] == unclaimed["accountId"])
+        self.assertIsNone(still_unclaimed["ownerMemberId"])
+        self.assertEqual(still_unclaimed["displayName"], "未认领室友")
+        self.assertTrue(any(a["ownerMemberId"] == mate[0] for a in state_after["accounts"]))
+
+    def test_kick_transfer_and_owner_leave_revoke_active_invites(self) -> None:
+        owner = self.new_member("owner")
+        mate1 = self.new_member("mate1")
+        mate2 = self.new_member("mate2")
+        dorm_id, room_key, _ = self.create_sample_dorm(owner, max_members=5)
+
+        _, inv1, _ = self.request("POST", f"/v2/dorms/{dorm_id}/invites", member=owner, body={"maxUses": 5})
+        assert inv1 is not None
+        code1 = inv1["inviteCode"]
+        for m, phone, name in [(mate1, "13611110001", "室友1"), (mate2, "13611110002", "室友2")]:
+            st, _, _ = self.request(
+                "POST",
+                "/v2/dorms/invites/join",
+                member=m,
+                body={
+                    "dormId": dorm_id,
+                    "inviteCode": code1,
+                    "account": make_encrypted_account(room_key, dorm_id, phone, name),
+                },
+            )
+            self.assertEqual(st, 200)
+
+        # 踢出 mate2 后，旧邀请码必须自动作废，被踢者无法直接重进
+        st, kicked_state, _ = self.request("POST", f"/v2/dorms/{dorm_id}/members/{mate2[0]}/kick", member=owner)
+        self.assertEqual(st, 200, kicked_state)
+        assert kicked_state is not None
+        self.assertIsNone(kicked_state["activeInvite"])
+        st, err, _ = self.request(
+            "POST",
+            "/v2/dorms/invites/join",
+            member=mate2,
+            body={
+                "dormId": dorm_id,
+                "inviteCode": code1,
+                "account": make_encrypted_account(room_key, dorm_id, "13611110002", "试图重进"),
+            },
+        )
+        self.assertEqual(st, 404, err)
+        assert err is not None
+        self.assertEqual(err["error"], "INVITE_INVALID")
+
+        # 转让群主后，原群主创建的邀请码必须自动作废
+        _, inv2, _ = self.request("POST", f"/v2/dorms/{dorm_id}/invites", member=owner, body={"maxUses": 3})
+        assert inv2 is not None
+        st, _, _ = self.request(
+            "POST",
+            f"/v2/dorms/{dorm_id}/transfer-owner",
+            member=owner,
+            body={"targetMemberId": mate1[0]},
+        )
+        self.assertEqual(st, 200)
+        st, err, _ = self.request(
+            "POST",
+            "/v2/dorms/invites/preview",
+            body={"dormId": dorm_id, "inviteCode": inv2["inviteCode"]},
+        )
+        self.assertEqual(st, 404)
+
+        # 新群主 mate1 创建邀请码后主动退群（顺延回 owner），该邀请码也必须自动作废
+        _, inv3, _ = self.request("POST", f"/v2/dorms/{dorm_id}/invites", member=mate1, body={"maxUses": 3})
+        assert inv3 is not None
+        st, _, _ = self.request("POST", f"/v2/dorms/{dorm_id}/leave", member=mate1)
+        self.assertEqual(st, 200)
+        st, _, _ = self.request(
+            "POST",
+            "/v2/dorms/invites/preview",
+            body={"dormId": dorm_id, "inviteCode": inv3["inviteCode"]},
+        )
+        self.assertEqual(st, 404)
+
+    def test_approval_respects_max_uses_lock_and_retry_spam_limit(self) -> None:
+        owner = self.new_member("owner")
+        app1 = self.new_member("app1")
+        app2 = self.new_member("app2")
+        spammer = self.new_member("spam")
+        dorm_id, room_key, _ = self.create_sample_dorm(owner, max_members=6)
+
+        _, inv, _ = self.request(
+            "POST",
+            f"/v2/dorms/{dorm_id}/invites",
+            member=owner,
+            body={"requiresApproval": True, "maxUses": 1},
+        )
+        assert inv is not None
+        code = inv["inviteCode"]
+
+        # app1 与 app2 均通过 maxUses=1 的审批链接提交申请
+        st1, r1, _ = self.request(
+            "POST",
+            "/v2/dorms/invites/join",
+            member=app1,
+            body={
+                "dormId": dorm_id,
+                "inviteCode": code,
+                "account": make_encrypted_account(room_key, dorm_id, "13500001001", "申请人1"),
+            },
+        )
+        st2, r2, _ = self.request(
+            "POST",
+            "/v2/dorms/invites/join",
+            member=app2,
+            body={
+                "dormId": dorm_id,
+                "inviteCode": code,
+                "account": make_encrypted_account(room_key, dorm_id, "13500001002", "申请人2"),
+            },
+        )
+        self.assertEqual(st1, 200)
+        self.assertEqual(st2, 200)
+        assert r1 is not None and r2 is not None
+        req1 = r1["pendingRequest"]["requestId"]
+        req2 = r2["pendingRequest"]["requestId"]
+
+        # 锁定寝室期间不能批准待审申请
+        st, _, _ = self.request("PATCH", f"/v2/dorms/{dorm_id}/settings", member=owner, body={"isLocked": True})
+        self.assertEqual(st, 200)
+        st, err, _ = self.request(
+            "POST",
+            f"/v2/dorms/{dorm_id}/requests/{req1}/decide",
+            member=owner,
+            body={"decision": "APPROVE"},
+        )
+        self.assertEqual(st, 409)
+        assert err is not None
+        self.assertEqual(err["error"], "DORM_LOCKED")
+
+        # 解锁后批准 req1 成功（消耗唯一 1 次名额），批准 req2 必须因 INVITE_EXHAUSTED 失败
+        st, _, _ = self.request("PATCH", f"/v2/dorms/{dorm_id}/settings", member=owner, body={"isLocked": False})
+        self.assertEqual(st, 200)
+        st, _, _ = self.request(
+            "POST",
+            f"/v2/dorms/{dorm_id}/requests/{req1}/decide",
+            member=owner,
+            body={"decision": "APPROVE"},
+        )
+        self.assertEqual(st, 200)
+        st, err, _ = self.request(
+            "POST",
+            f"/v2/dorms/{dorm_id}/requests/{req2}/decide",
+            member=owner,
+            body={"decision": "APPROVE"},
+        )
+        self.assertEqual(st, 409)
+        assert err is not None
+        self.assertEqual(err["error"], "INVITE_EXHAUSTED")
+
+        # 验证 join + cancel 高频刷屏在窗口内第 4 次被 429 REQUEST_RATE_LIMITED 拦截
+        _, inv_spam, _ = self.request(
+            "POST",
+            f"/v2/dorms/{dorm_id}/invites",
+            member=owner,
+            body={"requiresApproval": True, "maxUses": 3},
+        )
+        assert inv_spam is not None
+        for idx in range(3):
+            st, r_sp, _ = self.request(
+                "POST",
+                "/v2/dorms/invites/join",
+                member=spammer,
+                body={
+                    "dormId": dorm_id,
+                    "inviteCode": inv_spam["inviteCode"],
+                    "account": make_encrypted_account(room_key, dorm_id, "13500009999", "刷屏者", tag_byte=idx + 1),
+                },
+            )
+            self.assertEqual(st, 200)
+            assert r_sp is not None
+            st_c, _, _ = self.request(
+                "POST",
+                f"/v2/dorms/requests/{r_sp['pendingRequest']['requestId']}/cancel",
+                member=spammer,
+            )
+            self.assertEqual(st_c, 200)
+        st_4, err_4, _ = self.request(
+            "POST",
+            "/v2/dorms/invites/join",
+            member=spammer,
+            body={
+                "dormId": dorm_id,
+                "inviteCode": inv_spam["inviteCode"],
+                "account": make_encrypted_account(room_key, dorm_id, "13500009999", "刷屏者", tag_byte=4),
+            },
+        )
+        self.assertEqual(st_4, 429, err_4)
+        assert err_4 is not None
+        self.assertEqual(err_4["error"], "REQUEST_RATE_LIMITED")
+
+    def test_cross_dorm_expired_pending_does_not_block_join_and_legacy_db_fails_closed(self) -> None:
+        owner_a = self.new_member("ownA")
+        owner_b = self.new_member("ownB")
+        applicant = self.new_member("appX")
+        dorm_a, rk_a, _ = self.create_sample_dorm(owner_a)
+        dorm_b, rk_b, _ = self.create_sample_dorm(owner_b)
+
+        _, inv_a, _ = self.request(
+            "POST", f"/v2/dorms/{dorm_a}/invites", member=owner_a, body={"requiresApproval": True}
+        )
+        _, inv_b, _ = self.request(
+            "POST", f"/v2/dorms/{dorm_b}/invites", member=owner_b, body={"requiresApproval": False}
+        )
+        assert inv_a is not None and inv_b is not None
+
+        st, req_res, _ = self.request(
+            "POST",
+            "/v2/dorms/invites/join",
+            member=applicant,
+            body={
+                "dormId": dorm_a,
+                "inviteCode": inv_a["inviteCode"],
+                "account": make_encrypted_account(rk_a, dorm_a, "13400001234", "跨寝申请人"),
+            },
+        )
+        self.assertEqual(st, 200)
+        assert req_res is not None
+        req_id = req_res["pendingRequest"]["requestId"]
+
+        # 将寝室 A 的申请置为已过期，且跳过全局清理节流窗口，验证仍可直接加入寝室 B
+        with self.store._tx() as conn:
+            conn.execute("UPDATE join_requests SET expires_at_ms = ? WHERE request_id = ?", (now_ms() - 1000, req_id))
+        self.store._last_cleanup_ms = now_ms()
+
+        st_cancel, _, _ = self.request("POST", f"/v2/dorms/requests/{req_id}/cancel", member=applicant)
+        self.assertEqual(st_cancel, 404)
+
+        st_join_b, join_b, _ = self.request(
+            "POST",
+            "/v2/dorms/invites/join",
+            member=applicant,
+            body={
+                "dormId": dorm_b,
+                "inviteCode": inv_b["inviteCode"],
+                "account": make_encrypted_account(rk_b, dorm_b, "13400001234", "跨寝申请人"),
+            },
+        )
+        self.assertEqual(st_join_b, 200, join_b)
+        assert join_b is not None
+        self.assertEqual(join_b["status"], "ACTIVE")
+        self.assertEqual(join_b["dorm"]["dormId"], dorm_b)
+
+        # 验证 /health 强制关闭连接，避免无鉴权 keep-alive 占满连接池
+        st_h, _, headers_h = self.request("GET", "/health", app_token=None)
+        self.assertEqual(st_h, 200)
+        self.assertEqual(headers_h.get("connection", "").lower(), "close")
+
+        # 验证旧版 v1 SQLite（有表但 user_version=0）初始化时 fail-closed 拒绝启动
+        legacy_db = self.store.db_path.parent / "legacy_v1.sqlite3"
+        import sqlite3
+        raw_conn = sqlite3.connect(str(legacy_db))
+        raw_conn.execute("CREATE TABLE dorms (dorm_id TEXT PRIMARY KEY)")
+        raw_conn.commit()
+        raw_conn.close()
+        with self.assertRaises(RuntimeError):
+            DormStore(legacy_db)
+
+    def test_trusted_proxy_ipv4_mapped_and_xff_fail_closed(self) -> None:
+        from dorm_security import canonicalize_ip, parse_trusted_proxies
+
+        nets = parse_trusted_proxies("::ffff:127.0.0.1/128")
+        self.assertEqual(len(nets), 1)
+        parsed = canonicalize_ip("127.0.0.1")
+        assert parsed is not None
+        self.assertTrue(any(parsed[0] in n for n in nets))
+
+        # 伪造不可解析 hop 不得穿透到左侧伪造 IP，须回退为直连 peer_ip（127.0.0.1）
+        # 发 7 次带非法 XFF hop 的错误预览，第 7 次应限流且不会把伪造的 198.51.100.77 拉黑
+        for _ in range(6):
+            st, _, _ = self.request(
+                "POST",
+                "/v2/dorms/invites/preview",
+                body={"dormId": "dorm_missing_123456", "inviteCode": "not_valid_invite_code_123456"},
+                extra_headers={"X-Forwarded-For": "198.51.100.77, garbage-hop"},
+            )
+            self.assertEqual(st, 404)
+        st_peer, _, _ = self.request(
+            "POST",
+            "/v2/dorms/invites/preview",
+            body={"dormId": "dorm_missing_123456", "inviteCode": "not_valid_invite_code_123456"},
+        )
+        self.assertEqual(st_peer, 429)
+
 
 if __name__ == "__main__":
     unittest.main()

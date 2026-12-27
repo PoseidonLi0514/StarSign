@@ -116,7 +116,7 @@ internal class DormAccountSyncEngine(
 
             val outcome = runCatching {
                 val snapshot = dataStore.data.first()
-                val existing = snapshot.otherUsersList.firstOrNull { it.phoneNumber == phone }
+                val existing = snapshot.otherUsersList.firstOrNull { it.phoneNumber.trim() == phone }
                 val isNewlyImported = existing == null
                 val isLocalSessionFresh = isExistingSessionUpToDate(
                     context = context,
@@ -146,14 +146,6 @@ internal class DormAccountSyncEngine(
                     return@runCatching
                 }
 
-                // 仅对寝室导入账号在重登前裁剪旧人脸，绝不误删手动添加室友的本地人脸
-                if (existing != null && existing.isFromDorm && existing.dormId == dormId) {
-                    dataStore.updateData { current ->
-                        trimUnsharedFaceImagesInStore(current, phone, sanitizedFaceIds)
-                    }
-                    hasModifiedFaceConfig = true
-                }
-
                 if (hasPerformedNetworkLogin) {
                     delay(250L)
                 }
@@ -172,12 +164,15 @@ internal class DormAccountSyncEngine(
                     if (throwable is CancellationException) throw throwable
                 }
 
-                val isOk = importResult.isSuccess ||
+                val isAlreadyExisted =
                     importResult.exceptionOrNull() is ChaoxingOtherUserHelper.AlreadyExistedOtherUserException
+                val isOk = importResult.isSuccess || isAlreadyExisted
 
                 if (isOk) {
                     hasPerformedNetworkLogin = true
-                    if (isNewlyImported) newlyImportedCount++
+                    // 若并发期间该账号已由本地手动扫码写入（AlreadyExisted），绝不将其覆写为 isFromDorm = true
+                    val isEffectiveNewlyImported = isNewlyImported && !isAlreadyExisted
+                    if (isEffectiveNewlyImported) newlyImportedCount++
                     dataStore.updateData { current ->
                         markUserAsDormSynced(
                             data = current,
@@ -186,7 +181,7 @@ internal class DormAccountSyncEngine(
                             managedTagId = tagId,
                             displayName = payload.userName.ifBlank { account.displayName },
                             allowedFaceObjectIds = sanitizedFaceIds,
-                            isNewlyImported = isNewlyImported,
+                            isNewlyImported = isEffectiveNewlyImported,
                             isClearObsoleteSession = true
                         )
                     }
@@ -346,14 +341,14 @@ internal fun partitionVerifiedAccounts(
                 DormAccountSyncFailure(account.accountId, account.displayName, "账号手机号与本机主账号冲突，已拦截同步")
             )
 
-            account.expectedMaskedPhone.isNotBlank() &&
-                DormCrypto.maskPhoneNumber(phone) != account.expectedMaskedPhone -> failures.add(
-                DormAccountSyncFailure(account.accountId, account.displayName, "明文手机号与脱敏尾号不一致，已拦截同步")
+            account.expectedMaskedPhone.isBlank() ||
+                DormCrypto.maskPhoneNumber(phone) != account.expectedMaskedPhone.trim() -> failures.add(
+                DormAccountSyncFailure(account.accountId, account.displayName, "明文手机号与脱敏尾号不一致或缺失，已拦截同步")
             )
 
-            account.expectedPhoneHash.isNotBlank() &&
-                DormCrypto.computePhoneHash(roomKey, dormId, phone) != account.expectedPhoneHash.lowercase() -> failures.add(
-                DormAccountSyncFailure(account.accountId, account.displayName, "明文手机号与盲哈希不一致，已拦截同步")
+            account.expectedPhoneHash.isBlank() ||
+                DormCrypto.computePhoneHash(roomKey, dormId, phone) != account.expectedPhoneHash.trim().lowercase() -> failures.add(
+                DormAccountSyncFailure(account.accountId, account.displayName, "明文手机号与盲哈希不一致或缺失，已拦截同步")
             )
 
             else -> verified.add(account)
@@ -448,7 +443,8 @@ internal fun markUserAsDormSynced(
     isNewlyImported: Boolean,
     isClearObsoleteSession: Boolean = false
 ): ChaoxingSignFakerDataStore {
-    val index = data.otherUsersList.indexOfFirst { it.phoneNumber == phoneNumber }
+    val normalizedPhone = phoneNumber.trim()
+    val index = data.otherUsersList.indexOfFirst { it.phoneNumber.trim() == normalizedPhone }
     if (index < 0) return data
     val currentUser = data.otherUsersList[index]
     val nextIsFromDorm = if (isNewlyImported) true else currentUser.isFromDorm
@@ -460,7 +456,10 @@ internal fun markUserAsDormSynced(
         .setIsFromDorm(nextIsFromDorm)
         .setDormId(dormId)
         .apply {
-            if (displayName.isNotBlank()) setName(displayName)
+            // 原手动添加室友保留用户自定义备注名，仅对寝室导入或空名称条目刷新展示名
+            if (displayName.isNotBlank() && (nextIsFromDorm || currentUser.name.isBlank())) {
+                setName(displayName)
+            }
             if (isClearObsoleteSession) setIsObsoleteSession(false)
         }
         .clearTags()
@@ -469,7 +468,7 @@ internal fun markUserAsDormSynced(
 
     val withUpdatedUser = data.toBuilder().setOtherUsers(index, updatedUser).build()
     return if (nextIsFromDorm) {
-        trimUnsharedFaceImagesInStore(withUpdatedUser, phoneNumber, allowedFaceObjectIds)
+        trimUnsharedFaceImagesInStore(withUpdatedUser, currentUser.phoneNumber, allowedFaceObjectIds)
     } else {
         withUpdatedUser
     }
