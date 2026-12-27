@@ -31,7 +31,9 @@ fun AppNavHost(
     navController: NavHostController,
     startDestination: Any,
     isExternalQueryTipsPending: Boolean,
-    onExternalQueryTipsConsumed: () -> Unit
+    onExternalQueryTipsConsumed: () -> Unit,
+    pendingDormInviteUrl: String? = null,
+    onDormInviteConsumed: () -> Unit = {}
 ) {
     NavHost(
         navController = navController,
@@ -63,7 +65,11 @@ fun AppNavHost(
     ) {
         signGraph(navController)
         otherUserGraph(navController)
-        dormGraph(navController)
+        dormGraph(
+            navController = navController,
+            pendingDormInviteUrl = pendingDormInviteUrl,
+            onDormInviteConsumed = onDormInviteConsumed
+        )
         settingGraph(
             navController = navController,
             isExternalQueryTipsPending = isExternalQueryTipsPending,

@@ -33,6 +33,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -55,6 +56,9 @@ import androidx.navigation.NavDestination.Companion.hierarchy
 import androidx.navigation.NavHostController
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import coil3.ImageLoader
 import coil3.disk.DiskCache
 import coil3.disk.directory
@@ -70,12 +74,14 @@ import io.starsign.app.components.AppUpdateDialog
 import io.starsign.app.components.CenterCircularProgressIndicator
 import io.starsign.app.components.CloneSessionTips
 import io.starsign.app.components.DiagnosticAliasPromptDialog
+import io.starsign.app.data.dorm.DormRepositoryProvider
 import io.starsign.app.data.settings.AppPreferences
 import io.starsign.app.data.settings.SettingsRepository
 import io.starsign.app.logging.DiagnosticLogSanitizer
 import io.starsign.app.logging.DiagnosticLogger
 import io.starsign.app.navigation.AppNavHost
 import io.starsign.app.screen.CourseListDestination
+import io.starsign.app.screen.DormGraphDestination
 import io.starsign.app.screen.LoginDestination
 import io.starsign.app.screen.OtherUserDestination
 import io.starsign.app.screen.SettingDestination
@@ -113,11 +119,31 @@ fun StarSignApp(
         mutableStateOf(StartupAutoUpdateState())
     }
     var pendingExternalQueryTipsEventId by rememberSaveable { mutableStateOf<Long?>(null) }
+    var pendingDormInviteUrl by rememberSaveable { mutableStateOf<String?>(null) }
     var hasHandledAliasPromptThisLaunch by rememberSaveable { mutableStateOf(false) }
     var activeAliasPromptNumber by rememberSaveable { mutableStateOf<Int?>(null) }
 
     val startDestination = startupOutcome?.startDestination
     val appCoroutineScope = rememberCoroutineScope()
+    val lifecycleOwner = LocalLifecycleOwner.current
+
+    // App 回到前台时节流触发寝室静默同步，并确保主账号密码/人脸变更自动上报监听已启动
+    DisposableEffect(lifecycleOwner, applicationContext, startDestination) {
+        if (startDestination == null) {
+            return@DisposableEffect onDispose {}
+        }
+        val coordinator = DormRepositoryProvider.getAutoSyncCoordinator(applicationContext)
+        coordinator.ensureStarted()
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_START && ChaoxingHttpClient.instance != null) {
+                coordinator.onAppForeground()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
 
     LaunchedEffect(
         appPreferences.diagnosticInstallId,
@@ -335,6 +361,10 @@ fun StarSignApp(
                                 isExternalQueryTipsPending = pendingExternalQueryTipsEventId != null,
                                 onExternalQueryTipsConsumed = {
                                     pendingExternalQueryTipsEventId = null
+                                },
+                                pendingDormInviteUrl = pendingDormInviteUrl,
+                                onDormInviteConsumed = {
+                                    pendingDormInviteUrl = null
                                 }
                             )
 
@@ -348,6 +378,17 @@ fun StarSignApp(
                                 },
                                 onClearExternalQuerySettingTips = {
                                     pendingExternalQueryTipsEventId = null
+                                },
+                                onOpenDormInvite = { rawInviteUrl ->
+                                    pendingDormInviteUrl = rawInviteUrl
+                                    runCatching {
+                                        navController.navigate(DormGraphDestination) {
+                                            launchSingleTop = true
+                                        }
+                                    }.onFailure { throwable ->
+                                        pendingDormInviteUrl = null
+                                        throwable.logUnexpectedError()
+                                    }
                                 }
                             )
                         }
@@ -379,7 +420,8 @@ private fun ExternalEventConsumerEffect(
     navController: NavHostController,
     onConsumeExternalEvent: (Long) -> Unit,
     onRequestExternalQuerySettingTips: (Long) -> Unit,
-    onClearExternalQuerySettingTips: () -> Unit
+    onClearExternalQuerySettingTips: () -> Unit,
+    onOpenDormInvite: (String) -> Unit
 ) {
     val applicationContext = LocalContext.current.applicationContext
     val latestOnConsumeExternalEvent by rememberUpdatedState(onConsumeExternalEvent)
@@ -389,6 +431,7 @@ private fun ExternalEventConsumerEffect(
     val latestOnClearExternalQuerySettingTips by rememberUpdatedState(
         onClearExternalQuerySettingTips
     )
+    val latestOnOpenDormInvite by rememberUpdatedState(onOpenDormInvite)
     val nextEvent = pendingExternalEvents.firstOrNull()
     LaunchedEffect(nextEvent?.id, startDestination) {
         val event = nextEvent ?: return@LaunchedEffect
@@ -414,6 +457,9 @@ private fun ExternalEventConsumerEffect(
                     throwable.logUnexpectedError()
                     throwable.printStackTrace()
                 }
+            },
+            onOpenDormInvite = { rawUrl ->
+                latestOnOpenDormInvite(rawUrl)
             },
             resolveSignDestination = { request ->
                 resolveExternalSignNavigationTarget(

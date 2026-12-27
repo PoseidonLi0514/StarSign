@@ -17,6 +17,7 @@ import io.starsign.app.ExternalSignEntry
 import io.starsign.app.ExternalSignRequest
 import io.starsign.app.api.ChaoxingCourseHelper
 import io.starsign.app.api.ChaoxingHttpClient
+import io.starsign.app.data.dorm.DormSuperLink
 import io.starsign.app.entity.ChaoxingCourseEntity
 import io.starsign.app.entity.SignDestination
 import io.starsign.app.isOpenSettingToAllowExternalQueryPermission
@@ -41,6 +42,12 @@ sealed interface AppExternalEvent {
     data class OpenExternalQuerySetting(
         override val id: Long
     ) : AppExternalEvent
+
+    @Serializable
+    data class OpenDormInvite(
+        override val id: Long,
+        val rawInviteUrl: String
+    ) : AppExternalEvent
 }
 
 private val externalEventQueueJson = Json {
@@ -64,6 +71,11 @@ data class ExternalEventQueue(
 
     fun enqueueOpenExternalQuerySetting(): ExternalEventQueue = copy(
         pendingEvents = pendingEvents + AppExternalEvent.OpenExternalQuerySetting(nextEventId),
+        nextEventId = nextEventId + 1L
+    )
+
+    fun enqueueOpenDormInvite(rawInviteUrl: String): ExternalEventQueue = copy(
+        pendingEvents = pendingEvents + AppExternalEvent.OpenDormInvite(nextEventId, rawInviteUrl),
         nextEventId = nextEventId + 1L
     )
 
@@ -106,6 +118,12 @@ fun ExternalEventQueue.enqueueIntent(intent: Intent?): ExternalEventQueue {
     }
     if (intent.isOpenSettingToAllowExternalQueryPermission()) {
         updated = updated.enqueueOpenExternalQuerySetting()
+    }
+    if (intent.action == Intent.ACTION_VIEW) {
+        val rawUrl = intent.dataString
+        if (!rawUrl.isNullOrBlank() && DormSuperLink.isSupportedDeepLink(rawUrl)) {
+            updated = updated.enqueueOpenDormInvite(rawUrl)
+        }
     }
     return updated
 }
@@ -221,6 +239,7 @@ internal suspend fun handleExternalEvent(
     isBlockedByAuthScreen: Boolean,
     onBlockedByAuth: () -> Unit,
     onOpenExternalQuerySetting: (Long) -> Unit,
+    onOpenDormInvite: (String) -> Unit = {},
     resolveSignDestination: suspend (ExternalSignRequest) -> Any,
     onNavigateToSignDestination: (Any) -> Unit,
     onSignResolveFailure: (Throwable) -> Unit,
@@ -234,6 +253,11 @@ internal suspend fun handleExternalEvent(
     when (event) {
         is AppExternalEvent.OpenExternalQuerySetting -> {
             onOpenExternalQuerySetting(event.id)
+            onConsumeEvent(event.id)
+        }
+
+        is AppExternalEvent.OpenDormInvite -> {
+            onOpenDormInvite(event.rawInviteUrl)
             onConsumeEvent(event.id)
         }
 

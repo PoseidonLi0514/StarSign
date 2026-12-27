@@ -20,3 +20,5 @@ update.baseUrl=https://your-r2-domain.example.com/starsign
 # dorm.endpoint=https://<SERVER_IP>:52236
 # dorm.appToken=your-dorm-app-token
 # dorm.certFile=local-secrets/log-collector.crt
+# 可选：寝室 SuperLink 静态跳转页地址（留空则降级为 starsign://dorm-join 协议链接）
+# dorm.superlinkBaseUrl=https://your-domain.example.com/dorm/join

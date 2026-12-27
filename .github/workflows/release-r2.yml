@@ -198,6 +198,7 @@ jobs:
           DORM_ENDPOINT: ${{ secrets.DORM_ENDPOINT }}
           DORM_APP_TOKEN: ${{ secrets.DORM_APP_TOKEN }}
           DORM_CERT_PEM_BASE64: ${{ secrets.DORM_CERT_PEM_BASE64 }}
+          DORM_SUPERLINK_BASE_URL: ${{ vars.DORM_SUPERLINK_BASE_URL || secrets.DORM_SUPERLINK_BASE_URL }}
         run: |
           set -euo pipefail
           chmod +x ./gradlew

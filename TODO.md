@@ -1,135 +1,187 @@
-# StarSign 寝室同步（Dorm Group）Review 缺陷修复 TODO
+# StarSign 寝室同步 v2 极简重构改造计划
 
-> 分支：`fix/dorm-sync-review`（基于 `feat/dorm-sync` `f7f8907`）  
-> 目标：系统修复 `feat/dorm-sync` 全栈 Code Review 发现的 P0 / P1 / P2 / P3 问题，并补齐服务端与客户端回归测试。  
-> 约定：每完成一个 Batch 运行对应编译与定向测试，确认通过后按需本地 `git commit`（严禁误提交 `server/dorm-sync/__pycache__/` 或 `.temp/`）。
-
----
-
-## Batch 1：协调服务端安全、可用性与协议状态机修复（`server/dorm-sync/`）
-
-### 1.1 TLS 异步握手、HTTP/1.1 连接超时、并发上限与 Request Desync 防护（P0 #3 / P1 #5 / P2 #16）
-- [x] **TLS 握手脱离主 `accept()` 线程**（`server/dorm-sync/dorm_server.py:2205-2210, 1907-1928`）
-  - 将 `ssl_ctx.wrap_socket(httpd.socket, server_side=True, do_handshake_on_connect=False)`，并在工作线程内对客户端连接先 `settimeout(15)` 再调用 `do_handshake()`，捕获 `ssl.SSLError` / `TimeoutError` / `OSError` 安全关闭连接。
-  - 配置 `ssl.OP_NO_COMPRESSION` 与现代 TLS 1.2+ 套件（禁用弱套件）。
-- [x] **HTTP/1.1 超时、并发上限、Chunked/413 流安全与优雅退出**（`dorm_server.py:1907-1961, 2181-2225`）
-  - `DormRequestHandler` 设置 `timeout = 15`，覆写 `version_string()` 隐藏 Python 版本；移除无用 `do_PUT` / `do_DELETE` 或对不支持方法统一返回 JSON `405`。
-  - `DormHttpServer` 引入并发信号量/有界工作线程上限（如 `max_workers = 64`、`request_queue_size = 64`）；`daemon_threads = False`，`_shutdown` 幂等防重入，退出前等待在途请求完成并执行 `PRAGMA wal_checkpoint(TRUNCATE)`。
-  - `_read_json_body()` 显式拒绝 `Transfer-Encoding` 请求头与重复 `Content-Length`，仅允许纯 ASCII 数字 `Content-Length`；校验 `len(raw) == content_length`；触发 `413` / `400 INVALID_LENGTH` 时设置 `self.close_connection = True` 并下发 `Connection: close` 防止 Keep-Alive 请求走私。
-
-### 1.2 严格输入校验、P-256 公钥/密文格式校验与鉴权加固（P1 #6 / P1 #7 / P3）
-- [x] **修复 4 处类型混淆导致的 HTTP 500 / 客户端解析崩溃**（`dorm_server.py:374-378, 517-525, 1000, 1207, 1968-1969, 2104, 2117`）
-  - `authenticate()` 先走 `_clean_text(..., required=False)` 类型校验，禁止对非 `str` 直接调 `.strip()`。
-  - `create_lobby()` 对 `ttl_minutes` 先 `_clean_int(ttl_minutes, "ttlMinutes", 1, 5)` 再判 `in ALLOWED_LOBBY_TTL_MINUTES`（拦截 `[1]` 500、`true`、`3.0` 写出 float 时间戳）。
-  - `_check_app_token_and_rate()` 改用 `hmac.compare_digest(provided.encode("utf-8"), expected.encode("utf-8"))` 避免非 ASCII 头触发 `TypeError` 500。
-  - `vote_join_request()` 的 `APPROVE` 分支使用 `_clean_int(key_version, "keyVersion", 1, MAX_KEY_VERSION)`。
-  - 新增 `_clean_bool()` 严格校验 `isLocked` / `hasFacePhotos` / `isManualUpdate`；`lobby_code` 改用 `re.fullmatch(r"[0-9]{6}", lobby_code)`；文本字段剔除 ASCII 控制字符。
-- [x] **严格校验 E2EE 公钥与密文字节格式、收紧鉴权**（`dorm_server.py:38, 139-156, 330-386, 1966-1970, 2195-2196`）
-  - 校验 `publicKeyB64` 与信封 `ephemeralPublicKeyB64` 为合法 Base64 且匹配标准 91 字节 P-256 uncompressed X.509 SPKI 头（`3059301306072a8648ce3d020106082a8648ce3d03010703420004` + 非全零坐标）；校验 `ivB64` 严格 12 字节、信封 `ciphertextB64` 严格 48 字节、payload `ciphertextB64` 为合法 Base64 且 `>= 17` 字节。
-  - 统一 `authenticate()` 401 错误文案避免 `member_id` 存在性枚举；强制 `X-Member-Secret` 最小长度（如 `>= 16` 字符）并支持加随机盐哈希存储（兼容旧 64 hex）；`DORM_APP_TOKEN` 默认 Fail-Closed（空时除非显式 `DORM_ALLOW_NO_APP_TOKEN=true` 否则拒绝启动）。
-
-### 1.3 核心状态机与 `rotate_room_key` 权限/并发漏洞修复（P0 #4 / P1 #8 / P2 #15）
-- [x] **加固 `rotate_room_key()`**（`dorm_server.py:1469-1578, 2115, 2166`）
-  - 强制校验 `member["needs_key_rotation"] == 1`；强制校验 `new_version <= MAX_KEY_VERSION` 防止 `1_000_001` 变砖。
-  - **禁止成员代写他人 `member_payloads`**：`reencryptedPayloads` 仅允许包含调用者本人 `identity["member_id"]`（其余成员保留既有记录并在各自客户端同步新密钥后自行重传），彻底消除恶意室友篡改他人密文与合法并发 Lost Update。
-- [x] **修复 `vote_join_request()` 锁门绕过与取消回滚**（`dorm_server.py:945-1126, 1220-1224`）
-  - `APPROVE` 分支校验 `if voter["is_locked"]: raise ApiError(409, "DORM_LOCKED", ...)`。
-  - `APPLICANT_ALREADY_IN_DORM` 分支先提交 `status = 'CANCELLED'`（退出 `with self._conn:` 事务块或先显式 `commit()`），再 `raise ApiError(409, ...)`，防止 SQLite 自动回滚导致僵尸申请。
-- [x] **修复其余状态机边界**（`dorm_server.py:378-385, 621-638, 666-675, 1185-1232, 1236-1467, 1882-1892`）
-  - `leave_or_cancel_lobby()` 在 `dorm is None` 时返回 `self._build_state_for_member_locked(identity["member_id"], ts)`（修复并发封口返回裸 `{"status": "NONE"}` 导致前后端脱节）。
-  - `authenticate()` 检查公钥锁定时同时检查 `join_requests(status='PENDING')`；`seal_lobby()` 支持校验 `expectedMemberPublicKeys`（绑定成员公钥防“退大厅换公钥重进” TOCTOU）。
-  - `create_kick_proposal()` 禁止 2 人寝室发起踢人投票（返回 `409 TWO_MEMBER_DORM_USE_LEAVE`）；`_remove_member_internal_locked()` 成员离群后重算同寝室其余 `PENDING` 踢人提案。
-  - `update_settings()` 下调 `maxMembers` 至 `<= active_count` 时自动锁定并撤销有效邀请码；为 `dormName` / `maxMembers` 变更追加审计事件。
-  - `join_requests` 增加 `notified_at_ms` 列（引入 `PRAGMA user_version` 迁移），`recentRejected` 仅提示一次后标记已读。
-
-### 1.4 抗滥用限流、SQLite 性能/信封清理与运维加固（P1 #9 / P1 #10 / P2 #16）
-- [x] **补齐限流与抗滥用配额**（`dorm_server.py:85-114, 560-567, 877-920, 1680-1720, 2021-2050`）
-  - `POST /v1/dorms/invites/apply` 补齐 `code_fail_limiter` 校验与失败记录；先校验码/参数再注册身份，避免失败探测污染 `identities` 表。
-  - `join_lobby()` 先查 `_ensure_not_in_other_dorm_locked` 再查 `lobby_code`（消除 409/404 存在性预言机）。
-  - 限制单寝室同时 `PENDING` 入寝申请上限（如 20 条）与单 IP 建大厅/注册速率；`get_my_state` 待审列表加 `LIMIT`。
-  - 修复 `SlidingWindowRateLimiter` 内存泄漏（`is_blocked` 改 `.get(key)`，空队列删除 key，设 `max_keys` 上限防 OOM）；新增 `DORM_TRUSTED_PROXIES` 白名单支持反代部署。
-- [x] **SQLite 并发索引与历史信封清理**（`dorm_server.py:162-170, 190-326, 412-437, 985-988, 1091, 1564-1571`）
-  - 设置 `PRAGMA busy_timeout=5000`、`PRAGMA synchronous=NORMAL`；补充 `(status, lobby_expires_at_ms)` 与 `(status, expires_at_ms)` 索引；节流只读接口触发的全局清理扫描。
-  - `EXPIRED` 与 `APPROVED` 状态的 `join_requests` 自动清空对应 `join_votes` 密文字段；定期物理清理超期已撤销/过期邀请码与终结记录。
-- [x] **systemd 服务与部署文档加固**（`server/dorm-sync/starsign-dorm-sync.service`、`server/dorm-sync/README.md`）
-  - 服务单元配置专用低权用户 `User=starsign-dorm`、`Group=starsign-dorm`、`UMask=0077`、`ProtectHome=true`、`PrivateDevices=true`、`CapabilityBoundingSet=`、`RestrictAddressFamilies=AF_INET AF_INET6`、`MemoryMax=256M`、`TasksMax=128`。
-  - `README.md` 补充用户创建、目录授权、SQLite WAL 在线安全备份（`sqlite3 ... ".backup ..."`）与反向代理配置说明。
+> **状态**：v2 重构已于分支 `refactor/dorm-sync-v2` 实施并验证完成，待合并发布与服务端清库部署  
+> **前序归档**：`docs/archive/DORM_SYNC_V1_REVIEW_TODO.md`  
+> **建议开发分支**：`refactor/dorm-sync-v2`（基于 `main`，破坏性重构，不兼容 v0.6.0 旧寝室库与 `/v1/*` 协议）  
+> **目标**：将寝室模块从当前 ~10.4k 行（Android 7,172 行 + 服务端 3,197 行）的重型非对称 E2EE + 民主投票状态机，重构为**极致轻量、使用无感、服务端零明文、且可扩展为长期寝室协作底座**的 v2 架构。
 
 ---
 
-## Batch 2：Android 加密原语、网络客户端、账号池同步引擎与核心仓库修复（`data/dorm/` & `ChaoxingOtherUserHelper`）
+## 一、v1 与 v2 核心架构对比
 
-### 2.1 网络安全、协议常量与加密校验（P1 #7 / P1 #11 / P2 #17 / P3）
-- [x] **加固 `DormApiClient.kt`**（`app/src/main/java/io/starsign/app/data/dorm/DormApiClient.kt:62-65, 226-306`）
-  - 显式 `.followRedirects(false).followSslRedirects(false)` 防止 3xx 重定向泄漏 `X-App-Token` / `X-Member-Secret`。
-  - 校验端点必须为 HTTPS（单元测试可通过构造参数放行本地环回 HTTP）；区分“未配置服务端”与“证书/地址配置非法”错误；使用 `HttpUrl.Builder().addPathSegment(...)` 组装路径防路径注入。
-  - 引入应用级共享单例（如 `DormRepositoryProvider`），避免切换 Tab 重建泄漏 `OkHttpClient`，避免主线程组合阶段同步解析 X.509 证书。
-- [x] **完善 `DormCrypto.kt` 与 `DormModels.kt`**（`DormCrypto.kt:65-70, 195-210`、`DormModels.kt:10-57, 254-258`）
-  - `DormCrypto` 校验解码公钥确为 `ECPublicKey` 且属于 `secp256r1` 曲线，`decodeRoomKey` 改用 `checkPredictable`/`requirePredictable`。
-  - `DormModels.kt` 收敛协议状态/角色/投票/错误码常量；统一 `INVITE_TTL_OPTIONS = listOf(10, 15, 30, 60)` 与含 `2` 人的 `MEMBER_PRESETS`；`SealLobbyRequest` 增加 `expectedMemberPublicKeys: Map<String, String>`；`DormRules.parseInviteInput` 改为严格 URL 字符集正则匹配，不再受 `）`/`」`/`!` 等中文标点截断干扰。
-
-### 2.2 修复室友同步引擎三大 Bug 与防劫持/误删（P0 #2 / P0 #4 / P1 #7）
-- [x] **修复 `ChaoxingOtherUserHelper.saveOtherUser`**（`app/src/main/java/io/starsign/app/api/ChaoxingOtherUserHelper.kt:329-362, 466-516`）
-  - 重登更新 `existedSession` 时显式调用 `.setIsObsoleteSession(false)`。
-  - 当 `existedSession.isObsoleteSession || existedSession.cookiesCount == 0` 时，即使密码一致也不走短路抛 `AlreadyExistedOtherUserException`，而是继续走重登刷新 cookies。
-- [x] **修复 `DormAccountSyncEngine.kt` 与 `datastore.proto`**（`DormAccountSyncEngine.kt:49-212, 264-338`、`app/src/main/proto/datastore.proto`）
-  - `DormLocalState` 新增 `map<string, string> syncedMemberPhones = 26;` 精确记录 `memberId -> phoneNumber`。
-  - `removeDepartedDormMembers` 改为仅按**已不在服务端当前 `dorm.members` 中的 `memberId`** 精准清理，绝不误删因单次解密失败或旧 `keyVersion` 尚未重传的在群室友。
-  - 同步前校验 `DormCrypto.maskPhoneNumber(payload.phoneNumber) == roommate.maskedPhone`（防止恶意成员填报他人手机号劫持本地已有手动账号）。
-  - 调用 `saveOtherUser` **之前**，对已存在室友先按最新 `payload.faceObjectIds` 裁剪失效旧人脸配置，确保更换人脸时 `MAX_FACE_IMAGES` 配额正常下载新图。
-  - `markUserAsDormSynced` 在确认重登/本地有效后确保 `isObsoleteSession = false`。
-
-### 2.3 修复 `DormRepository.kt` 核心状态机、轮换与隐私边界（P0 #1 / P0 #4 / P1 #11 / P1 #12 / P1 #13 / P2 #14）
-- [x] **修复 `finalKey == null` 污染本地 `keyVersion` 的 Critical Bug**（`DormRepository.kt:540-560, 632-642`）
-  - 仅在 `finalKey != null` 时写入 `keyVersion` 和 `roomKeyB64`；若 `finalKey == null` 且服务端 `keyVersion` 变更，清空本地 `roomKeyB64` 并重置 `keyVersion = 0`。
-- [x] **修复 `ensureLocalIdentity()` 未登录提前固化空人脸偏好**（`DormRepository.kt:70-89`）
-  - 仅当 `loginPhone.isNotBlank()` 时才执行默认人脸偏好初始化（设置 `isFacePreferenceInitialized = true`）。
-- [x] **适配安全密钥轮换与成员自重传**（`DormRepository.kt:495-538, 660-740`）
-  - `tryRotateRoomKey` 仅重加密上传**本人**密文（仅当 `!isAccountMismatch && !isLocalProfileDirty && isLocalAccountReadyForDorm()`），不代写他人密文；且严格传播 `CancellationException`（修复 `L731-739` `.getOrNull()` 吞取消异常）。
-  - 在 `handleRemoteState` 中，若本人已有服务端密文但 `myRemoteMember.payload.keyVersion != dorm.keyVersion`，在 `!isAccountMismatch && !isLocalProfileDirty && isLocalAccountReadyForDorm()` 时自动用新密钥重加密上传未变更的本人账号（若 `isLocalProfileDirty == true` 则保留脏标等待用户确认，遵守不静默上传新密码约定）。
-- [x] **其余状态机与安全加固**（`DormRepository.kt:135-145, 149-291, 391-398, 562-630`）
-  - `refreshAndSync` 仅在 `err.httpCode == 401 && err.errorCode == "UNAUTHORIZED"` 时自动调用 `registerIdentity`（避免 `INVALID_APP_TOKEN` 重复请求）。
-  - `createLobby` / `joinLobby` / `applyInvite` 记录绑定主账号 `ownerPhoneNumber`，防审批前换号静默上传错误账号；`sealLobby` 传入 `expectedMemberPublicKeys`。
-  - `leaveDorm` 的本地 `cleanupAfterDormExit` 使用 `withContext(NonCancellable)` 保护；解密失败成员一并写入 `syncReport.failedMembers`；`DormRefreshOutcome` 扩展 `hasRoomKey`、`myMemberId`、`needsKeyRotation` 与细粒度 `DormMemberLocalSyncStatus`（区分 `KEY_UNAVAILABLE` / `DECRYPT_FAILED` / `LOGIN_FAILED`）。
+| 维度 | 现状（v1 / v0.6.0） | 目标（v2 重构） |
+| --- | --- | --- |
+| **加密机制** | P-256 ECDH + HKDF + `key_envelopes` + 密钥版本轮换（服务端手写曲线数学校验） | **单群对称 `roomKey`（AES-256-GCM）**，通过 SuperLink `#k=` 离线传递，服务端依然零明文 |
+| **入群握手** | 两阶段：审批放信封 → 新人必须二次上线解包 `roomKey` 才算真正入群 | **一步生效**：点开链接即拥有 `#k=`，入群或提交审批时同步加密上传账号，无需二次上线 |
+| **建群与拉人入口** | 双入口：短时 6 位码 Lobby 封群 + 邀请链接（未注册系统 Deep Link） | **单入口**：建群即 `ACTIVE`；群主统一发 **SuperLink + 二维码**（支持系统深链与微信跳转） |
+| **冷启动（已有室友）** | 必须等每个室友都上线手动进群，全寝才可用 | **群主预导入 + 成员推荐导入**（经群主审批）+ 本人日后入群凭手机号盲哈希自动认领 |
+| **群治理** | 全员 `>50%` 民主投票（入群/踢人）+ 1 票否决 | **单群主制**：仅群主可发码/审批/踢人/转让/解散；发码默认一步直进，可选“需群主审批” |
+| **退群与密钥轮换** | 触发懒轮换 `rotateRoomKey` + 全员重传；退群清空一切关联账号（含原手动室友） | **取消密钥轮换**（服务端即时吊销访问权）；退群清理**按来源区分**，保留原手动扫码账号 |
+| **同步时机** | `STATUS_ACTIVE` 零轮询、切 Tab 不刷新、改密码/人脸须手动点同步 | **纯 HTTP 静默自动同步**：App 回前台 / 进寝室页 / 代签选人前节流拉取 + 本地变更自动上报 |
+| **SuperLink 托管** | 无（纯 `starsign://` 文本，微信不可点） | **动静分离**：API 留国内纯 IP 低延迟；国外静态托管仅挂几 KB 跳转页 + `assetlinks.json` |
+| **代码与表规模（估算）** | SQLite 11 张表；服务端 3,197 行；Android 7,172 行 | SQLite 6~7 张表；服务端预计 ~1,200 行（拆模块）；Android 预计减半以上 |
 
 ---
 
-## Batch 3：Android UI、ViewModel 状态管理、已有“代签”模块脱敏与体验打磨
+## 二、协议与密码学规范（v2）
 
-### 3.1 `DormViewModel` 托管状态、消除竞态与切 Tab 中断（P1 #11 / P1 #12 / P1 #13）
-- [x] **新增 `DormViewModel`（或导航作用域状态控制器）与 `Mutex` 串行化**（`screen/DormScreen.kt`、`navigation/DormNavGraph.kt`、新建 `feature/dorm/DormViewModel.kt`）
-  - 托管 `DormUiState`、服务器时钟偏移（`serverTimeMs` + `SystemClock.elapsedRealtime()`）、写操作 `Mutex` 与轮询代际版本号，彻底消除：轮询/错误刷新/生成邀请破坏 `isActionBusy`、切 Tab 销毁状态闪现落地页与中断退寝清理、弹窗草稿丢失。
-  - 修复所有协程 `runCatching` 吞 `CancellationException`（`DormScreen.kt:191, 342, 415, 435, 625`、`DormDialogs.kt:337`）。
-  - 反转 `applyOutcome` 通知优先级为 `outcome.noticeMessage ?: syncReportSummary ?: toastMessage`，被移出寝室时弹出明确提示避免被“刷新完成”覆盖。
-  - 新增 `Throwable.toDormDisplayMessage()` 过滤底层异常（防止暴露服务端 IP/端口），初始加载非预期异常调用 `logUnexpectedError()`。
+### 2.1 对称 E2EE 与盲哈希原语（`DormCrypto.kt`）
+- **`roomKey`**：建群时在群主客户端用 `SecureRandom` 生成 32 字节（256-bit）密钥，Base64URL 无填充编码（43 字符），**永不上传至任何服务器**。
+- **账号载荷加密**：
+  - 明文：UTF-8 JSON `DormAccountPayload`（`phoneNumber`, `encryptedPassword`, `userName`, `faceObjectIds`, `deviceCode`, `uniqueId`, `deviceModel`, `updatedAtMs`）。
+  - 算法：`AES-256-GCM`，12 字节随机 IV，128-bit Tag。
+  - AAD：`"starsign-dorm:v2:$dormId:$phoneHash"`（将密文与所属寝室及目标手机号盲哈希绑定，防跨寝室/跨槽位密文替换）。
+- **手机号盲匹配哈希（`phoneHash`）**：
+  - `phoneHash = Hex(HMAC-SHA256(key = roomKey, data = "starsign-dorm-phone:v2:$dormId:${phoneNumber.trim()}"))`
+  - 用途：服务端不存明文手机号，仅凭 `(dorm_id, phone_hash)` 唯一约束完成**去重**与**预导入/推荐账号自动认领**。
+- **脱敏展示**：沿用 `maskPhoneNumber()`（如 `138****5678`），解密后客户端校验 `maskPhoneNumber(payload.phoneNumber) == account.maskedPhone` 与 `computePhoneHash(roomKey, dormId, payload.phoneNumber) == account.phoneHash`，防止恶意成员伪造他人手机号劫持本地手动账号。
 
-### 3.2 性能、倒计时、状态展示与交互边界（P1 #13 / P2 #17 / P3）
-- [x] **生命周期约束与消除每秒全页重组**（`DormScreen.kt:211-239`、`DormUiState.kt:54-86`、`DormDashboardSection.kt`、`DormLobbySection.kt`、`DormDialogs.kt:336-372`）
-  - 轮询包裹在 `repeatOnLifecycle(Lifecycle.State.STARTED)` 中，失败增加退避；倒计时拆分为独立 `DormCountdownText`（使用校准后的服务器时间，到期自动退出），彻底移除顶层 `nowMs` 每秒重组。
-  - `formatDormTimestamp` 改用 `DateTimeFormatter` 单例；`generateDormQrBitmap` 改用 `IntArray` + `setPixels`；`ShowDormInviteQrDialog` 缓存 `ImageBitmap`，加载中/失败/过期均有明确 UI 且过期后禁用复制分享。
-  - 精简 `DormScreen.kt:100-125` 的 DataStore 流投影，移除冗余 `dormStateSnapshot` 订阅；为成员/申请/投票/事件动态列表加 `key(...)`。
-- [x] **准确状态展示与交互防误触**（`DormDashboardSection.kt`、`DormLobbySection.kt`、`DormDialogs.kt`、`DormLandingSection.kt`、`DormScreen.kt`）
-  - 正确渲染 `KEY_UNAVAILABLE`、`DECRYPT_FAILED`、`LOGIN_FAILED` 状态与 `needsKeyRotation` 横幅；`isAccountMismatch == true` 时禁用人脸修改；修复人脸总开关与单图勾选状态矛盾；`ensureLocalIdentity` 后保证 `myMemberId` 始终回填。
-  - “不认识 / 拦截”与“取消本次建寝”增加二次确认弹窗；2 人寝室隐藏/禁用移出投票并引导直接退出；已有待处理移出提案的成员禁用“投票移出”；针对本人的移出提案增加不可投票说明；满员锁定时说明先调高上限；冲突错误码（`REQUEST_RESOLVED`/`PROPOSAL_RESOLVED`/`NOT_ACTIVE_MEMBER`）自动刷新。
-  - 扫码无效二维码时提示并延后恢复扫描（不直接关相机），顶部提示文字增加半透明黑底白字；分享 `Intent` 包 `runCatching`；剪贴板判空并在 API 33+ 标记 `ClipDescription.EXTRA_IS_SENSITIVE`；粘贴框限制长度、改用 `coerceToText(context)` 并在校验成功后再关窗。
-  - 统一引用 `DormRules` 常量（支持 2 人寝室与一致的邀请时长选项）、补齐长弹窗 `verticalScroll` / `FlowRow` / `Ellipsis` / ASCII 数字过滤 / `ShowDormInviteQrDialog` 关闭按钮忙态控制；Release 包隐藏 `local.properties` 与 `README.md` 路径；拆分 `DormScreen` 与 `DormDashboardSection` 超大函数，修正布尔变量命名与 `AppNavHost.kt:27` 注释。
+### 2.2 SuperLink 统一格式与动静分离
+- **推荐格式（配置了 `dorm.superlinkBaseUrl` 时）**：
+  `https://<STATIC_DOMAIN>/dorm/join?d=<dormId>&c=<inviteCode>#k=<roomKeyB64Url>`
+- **兜底自定义协议（未配置静态域名或静态页拉起时）**：
+  `starsign://dorm-join?d=<dormId>&c=<inviteCode>#k=<roomKeyB64Url>`
+- **安全约束**：
+  - `roomKey` 严格位于 `#k=`（URL Fragment），浏览器请求静态 HTML 跳转页时 **HTTP 协议层永不发送 Fragment**；
+  - 静态页面零第三方统计脚本、零外链 CDN，仅客户端 JS 读取 `location.search` 与 `location.hash` 拼装 `starsign://dorm-join?...#k=...`；
+  - 二维码内容与分享文本共用上述同一条 URL；App 内扫码直接离线解析参数并直连国内纯 IP API，**零境外网络请求**。
 
-### 3.3 已有“代签”模块隐私脱敏与一致性（P1 #13 / P3）
-- [x] **补全 `isFromDorm` 室友手机号脱敏与删除提示**
-  - `app/src/main/java/io/starsign/app/components/OtherUserSelectorComponent.kt:645`：对 `session.isFromDorm` 使用 `DormCrypto.maskPhoneNumber(session.phoneNumber)`。
-  - `app/src/main/java/io/starsign/app/feature/otheruser/OtherUserSessionRepairDialog.kt:89`：对 `session.isFromDorm` 脱敏展示手机号。
-  - `app/src/main/java/io/starsign/app/feature/otheruser/UserSettingsDialog.kt:183-192, 375`：删除 `isFromDorm` 室友时给出提示（下次寝室同步会恢复，彻底解除请前往“寝室”页退出）。
+### 2.3 服务端鉴权与限流策略
+- 保留 `X-App-Token`（Fail-Closed，允许熟人小范围自然扩散）与 `X-Member-Id` + `X-Member-Secret`（服务端加随机盐 HMAC-SHA256 存储）。
+- 保留 IP 级滑动窗口限流（支持 `DORM_TRUSTED_PROXIES`），新增全局配额保护：`DORM_MAX_TOTAL_DORMS`（如默认 `500`）、单寝室最大人数（2~12，默认 6）、单寝室托管/活跃账号总数上限（默认 `maxMembers`）、单寝室待审上限（20）。
+- 旧版 `/v1/*` 路由统一返回 `410 GONE`（`errorCode = "UPGRADE_REQUIRED"`），提示旧版客户端升级。
 
 ---
 
-## Batch 4：回归测试补齐与全量验证
+## 三、服务端数据模型与 API 契约（`server/dorm-sync/`）
 
-- [x] **扩展服务端测试 `server/dorm-sync/test_dorm_server.py`**
-  - 覆盖其余 16+ HTTP 路由、鉴权与跨寝室 IDOR 越权矩阵、畸形类型输入（`displayName: 123` / `ttlMinutes: [1]/true/3.0` / `keyVersion: true` / 非 ASCII `X-App-Token` / `Transfer-Encoding: chunked` / `413` 断连）、非法 P-256 公钥拦截。
-  - 覆盖状态机回归：锁门后审批被拒、`APPLICANT_ALREADY_IN_DORM` 取消不回滚、2 人寝室踢人拦截、离群后重算踢人提案、并发封口退大厅、`rotate_room_key` 禁止代写他人密文与非轮换态拒绝、`/invites/apply` 限流与 `recentRejected` 单次提示。
-- [x] **扩展 Android 单元测试**
-  - `DormCryptoTest`、`DormModelsTest`（含标点截断）、`DormAccountSyncEngineTest`（含 `syncedMemberPhones` 精准离群清理、防误删、脱敏手机号不匹配拦截、先裁剪人脸再下载配额）、以及新增 `DormRepository` / `DormViewModel` 状态机纯逻辑单测（密钥版本缺失不污染、未登录不固化空人脸偏好、时钟偏移计算）。
-- [x] **全量编译与测试验证**
-  - 运行 `D:\tools\venv\Scripts\python.exe -m unittest discover -s server/dorm-sync -p "test_*.py" -v`
-  - 运行 `.\gradlew.bat :app:compileDebugKotlin` 与 `.\gradlew.bat :app:testDebugUnitTest --tests "io.starsign.app.data.dorm.*"`（日志按需输出至 `.temp/`）
-  - 检查 `git status` / `git diff`，确认无遗留临时文件或误改动。
+### 3.1 SQLite 表结构（从 11 表精简为 7 张轻量表）
+1. **`identities`**：`(member_id PK, secret_hash, display_name, masked_phone, created_at_ms, last_seen_at_ms)`（移除 `public_key_b64`）。
+2. **`dorms`**：`(dorm_id PK, dorm_name, owner_member_id, max_members, is_locked, membership_epoch, created_at_ms, updated_at_ms)`（移除 `status`/`lobby_*`/`key_version`/`needs_key_rotation`）。
+3. **`dorm_members`**：`(dorm_id, member_id, role ['OWNER'|'MEMBER'], display_name, masked_phone, joined_at_ms, PRIMARY KEY(dorm_id, member_id))`（**二期协作底座核心成员表**）。
+4. **`dorm_accounts`**（统一自传 / 预导入 / 推荐导入三合一）：
+   - `(account_id PK, dorm_id, phone_hash, owner_member_id NULLABLE, source_type ['SELF'|'PREIMPORTED'|'NOMINATED'], uploaded_by_member_id, status ['ACTIVE'|'PENDING_NOMINATION'], display_name, masked_phone, has_face_photos, iv_b64, ciphertext_b64, payload_version, created_at_ms, updated_at_ms)`
+   - 唯一约束：`UNIQUE(dorm_id, phone_hash)`
+   - 认领规则：成员入群或更新本人账号时若匹配同寝室 `phone_hash`，事务内原子更新 `owner_member_id = member_id, source_type = 'SELF', status = 'ACTIVE'` 并覆盖最新密文。
+5. **`invites`**：`(invite_id PK, dorm_id, token_hash, created_by_member_id, requires_approval, max_uses, used_count, expires_at_ms, is_revoked, created_at_ms)`（仅群主可创建，支持定时/限次/撤回及“是否需审批”开关）。
+6. **`join_requests`**（仅 `invite.requires_approval == 1` 时产生）：
+   - `(request_id PK, dorm_id, invite_id, applicant_member_id, display_name, masked_phone, phone_hash, has_face_photos, iv_b64, ciphertext_b64, status ['PENDING'|'APPROVED'|'REJECTED'|'CANCELLED'|'EXPIRED'], expires_at_ms, notified_at_ms, created_at_ms, resolved_at_ms)`
+   - 审批通过时在单事务内直接写入 `dorm_members` 并将请求中已上传的密文升格/认领至 `dorm_accounts`，**无需申请人再次上线**；拒绝/过期/批准后立即清空请求表中的 `iv_b64`/`ciphertext_b64`。
+7. **`dorm_events`**（轻量动态日志，每寝室上限 50 条）：`(event_id PK, dorm_id, event_type, actor_name, summary, created_at_ms)`。
+
+### 3.2 HTTP API 清单（`/v2/*`）
+| 路由 | 权限 | 说明 |
+| --- | --- | --- |
+| `POST /v2/identities/register` | AppToken | 注册/刷新设备身份与展示资料 |
+| `GET /v2/me/state` | Member | 获取当前全量快照（`status: NONE \| PENDING \| ACTIVE`、`dorm`、`members`、`accounts`、`pendingJoinRequests`、`pendingNominations`、`activeInvite`、`events`、`recentNotice`、`serverTimeMs`），支持 `?ifEpoch=<n>` 轻量化 304/未变更短路 |
+| `POST /v2/dorms` | Member | 创建寝室（立即 `ACTIVE`），一次提交群主本人加密账号 + 可选首批预导入本地室友账号列表 |
+| `PATCH /v2/dorms/{id}/settings` | Owner | 修改寝室名、人数上限、锁定开关 |
+| `POST /v2/dorms/{id}/leave` | Member | 主动退寝（若群主退出则自动顺延给最早入群成员，无成员则自动解散） |
+| `DELETE /v2/dorms/{id}` | Owner | 群主直接解散寝室 |
+| `POST /v2/dorms/{id}/transfer-owner` | Owner | 群主主动转让群主身份给指定活跃成员 |
+| `POST /v2/dorms/{id}/members/{targetId}/kick` | Owner | 群主移出成员（服务端同步删除其 `dorm_members` 与本人 `dorm_accounts`，立即吊销访问权） |
+| `PUT /v2/dorms/{id}/accounts/self` | Member | 上传/静默更新本人主账号密文（自动认领同 `phone_hash` 托管槽位） |
+| `POST /v2/dorms/{id}/accounts/preimport` | Owner | 群主批量预导入本地已有室友加密账号（立即 `ACTIVE`） |
+| `DELETE /v2/dorms/{id}/accounts/{accountId}` | Owner | 群主删除未认领的托管账号 |
+| `POST /v2/dorms/{id}/nominations` | Member | 普通成员从本地 `otherUsers` 提交“推荐导入账号申请”（`PENDING_NOMINATION`） |
+| `POST /v2/dorms/{id}/nominations/{accountId}/decide` | Owner | 群主一键同意（转 `ACTIVE`）或拒绝（删除记录）推荐导入 |
+| `POST /v2/dorms/{id}/invites` | Owner | 生成邀请码（`ttlMinutes` / `maxUses` / `requiresApproval`），自动作废旧邀请码 |
+| `DELETE /v2/dorms/{id}/invites/{inviteId}` | Owner | 手动作废当前邀请码 |
+| `POST /v2/dorms/invites/preview` | AppToken | 预览邀请所属寝室信息（寝室名、成员数、是否需审批、是否已锁/满员） |
+| `POST /v2/dorms/invites/join` | Member | 统一入群入口（携带申请人本人加密载荷 + `phoneHash`）：免审批则直接入群并认领返回 `ACTIVE`；需审批则落入 `join_requests(PENDING)` |
+| `POST /v2/dorms/{id}/requests/{reqId}/decide` | Owner | 群主一键同意（单事务激活成员+落库密文）或拒绝入群申请 |
+| `POST /v2/dorms/requests/{reqId}/cancel` | Member | 申请人取消待审批申请 |
+
+### 3.3 服务端目录拆分（保持零第三方依赖与现有 systemd 兼容）
+- `server/dorm-sync/dorm_server.py`：入口文件（与 `starsign-dorm-sync.service` 的 `ExecStart=/usr/bin/python3 -B /opt/starsign-dorm-sync/dorm_server.py` 完全兼容），负责配置加载、加固 HTTP/1.1+TLS 服务与路由分发。
+- `server/dorm-sync/dorm_security.py`：滑动窗口限流器、加盐 HMAC 鉴权、严格类型与密文格式校验（彻底移除手写 P-256 曲线校验）。
+- `server/dorm-sync/dorm_store.py`：SQLite 7 表建表/清理与全部核心业务事务。
+- `server/dorm-sync/test_dorm_server.py`：面向 v2 协议重写的高覆盖单测与回归测试。
+
+---
+
+## 四、Android 客户端改造清单
+
+### 4.1 Proto DataStore 瘦身（`app/src/main/proto/datastore.proto`）
+- `DormLocalState`：
+  - 将 v1 废弃字段标记 `reserved` 或保留编号防反序列化冲突（`ecPublicKeyB64 = 3`, `ecPrivateKeyB64 = 4`, `keyVersion = 8`, `lobbyCode = 18`, `lobbyExpiresAtMs = 19`, `lastKeyVersionSynced = 25`, `syncedMemberPhones = 26`）；
+  - 保留并复用：`memberId`, `authSecret`, `dormId`, `dormName`, `membershipStatus`, `roomKeyB64`, `managedTagId`, `selectedFaceObjectIds`, `isAttachFacePhotos`, `isFacePreferenceInitialized`, `lastSyncedPayloadHash`, `lastSyncTimestamp`, `pendingRequestId`, `maxMembers`, `isLocked`, `role`, `ownerPhoneNumber`；
+  - 新增：`uint64 membershipEpoch = 27;`（配合条件拉取短路）、`map<string, string> syncedAccountPhones = 28;`（记录 `accountId -> phoneNumber`）、`map<string, uint64> syncedAccountVersions = 29;`（按 `accountId -> payloadVersion` 做增量同步判断）。
+- `ChaoxingOtherUserSession`：
+  - 复用既有 `isFromDorm = 16`、`dormId = 17`，并确立**严格来源不变量**：
+    - `isFromDorm == true`：仅标记“由寝室首次导入到本地的新账号” → 列表/代签脱敏、禁止二次转存分享、**退群/解散或该槽位被移除时自动删除**；
+    - `isFromDorm == false`：进群/建群前原本就手动扫码加过的本地账号 → 可关联 `dormId` 与寝室标签并同步刷新其密码/人脸，但**永不覆写为 `isFromDorm = true`**，退群/解散时**只摘除寝室标签，完整保留原账号**。
+
+### 4.2 数据层与无感同步调度（`app/src/main/java/io/starsign/app/data/dorm/`）
+- **大幅瘦身**：
+  - `DormCrypto.kt`（~303 行 → 约 120 行）：仅保留对称 `roomKey` 生成、AES-256-GCM 加解密、HMAC-SHA256 `phoneHash`、手机号脱敏、随机密钥生成。
+  - `DormModels.kt`：替换为 v2 DTO、`DormSuperLink` 解析器（同时兼容 `https://<domain>/dorm/join?d=...&c=...#k=...`、`starsign://dorm-join?d=...&c=...#k=...` 及混杂中文分享文案）与 `DormRules`。
+  - `DormApiClient.kt`：切换 `/v2/*` 接口，保留 HTTPS 强制、自签证书固定、`followRedirects(false)`、`Proxy.NO_PROXY` 与 `410 UPGRADE_REQUIRED` 友好提示。
+  - `DormAccountSyncEngine.kt`：改为遍历统一 `accounts` 池同步（跳过本人主账号与已最新条目），落实上述 `isFromDorm` 来源区分退群清理与精确离群清理。
+  - `DormRepository.kt`（1,264 行 → 约 500 行）：彻底删除 Lobby、投票、密钥包裹、轮换逻辑；新增 `createDormWithPreImports`、`preImportOtherUsers`、`nominateOtherUser`、`decideNomination`、`joinByInvite`、`decideJoinRequest`、`transferOwner`、`dissolveDorm`、`kickMember`、`syncIfChanged`（轻量自动同步入口）。
+- **新增 `DormAutoSyncCoordinator.kt`（约 120 行，由 `DormRepositoryProvider` 持有应用级单例）**：
+  - **纯 HTTP 节流静默拉取**：
+    - App 回到前台（`StarSignApp.kt` 监听 `Lifecycle.Event.ON_START`，节流 30 秒）；
+    - 进入/切回寝室页（`DormScreen.kt` 在 `Lifecycle.State.STARTED` 立即触发，节流 5 秒）；
+    - 打开代签选人组件前（`OtherUserSelectorComponent.kt` 异步非阻塞触发，节流 30 秒，不阻塞选人列表首帧）。
+  - **本地变更静默自动上报**：监听 `chaoxingDataStore` 中主账号登录态密码、已选人脸图、虚拟设备信息变化（仅在 `status == ACTIVE && !isAccountMismatch` 时防抖 1.5 秒自动加密上传，彻底告别 `isLocalProfileDirty` 卡手动按钮）。
+  - 异常静默记录至 `DormDiagnosticLog`，不弹打扰性 Toast，遵守 `runCatching` 传播 `CancellationException` 规范。
+
+### 4.3 Deep Link、SuperLink 与剪贴板接入
+- `app/build.gradle`、`local.properties.example`、`.github/workflows/release-r2.yml`：
+  - 新增可选配置 `dorm.superlinkBaseUrl` / `DORM_SUPERLINK_BASE_URL`（如 `https://your-domain.example.com/dorm/join`），解析出 `dormSuperlinkHost` 与 `dormSuperlinkPathPrefix` 注入 `manifestPlaceholders` 及 `BuildConfig.DORM_SUPERLINK_BASE_URL_B64`；未配置时自动降级为 `starsign://dorm-join`。
+- `app/src/main/AndroidManifest.xml`：
+  - 在 `MainActivity` 增加 `starsign://dorm-join` `<intent-filter>`；当配置了 `dormSuperlinkHost` 时同时支持 `https://<host><pathPrefix>` Android App Links（`android:autoVerify="true"`）。
+- `app/src/main/java/io/starsign/app/shell/AppExternalEvent.kt` & `StarSignApp.kt`：
+  - 扩展 `AppExternalEvent.OpenDormInvite(id, rawInviteUrl)`，复用 `MainActivity` 既有冷启动 `onCreate` + 热启动 `onNewIntent` 事件队列，自动切换到 `DormGraphDestination` 并弹出入寝预览确认框。
+- `DormScreen.kt`：未入寝状态下进入页面时，若剪贴板包含合法 SuperLink / `starsign://dorm-join` 文本，展示轻提示横幅一键直达入寝预览。
+
+### 4.4 UI 层瘦身（`app/src/main/java/io/starsign/app/feature/dorm/` & `DormScreen.kt`）
+- **删除**：`DormLobbySection.kt`（彻底退出历史舞台）。
+- **精简改造**：
+  - `DormLandingSection.kt`：聚焦两大主操作——“创建寝室（可顺手勾选预导入本地室友）”与“扫码 / 粘贴链接加入”。
+  - `DormDashboardSection.kt`：重构为清晰 5 块卡片——寝室概览与同步状态、群主邀请卡（SuperLink 二维码/复制分享/审批开关/作废/锁定）、群主待办卡（仅在有待审入群申请或成员推荐导入时显示）、寝室成员与账号池列表（清晰区分“在线成员”与“托管待认领账号”，内置群主“预导入”与成员“推荐本地室友”按钮）、本人人脸同步与底部退出/转让/解散。
+  - `DormPendingSection.kt`：保留极简页（仅群主开启审批时出现），明确提示“你的加密账号已随申请提交，群主同意后自动连通，无需重新操作”，保持 5 秒轻轮询。
+  - `DormDialogs.kt`：从 13 个弹窗收敛至约 7 个高复用弹窗（创建寝室含本地室友多选、生成并展示 SuperLink/二维码、入寝预览确认、本地室友多选[复用于群主预导入与成员推荐]、粘贴链接、转让群主、通用二次确认）。
+  - `DormViewModel.kt` & `DormUiState.kt`：移除所有 Lobby / 投票 / 轮换状态，直接对接 `DormAutoSyncCoordinator` 与 `pendingInviteUrl`。
+
+---
+
+## 五、分阶段实施清单（Batch 0 ~ Batch 5）
+
+### Batch 0：准备工作与分支隔离
+- [x] 从当前 `main` 新建重构分支 `refactor/dorm-sync-v2`。
+- [x] 核对现有非寝室外部触点（`OtherUserScreen.kt`、`OtherUserList.kt`、`OtherUserSelectorComponent.kt`、`TagEditorDialog.kt`、`OtherUserSessionRepairDialog.kt`、`UserSettingsDialog.kt`、`ChaoxingHttpRequesterPool.kt`），确保依赖的 `DormCrypto.maskPhoneNumber` 与 `isFromDorm` 字段签名平稳衔接。
+
+### Batch 1：服务端 v2 瘦身重写与单元测试（`server/dorm-sync/`）
+- [x] 拆分为 `dorm_security.py`、`dorm_store.py`、`dorm_server.py` 三个零第三方依赖模块，实现 7 表 SQLite Schema 与全部 `/v2/*` 路由（`/v1/*` 返回 `410 UPGRADE_REQUIRED`）。
+- [x] 实现核心事务：建寝带批量预导入、免审批一步直进、审批单事务激活+密文落库、推荐导入审批、盲哈希 `phone_hash` 自动认领、群主踢人/转让/解散、邀请码限次/限时/撤回、全局房间配额与限流。
+- [x] 重写 `server/dorm-sync/test_dorm_server.py`，覆盖所有路由、鉴权越权矩阵、一步直进/审批直通、预导入与推荐认领、退群群主顺延、限流配额、畸形输入与 `/v1/*` 410 拦截。
+- [x] 更新 `server/dorm-sync/README.md`（补充 v2 架构说明、清空旧库切换步骤与多文件部署说明），运行 `D:\tools\venv\Scripts\python.exe -m unittest discover -s server/dorm-sync -p "test_*.py" -v` 确认全绿。
+
+### Batch 2：SuperLink 静态跳转页与构建配置（`web/dorm-join/` & Gradle/CI）
+- [x] 新增 `web/dorm-join/index.html`（零外链、纯本地解析 `#k=` 跳转 `starsign://dorm-join`、微信内置浏览器引导、一键复制兜底）、`web/dorm-join/.well-known/assetlinks.json.example` 与 `web/dorm-join/README.md`（Cloudflare Pages / R2 自定义域名 5 分钟部署指南）。
+- [x] 更新 `app/build.gradle`、`local.properties.example`、`.github/workflows/release-r2.yml`，接入可选 `dorm.superlinkBaseUrl` / `DORM_SUPERLINK_BASE_URL` 与 Manifest 占位符。
+
+### Batch 3：Android Proto 与 `data/dorm/` 核心层重写 + 单测
+- [x] 更新 `app/src/main/proto/datastore.proto`（清理 `DormLocalState` 废弃字段，新增 `membershipEpoch`、`syncedAccountPhones`、`syncedAccountVersions`）。
+- [x] 重写 `DormCrypto.kt`、`DormModels.kt`、`DormApiClient.kt`、`DormAccountSyncEngine.kt`、`DormRepository.kt`、`DormDiagnosticLog.kt`；新增 `DormAutoSyncCoordinator.kt` 并在 `DormRepositoryProvider.kt` 统一托管。
+- [x] 严格实现来源区分清理逻辑（`isFromDorm == true` 退群/离群清理；`isFromDorm == false` 原手动室友保留并仅摘除寝室托管标签）。
+- [x] 重写 `app/src/test/java/io/starsign/app/data/dorm/` 下全部单元测试（`DormCryptoTest`、`DormModelsTest`、`DormAccountSyncEngineTest`、`DormStateLogicTest`），运行定向测试与 `.\gradlew.bat :app:compileDebugKotlin` 验证通过。
+
+### Batch 4：Deep Link、无感同步挂接与 UI 层瘦身
+- [x] 配置 `AndroidManifest.xml`（`starsign://dorm-join` + 可选 HTTPS App Links），扩展 `AppExternalEvent.kt` 与 `StarSignApp.kt` 实现冷/热启动直达寝室预览弹窗。
+- [x] 在 `StarSignApp.kt`（前台恢复）、`DormScreen.kt`（进页/切回 + `PENDING` 轮询）与 `OtherUserSelectorComponent.kt`（选人前静默节流拉取）接入 `DormAutoSyncCoordinator`。
+- [x] 删除 `DormLobbySection.kt`，重构 `DormUiState.kt`、`DormViewModel.kt`、`DormLandingSection.kt`、`DormDashboardSection.kt`、`DormPendingSection.kt`、`DormDialogs.kt`、`DormScreen.kt`。
+- [x] 检查已有代签界面（`OtherUserScreen.kt`、`UserSettingsDialog.kt` 等）对 `isFromDorm` 与原手动账号的展示/删除提示一致性。
+
+### Batch 5：全量验证、模拟联调与上线准备
+- [x] 运行服务端全量单测 + Android `.\gradlew.bat :app:compileDebugKotlin` + `.\gradlew.bat :app:testDebugUnitTest --tests "io.starsign.app.data.dorm.*"`（日志统一输出至 `.temp/`）。
+- [x] 编写/更新 `.temp/` 下的端到端多角色模拟脚本，实测全流程：群主建寝并预导入 → 室友 A 点 SuperLink 一步直进 → 成员推荐本地室友 → 群主批准 → 本人后续扫码自动认领 → 改密码/人脸静默同步 → 退群保留原手动室友并清理寝室新导入账号。
+- [x] 检查 `git status` / `git diff` 确认无临时文件误提交，整理服务端清库重部署与 Cloudflare 静态跳转页上线操作清单。
+
+---
+
+## 六、二期寝室协作底座预留说明（本期不提前开发）
+- v2 将 **`dorm_members`（真实入群成员）** 与 **`dorm_accounts`（共享代签账号池）** 明确解耦，并将 `membership_epoch`、`dorm_events` 与 `DormAutoSyncCoordinator` 的纯 HTTP 静默拉取管线做成通用骨架；
+- 二期扩展“代签状态同步（谁已替全寝签到）”“寝室签到提醒/任务看板”时，只需在服务端新增 `dorm_sign_records` / `dorm_tasks` 表并挂载在 `(dorm_id, member_id)` 下，客户端复用同一套身份鉴权与 `DormAutoSyncCoordinator` 即可无痛迭代。

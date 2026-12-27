@@ -5,9 +5,9 @@ import io.starsign.app.logging.DiagnosticLogSanitizer
 import io.starsign.app.logging.DiagnosticLogger
 
 /**
- * 寝室端到端同步诊断日志辅助工具：
- * - 复用现有 DiagnosticLogger 一级分类（http / fetch / error），以 `dorm.*` 子分类上报；
- * - 严格脱敏：绝不记录服务端 IP/域名/端口、App Token、设备私钥、寝室密钥、邀请码/建寝码、明文手机号与密码。
+ * 寝室同步 v2 诊断日志辅助工具：
+ * - 复用 DiagnosticLogger 一级分类（http / fetch / error），以 `dorm.*` 子分类上报；
+ * - 严格脱敏：绝不记录服务端 IP/域名/端口、App Token、设备密钥、roomKey、邀请码、明文手机号与密码。
  */
 internal object DormDiagnosticLog {
     private val URL_PATTERN = Regex("""https?://[^\s,)"']+""", RegexOption.IGNORE_CASE)
@@ -18,19 +18,29 @@ internal object DormDiagnosticLog {
     fun normalizeApiPath(pathSegments: List<String>): String {
         if (pathSegments.isEmpty()) return "/"
         val normalized = pathSegments.toMutableList()
-        // /v1/dorms/{dormId}/...（排除 lobbies 与 invites 静态段）
-        if (normalized.size >= 3 &&
-            normalized[0] == "v1" &&
-            normalized[1] == "dorms" &&
-            normalized[2] != "lobbies" &&
-            normalized[2] != "invites"
-        ) {
-            normalized[2] = "{dormId}"
-            if (normalized.size >= 5 && (normalized[3] == "requests" || normalized[3] == "kicks")) {
-                normalized[4] = "{id}"
+        if (normalized.size >= 3 && normalized[0] == "v2" && normalized[1] == "dorms") {
+            when (normalized[2]) {
+                "invites" -> Unit
+                "requests" -> {
+                    if (normalized.size >= 4) normalized[3] = "{requestId}"
+                }
+
+                else -> {
+                    normalized[2] = "{dormId}"
+                    if (normalized.size >= 5) {
+                        when (normalized[3]) {
+                            "members" -> normalized[4] = "{memberId}"
+                            "accounts" -> if (normalized[4] != "self" && normalized[4] != "preimport") {
+                                normalized[4] = "{accountId}"
+                            }
+
+                            "nominations" -> normalized[4] = "{accountId}"
+                            "invites" -> normalized[4] = "{inviteId}"
+                            "requests" -> normalized[4] = "{requestId}"
+                        }
+                    }
+                }
             }
-        } else if (normalized.size >= 3 && normalized[0] == "v1" && normalized[1] == "requests") {
-            normalized[2] = "{requestId}"
         }
         return "/" + normalized.joinToString("/")
     }
@@ -98,8 +108,8 @@ internal object DormDiagnosticLog {
         val route = normalizeApiPath(pathSegments)
         if (throwable is DormApiException) {
             val isFirstTimeAuth = throwable.httpCode == 401 &&
-                throwable.errorCode == DormRules.ERROR_UNAUTHORIZED &&
-                route == "/v1/me/state"
+                throwable.errorCode == DormRules.ERROR_AUTH_FAILED &&
+                route == "/v2/me/state"
             val level = when {
                 isFirstTimeAuth -> DiagnosticLevel.INFO
                 throwable.httpCode >= 500 -> DiagnosticLevel.ERROR
@@ -140,13 +150,11 @@ internal object DormDiagnosticLog {
         message: String,
         level: DiagnosticLevel = DiagnosticLevel.INFO,
         dormId: String = "",
-        keyVersion: Int? = null,
         fields: Map<String, Any?> = emptyMap(),
         throwable: Throwable? = null
     ) {
-        val merged = LinkedHashMap<String, Any?>(fields.size + 5)
+        val merged = LinkedHashMap<String, Any?>(fields.size + 4)
         if (dormId.isNotBlank()) merged["dormId"] = dormId
-        if (keyVersion != null) merged["keyVersion"] = keyVersion
         merged.putAll(fields)
         if (throwable != null) {
             val root = rootCauseOf(throwable)
@@ -166,12 +174,10 @@ internal object DormDiagnosticLog {
         message: String,
         level: DiagnosticLevel = DiagnosticLevel.INFO,
         dormId: String = "",
-        keyVersion: Int? = null,
         fields: Map<String, Any?> = emptyMap()
     ) {
-        val merged = LinkedHashMap<String, Any?>(fields.size + 2)
+        val merged = LinkedHashMap<String, Any?>(fields.size + 1)
         if (dormId.isNotBlank()) merged["dormId"] = dormId
-        if (keyVersion != null) merged["keyVersion"] = keyVersion
         merged.putAll(fields)
         DiagnosticLogger.logFetch(
             subCategory = "dorm.sync",

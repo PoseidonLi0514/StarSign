@@ -14,172 +14,149 @@ import com.google.zxing.BarcodeFormat
 import com.google.zxing.EncodeHintType
 import com.google.zxing.qrcode.QRCodeWriter
 import com.google.zxing.qrcode.decoder.ErrorCorrectionLevel
-import io.starsign.app.data.dorm.DormApiException
-import io.starsign.app.data.dorm.DormInviteDto
+import io.starsign.app.data.dorm.CreatedDormInvite
+import io.starsign.app.data.dorm.DormAccountLocalSyncStatus
+import io.starsign.app.data.dorm.DormCandidateOtherUser
 import io.starsign.app.data.dorm.DormInvitePreviewResponse
 import io.starsign.app.data.dorm.DormMeStateResponse
 import io.starsign.app.data.dorm.DormMemberDto
-import io.starsign.app.data.dorm.DormMemberLocalSyncStatus
-import io.starsign.app.data.dorm.DormPendingJoinRequestDto
-import io.starsign.app.data.dorm.DormRefreshOutcome
 import io.starsign.app.data.dorm.DormRules
 import io.starsign.app.data.dorm.DormServerConfigStatus
+import io.starsign.app.data.dorm.DormSuperLink
 import io.starsign.app.data.dorm.DormSyncReport
-import io.starsign.app.datastore.ChaoxingFaceRecognitionImage
-import io.starsign.app.utilities.ChaoxingPredictableException
-import io.starsign.app.utilities.getThisOrCauseNetworkExceptionMessage
+import io.starsign.app.datastore.DormLocalState
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
-import java.util.Locale
 
-internal data class DormServerTimeAnchor(
+internal data class DormSelfFaceOption(
+    val objectId: String,
+    val label: String
+)
+
+internal data class DormClipboardInviteBanner(
+    val parsed: DormSuperLink.ParsedDormInvite,
+    val sourceHint: String
+)
+
+internal data class DormServerClockAnchor(
     val serverTimeMs: Long,
     val elapsedRealtimeMs: Long
-)
+) {
+    fun currentTimeMs(
+        elapsedRealtimeNowMs: Long = SystemClock.elapsedRealtime(),
+        fallbackWallClockMs: Long = System.currentTimeMillis()
+    ): Long {
+        if (serverTimeMs <= 0L) return fallbackWallClockMs
+        val delta = (elapsedRealtimeNowMs - elapsedRealtimeMs).coerceAtLeast(0L)
+        return serverTimeMs + delta
+    }
+}
+
+internal enum class LocalRoommatePickerMode {
+    PRE_IMPORT,
+    NOMINATE
+}
+
+internal sealed interface DormPendingConfirmAction {
+    data class KickMember(val dormId: String, val memberId: String) : DormPendingConfirmAction
+    data class DeleteUnclaimedAccount(val dormId: String, val accountId: String) : DormPendingConfirmAction
+    data class RejectJoinRequest(val dormId: String, val requestId: String) : DormPendingConfirmAction
+    data class RejectNomination(val dormId: String, val accountId: String) : DormPendingConfirmAction
+    data class LeaveDorm(val dormId: String) : DormPendingConfirmAction
+    data class DissolveDorm(val dormId: String) : DormPendingConfirmAction
+    data class CancelPendingRequest(val requestId: String) : DormPendingConfirmAction
+}
 
 internal sealed interface DormDialogState {
-    data object CreateLobby : DormDialogState
-    data object JoinLobbyByCode : DormDialogState
-    data object ScanInviteQr : DormDialogState
+    data object CreateDorm : DormDialogState
+    data class CreateInvite(val dormId: String, val defaultMaxUses: Int) : DormDialogState
+    data class ShowInviteQr(val created: CreatedDormInvite) : DormDialogState
     data object PasteInviteLink : DormDialogState
+    data object ScanInviteQr : DormDialogState
     data class PreviewInvite(
-        val dormId: String,
-        val inviteToken: String,
+        val parsed: DormSuperLink.ParsedDormInvite,
         val preview: DormInvitePreviewResponse
     ) : DormDialogState
-    data class ShowInviteQr(val invite: DormInviteDto) : DormDialogState
-    data class CreateInviteOptions(val dormId: String) : DormDialogState
-    data class ConfirmRejectJoinRequest(
+
+    data class SelectLocalRoommates(
         val dormId: String,
-        val request: DormPendingJoinRequestDto
+        val mode: LocalRoommatePickerMode
     ) : DormDialogState
-    data class ConfirmCancelLobby(
+
+    data class EditDormSettings(
         val dormId: String,
-        val dormName: String,
-        val isOwner: Boolean
+        val currentName: String,
+        val currentMaxMembers: Int,
+        val minAllowedMembers: Int
     ) : DormDialogState
-    data class ConfirmKickProposal(val dormId: String, val member: DormMemberDto) : DormDialogState
-    data class ConfirmLeaveDorm(val dormId: String, val dormName: String) : DormDialogState
-    data class PostLeaveSecurityTip(val removedCount: Int) : DormDialogState
-    data class EditMaxMembers(val dormId: String, val currentCount: Int, val currentMax: Int) : DormDialogState
+
+    data class TransferOwner(
+        val dormId: String,
+        val candidates: List<DormMemberDto>
+    ) : DormDialogState
+
+    data class ConfirmAction(
+        val title: String,
+        val message: String,
+        val confirmText: String,
+        val isDestructive: Boolean,
+        val action: DormPendingConfirmAction
+    ) : DormDialogState
 }
-
-/** 校验当前弹窗在最新服务端状态下是否仍有效，避免冲突刷新或状态切换后残留过期弹窗。 */
-internal fun DormDialogState.isValidFor(remoteState: DormMeStateResponse?): Boolean = when (this) {
-    DormDialogState.CreateLobby,
-    DormDialogState.JoinLobbyByCode,
-    DormDialogState.ScanInviteQr,
-    DormDialogState.PasteInviteLink,
-    is DormDialogState.PreviewInvite ->
-        remoteState == null || remoteState.status == DormRules.STATUS_NONE
-
-    is DormDialogState.ConfirmCancelLobby ->
-        remoteState?.status == DormRules.STATUS_LOBBY && remoteState.dorm?.dormId == dormId
-
-    is DormDialogState.CreateInviteOptions ->
-        remoteState?.status == DormRules.STATUS_ACTIVE && remoteState.dorm?.dormId == dormId
-
-    is DormDialogState.EditMaxMembers ->
-        remoteState?.status == DormRules.STATUS_ACTIVE && remoteState.dorm?.dormId == dormId
-
-    is DormDialogState.ConfirmLeaveDorm ->
-        remoteState?.status == DormRules.STATUS_ACTIVE && remoteState.dorm?.dormId == dormId
-
-    is DormDialogState.ShowInviteQr ->
-        remoteState?.status == DormRules.STATUS_ACTIVE && remoteState.dorm != null
-
-    is DormDialogState.ConfirmRejectJoinRequest ->
-        remoteState?.status == DormRules.STATUS_ACTIVE &&
-            remoteState.dorm?.dormId == dormId &&
-            remoteState.dorm.pendingJoinRequests.any { it.requestId == request.requestId }
-
-    is DormDialogState.ConfirmKickProposal ->
-        remoteState?.status == DormRules.STATUS_ACTIVE &&
-            remoteState.dorm?.dormId == dormId &&
-            remoteState.dorm.members.size > 2 &&
-            remoteState.dorm.members.any { it.memberId == member.memberId }
-
-    is DormDialogState.PostLeaveSecurityTip -> true
-}
-
-internal data class DormUiState(
-    val serverConfigStatus: DormServerConfigStatus = DormServerConfigStatus.UNCONFIGURED,
-    val isServerConfigured: Boolean = false,
-    val isLoading: Boolean = false,
-    val isActionBusy: Boolean = false,
-    val myMemberId: String = "",
-    val remoteState: DormMeStateResponse? = null,
-    val hasRoomKey: Boolean = false,
-    val needsKeyRotation: Boolean = false,
-    val syncReport: DormSyncReport? = null,
-    val isLocalProfileDirty: Boolean = false,
-    val isAccountMismatch: Boolean = false,
-    val memberSyncStatuses: Map<String, DormMemberLocalSyncStatus> = emptyMap(),
-    val lastErrorMessage: String? = null,
-    val dialog: DormDialogState? = null,
-    val serverTimeAnchor: DormServerTimeAnchor? = null,
-    val facePhotos: List<ChaoxingFaceRecognitionImage> = emptyList(),
-    val selectedFaceIds: Set<String> = emptySet(),
-    val isAttachFacePhotos: Boolean = true
-)
 
 internal sealed interface DormUiEvent {
     data class ShowSnackbar(val message: String, val isError: Boolean = false) : DormUiEvent
 }
 
-private val DORM_TIMESTAMP_FORMATTER: DateTimeFormatter =
-    DateTimeFormatter.ofPattern("MM-dd HH:mm", Locale.CHINA)
-
-/** 使用单调时钟锚点推算当前校准后的服务端时间，避免本机时钟偏移导致倒计时误判过期。 */
-internal fun computeCalibratedServerTimeMs(
-    anchor: DormServerTimeAnchor?,
-    elapsedRealtimeNowMs: Long,
-    fallbackWallClockMs: Long
-): Long {
-    if (anchor == null || anchor.serverTimeMs <= 0L) return fallbackWallClockMs
-    val deltaMs = (elapsedRealtimeNowMs - anchor.elapsedRealtimeMs).coerceAtLeast(0L)
-    return anchor.serverTimeMs + deltaMs
+internal data class DormUiState(
+    val isLoading: Boolean = true,
+    val isActionBusy: Boolean = false,
+    val serverConfigStatus: DormServerConfigStatus = DormServerConfigStatus.UNCONFIGURED,
+    val errorMessage: String? = null,
+    val myMemberId: String = "",
+    val hasRoomKey: Boolean = false,
+    val isAccountMismatch: Boolean = false,
+    val localDormState: DormLocalState = DormLocalState.getDefaultInstance(),
+    val remoteState: DormMeStateResponse? = null,
+    val serverClockAnchor: DormServerClockAnchor? = null,
+    val accountSyncStatuses: Map<String, DormAccountLocalSyncStatus> = emptyMap(),
+    val lastSyncReport: DormSyncReport? = null,
+    val availableSelfFaces: List<DormSelfFaceOption> = emptyList(),
+    val candidateLocalUsers: List<DormCandidateOtherUser> = emptyList(),
+    val clipboardInvite: DormClipboardInviteBanner? = null,
+    val dialog: DormDialogState? = null
+) {
+    val isServerConfigured: Boolean
+        get() = serverConfigStatus == DormServerConfigStatus.READY
 }
 
-/** 仅负责渲染倒计时的独立微组件：到期后自动退出协程循环，避免顶层页面每秒全量重组。 */
+/** 仅在倒计时显示节点内部每秒刷新，避免整页重组。 */
 @Composable
-internal fun DormCountdownScope(
+internal fun DormCountdownText(
     expiresAtMs: Long,
-    serverTimeAnchor: DormServerTimeAnchor?,
+    clockAnchor: DormServerClockAnchor?,
     onExpired: (() -> Unit)? = null,
-    content: @Composable (remainingText: String, isExpired: Boolean) -> Unit
+    content: @Composable (remainingLabel: String, isExpired: Boolean) -> Unit
 ) {
-    val latestAnchor by rememberUpdatedState(serverTimeAnchor)
+    val latestAnchor by rememberUpdatedState(clockAnchor)
     val latestOnExpired by rememberUpdatedState(onExpired)
-
-    var calibratedNowMs by remember(expiresAtMs) {
-        mutableLongStateOf(
-            computeCalibratedServerTimeMs(
-                anchor = latestAnchor,
-                elapsedRealtimeNowMs = SystemClock.elapsedRealtime(),
-                fallbackWallClockMs = System.currentTimeMillis()
-            )
-        )
+    var nowMs by remember(expiresAtMs) {
+        mutableLongStateOf(clockAnchor?.currentTimeMs() ?: System.currentTimeMillis())
     }
 
-    // 仅以 expiresAtMs 为 key，避免每次轮询更新 serverTimeAnchor 时重启协程并重复触发 onExpired
     LaunchedEffect(expiresAtMs) {
         if (expiresAtMs <= 0L) return@LaunchedEffect
-        var hasNotifiedExpired = false
+        var hasNotified = false
         while (true) {
-            val now = computeCalibratedServerTimeMs(
-                anchor = latestAnchor,
-                elapsedRealtimeNowMs = SystemClock.elapsedRealtime(),
-                fallbackWallClockMs = System.currentTimeMillis()
-            )
-            calibratedNowMs = now
-            if (now >= expiresAtMs) {
-                if (!hasNotifiedExpired) {
-                    hasNotifiedExpired = true
+            val current = latestAnchor?.currentTimeMs() ?: System.currentTimeMillis()
+            nowMs = current
+            if (current >= expiresAtMs) {
+                if (!hasNotified) {
+                    hasNotified = true
                     latestOnExpired?.invoke()
                 }
                 break
@@ -188,12 +165,11 @@ internal fun DormCountdownScope(
         }
     }
 
-    val isExpired = expiresAtMs > 0L && calibratedNowMs >= expiresAtMs
-    val countdown = formatRemainingCountdown(expiresAtMs, calibratedNowMs)
-    content(countdown, isExpired)
+    val isExpired = expiresAtMs > 0L && nowMs >= expiresAtMs
+    content(DormRules.formatRemainingTime(expiresAtMs, nowMs), isExpired)
 }
 
-/** 使用单次 IntArray + setPixels 批量写入二维码像素，避免 40 万次 JNI 单像素调用。 */
+/** 批量像素生成二维码 Bitmap，在 Default 调度器上执行不阻塞主线程。 */
 internal suspend fun generateDormQrBitmap(content: String, sizePx: Int = 640): Bitmap =
     withContext(Dispatchers.Default) {
         val matrix = QRCodeWriter().encode(
@@ -221,94 +197,10 @@ internal suspend fun generateDormQrBitmap(content: String, sizePx: Int = 640): B
         }
     }
 
-internal fun formatRemainingCountdown(expiresAtMs: Long, nowMs: Long): String {
-    val remainMs = (expiresAtMs - nowMs).coerceAtLeast(0L)
-    val remainSec = if (remainMs == 0L) 0L else (remainMs + 999L) / 1000L
-    val min = remainSec / 60L
-    val sec = remainSec % 60L
-    return "%02d:%02d".format(Locale.US, min, sec)
-}
+private val DORM_TIMESTAMP_FORMATTER: DateTimeFormatter =
+    DateTimeFormatter.ofPattern("MM-dd HH:mm").withZone(ZoneId.systemDefault())
 
 internal fun formatDormTimestamp(tsMs: Long): String {
     if (tsMs <= 0L) return ""
-    return runCatching {
-        DORM_TIMESTAMP_FORMATTER.format(
-            Instant.ofEpochMilli(tsMs).atZone(ZoneId.systemDefault())
-        )
-    }.getOrDefault("")
-}
-
-/** 过滤底层网络与异常堆栈细节，防止在 UI 错误卡片中暴露服务端 IP、端口或内部类名。 */
-internal fun Throwable.toDormDisplayMessage(fallback: String): String {
-    if (this is DormApiException) {
-        val msg = message
-        if (!msg.isNullOrBlank()) return msg
-    }
-    if (this is ChaoxingPredictableException) {
-        val msg = message
-        if (!msg.isNullOrBlank()) return msg
-    }
-    val networkMsg = getThisOrCauseNetworkExceptionMessage()
-    if (!networkMsg.isNullOrBlank()) {
-        return "$fallback：$networkMsg"
-    }
-    return fallback
-}
-
-/** 统一收敛刷新提示优先级：系统告警（退寝/拒审） > 成员增删摘要 > 常规操作 Toast。 */
-internal fun resolveDormNoticeBanner(
-    outcome: DormRefreshOutcome,
-    fallbackToast: String?
-): String? {
-    if (!outcome.noticeMessage.isNullOrBlank()) {
-        return outcome.noticeMessage
-    }
-    val syncSummary = outcome.syncReport
-        ?.takeIf { it.newlyImportedCount > 0 || it.removedCount > 0 }
-        ?.let { report ->
-            buildString {
-                if (report.newlyImportedCount > 0) append("新增同步 ${report.newlyImportedCount} 位室友")
-                if (report.removedCount > 0) {
-                    if (isNotEmpty()) append("，")
-                    append("清理 ${report.removedCount} 位已离寝室友")
-                }
-            }
-        }
-    return syncSummary ?: fallbackToast
-}
-
-/**
- * 统一协调人脸共享总开关与单图勾选状态，避免出现“总开关关闭却勾选了单图”或“总开关打开但 0 张选中”的状态矛盾。
- */
-internal fun resolveNextFaceSelection(
-    isCurrentAttach: Boolean,
-    currentSelectedIds: Set<String>,
-    allFaceIds: List<String>,
-    isMasterAttachTarget: Boolean? = null,
-    toggledFaceId: String? = null
-): Pair<Boolean, List<String>> {
-    val validAll = allFaceIds.distinct()
-    val validSet = validAll.toSet()
-
-    if (isMasterAttachTarget != null) {
-        return if (isMasterAttachTarget) {
-            val retained = currentSelectedIds.filter { it in validSet }
-            val nextSelected = if (retained.isNotEmpty()) retained else validAll
-            (nextSelected.isNotEmpty()) to nextSelected
-        } else {
-            false to emptyList()
-        }
-    }
-
-    if (toggledFaceId != null && toggledFaceId in validSet) {
-        val next = currentSelectedIds.filterTo(LinkedHashSet()) { it in validSet }
-        if (!next.remove(toggledFaceId)) {
-            next.add(toggledFaceId)
-        }
-        val nextList = validAll.filter { it in next }
-        return nextList.isNotEmpty() to nextList
-    }
-
-    val cleaned = validAll.filter { it in currentSelectedIds }
-    return (isCurrentAttach && cleaned.isNotEmpty()) to cleaned
+    return runCatching { DORM_TIMESTAMP_FORMATTER.format(Instant.ofEpochMilli(tsMs)) }.getOrDefault("")
 }

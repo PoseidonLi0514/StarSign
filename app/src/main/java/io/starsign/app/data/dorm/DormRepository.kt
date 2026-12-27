@@ -5,6 +5,7 @@ import androidx.datastore.core.DataStore
 import io.starsign.app.api.ChaoxingDeviceInfoHelper
 import io.starsign.app.api.ChaoxingFaceHelper
 import io.starsign.app.api.ChaoxingHttpClient
+import io.starsign.app.datastore.ChaoxingOtherUserSession
 import io.starsign.app.datastore.ChaoxingSignFakerDataStore
 import io.starsign.app.datastore.DormLocalState
 import io.starsign.app.logging.DiagnosticLevel
@@ -17,32 +18,57 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 
-internal data class DormRefreshOutcome(
-    val remoteState: DormMeStateResponse,
-    val myMemberId: String = "",
-    val hasRoomKey: Boolean = false,
-    val needsKeyRotation: Boolean = false,
-    val syncReport: DormSyncReport? = null,
-    val noticeMessage: String? = null,
-    val isLocalProfileDirty: Boolean = false,
-    val isAccountMismatch: Boolean = false,
-    val memberSyncStatuses: Map<String, DormMemberLocalSyncStatus> = emptyMap()
-)
-
-internal enum class DormMemberLocalSyncStatus {
+internal enum class DormAccountLocalSyncStatus {
     SELF,
     SYNCED,
-    WAITING_UPLOAD,
     KEY_UNAVAILABLE,
     DECRYPT_FAILED,
     LOGIN_FAILED
 }
 
+internal data class DormRefreshOutcome(
+    val remoteState: DormMeStateResponse? = null,
+    val isNotModified: Boolean = false,
+    val myMemberId: String = "",
+    val hasRoomKey: Boolean = false,
+    val syncReport: DormSyncReport? = null,
+    val noticeMessage: String? = null,
+    val isAccountMismatch: Boolean = false,
+    val accountSyncStatuses: Map<String, DormAccountLocalSyncStatus> = emptyMap()
+)
+
+internal data class CreatedDormInvite(
+    val inviteUrl: String,
+    val shareMessage: String,
+    val invite: DormActiveInviteDto,
+    val outcome: DormRefreshOutcome
+)
+
+internal data class DormBatchSubmitOutcome(
+    val primaryCount: Int,
+    val updatedCount: Int = 0,
+    val skippedCount: Int = 0,
+    val outcome: DormRefreshOutcome
+)
+
+internal data class DormLeaveOutcome(
+    val removedDormAccountsCount: Int,
+    val outcome: DormRefreshOutcome
+)
+
+internal data class DormCandidateOtherUser(
+    val phoneNumber: String,
+    val maskedPhone: String,
+    val displayName: String,
+    val faceCount: Int,
+    val isObsoleteSession: Boolean
+)
+
 /**
- * 寝室端到端同步核心仓库：
- * - 统一管理设备 E2EE 密钥身份、面对面建寝大厅、补录邀请与过半审批、离群密钥轮换与显式凭据更新；
- * - 严格遵守“改密/改人脸后由用户点一下确认再同步”，绝不静默上传更新后的敏感凭据；
- * - 密钥轮换时仅重传调用方本人密文，其余成员刷新获取到新密钥后自动重传未变更的本人密文。
+ * 寝室同步 v2 核心仓库：
+ * - 单群对称加密（AES-256-GCM + SuperLink `#k=`）+ 盲哈希 `phoneHash` 去重与自动认领；
+ * - 单群主制治理（建寝即 ACTIVE、批量预导入、成员推荐导入审批、一步直进/审批直通、踢人/转让/解散）；
+ * - 配合 `DormAutoSyncCoordinator` 支持 `?ifEpoch=` 304 轻量条件同步与本人凭据变更自动静默上报。
  */
 internal class DormRepository(
     private val context: Context,
@@ -61,21 +87,20 @@ internal class DormRepository(
     val isServerConfigured: Boolean
         get() = apiClient.isConfigured
 
+    val superlinkBaseUrl: String
+        get() = apiClient.superlinkBaseUrl
+
     suspend fun ensureLocalIdentity(): DormLocalState {
-        val currentSnapshot = dataStore.data.first()
-        val existing = currentSnapshot.dormState
-        val isIdentityComplete = existing.memberId.isNotBlank() &&
-            existing.authSecret.isNotBlank() &&
-            existing.ecPublicKeyB64.isNotBlank() &&
-            existing.ecPrivateKeyB64.isNotBlank()
+        val snapshot = dataStore.data.first()
+        val existing = snapshot.dormState
+        val isIdentityComplete = existing.memberId.isNotBlank() && existing.authSecret.isNotBlank()
         val shouldInitFacePrefNow = !existing.isFacePreferenceInitialized &&
-            currentSnapshot.loginSession.phoneNumber.isNotBlank()
+            snapshot.loginSession.phoneNumber.isNotBlank()
 
         if (isIdentityComplete && !shouldInitFacePrefNow) {
             return existing
         }
 
-        val generatedKeyPair = if (isIdentityComplete) null else DormCrypto.generateEcKeyPair()
         val generatedMemberId = if (isIdentityComplete) "" else DormCrypto.generateMemberId()
         val generatedSecret = if (isIdentityComplete) "" else DormCrypto.generateMemberIdentitySecret()
         var resolved = existing
@@ -83,8 +108,7 @@ internal class DormRepository(
             val updated = applyIdentityInitializationToStore(
                 current = current,
                 newMemberId = generatedMemberId,
-                newSecret = generatedSecret,
-                keyPair = generatedKeyPair
+                newSecret = generatedSecret
             )
             resolved = updated.dormState
             updated
@@ -113,936 +137,695 @@ internal class DormRepository(
             snapshot.loginSession.password.isNotBlank()
     }
 
-    suspend fun computeLocalProfileDirty(): Boolean {
+    /** 列出当前可用于“预导入”或“推荐导入”的本地手动室友（排除自己、已有寝室导入账号与已在池中的账号）。 */
+    suspend fun listCandidateOtherUsersForDorm(
+        existingAccounts: List<DormAccountDto> = emptyList(),
+        dormIdOverride: String? = null
+    ): List<DormCandidateOtherUser> {
         val snapshot = dataStore.data.first()
-        val dorm = snapshot.dormState
-        if (dorm.membershipStatus != DormRules.STATUS_ACTIVE || dorm.lastSyncedPayloadHash.isBlank()) return false
-        if (snapshot.loginSession.phoneNumber.isBlank() || snapshot.loginSession.password.isBlank()) return false
-        if (dorm.ownerPhoneNumber.isNotBlank() && dorm.ownerPhoneNumber != snapshot.loginSession.phoneNumber) {
-            return false
+        val dormState = snapshot.dormState
+        val effectiveDormId = dormIdOverride ?: dormState.dormId
+        val roomKey = if (dormState.roomKeyB64.isNotBlank() && effectiveDormId.isNotBlank()) {
+            runCatching { DormCrypto.decodeRoomKey(dormState.roomKeyB64) }.getOrNull()
+        } else {
+            null
         }
-        val currentPayload = buildOwnAccountPayload(snapshot)
-        return computePayloadHash(currentPayload) != dorm.lastSyncedPayloadHash
+        val existingHashes = existingAccounts.mapTo(HashSet()) { it.phoneHash.lowercase() }
+        return filterCandidateLocalOtherUsers(
+            snapshot = snapshot,
+            dormId = effectiveDormId,
+            roomKey = roomKey,
+            existingPhoneHashes = existingHashes
+        )
     }
 
-    /** 拉取最新寝室状态并按当前状态执行解包、自动密钥轮换、首传/密钥升级重传或账号池去重同步。 */
-    suspend fun refreshAndSync(): DormRefreshOutcome {
+    /** 轻量条件拉取入口（优先携带 ifEpoch 触发 304 短路），供 DormAutoSyncCoordinator 后台静默调用。 */
+    suspend fun syncIfChanged(): DormRefreshOutcome = refreshAndSync(forceFull = false)
+
+    /** 刷新寝室状态并执行本地账号池解密、去重同步或退寝清理。 */
+    suspend fun refreshAndSync(forceFull: Boolean = true): DormRefreshOutcome {
         val identity = ensureLocalIdentity()
         val auth = identity.toAuth()
-        val profile = buildIdentityProfile(identity)
+        val shouldUseConditionalEpoch = !forceFull &&
+            identity.membershipStatus == DormRules.STATUS_ACTIVE &&
+            identity.membershipEpoch > 0L &&
+            identity.dormId.isNotBlank() &&
+            identity.roomKeyB64.isNotBlank()
 
-        val remoteState = runCatching {
-            apiClient.getMyState(auth)
+        val fetchResult = runCatching {
+            apiClient.getMyState(
+                auth = auth,
+                ifEpoch = if (shouldUseConditionalEpoch) identity.membershipEpoch else null,
+                ifDormId = if (shouldUseConditionalEpoch) identity.dormId else null
+            )
         }.recoverCatching { err ->
             if (err is CancellationException) throw err
-            // 仅在设备身份未注册（UNAUTHORIZED）时自动注册，避免 INVALID_APP_TOKEN 触发无意义重试
-            if (err is DormApiException && err.httpCode == 401 && err.errorCode == DormRules.ERROR_UNAUTHORIZED) {
-                apiClient.registerIdentity(auth, profile)
+            if (err is DormApiException && err.httpCode == 401 && err.errorCode == DormRules.ERROR_AUTH_FAILED) {
+                val profile = buildIdentityProfile()
+                DormStateFetchResult.Full(apiClient.registerIdentity(auth, profile))
             } else {
                 throw err
             }
         }.getOrThrow()
 
-        return handleRemoteState(remoteState, identity)
+        return when (fetchResult) {
+            is DormStateFetchResult.NotModified -> {
+                val snapshot = dataStore.data.first()
+                val isMismatch = isMainAccountMismatched(
+                    dormOwnerPhone = snapshot.dormState.ownerPhoneNumber,
+                    currentPhone = snapshot.loginSession.phoneNumber
+                )
+                // 即使远端无变更，也检查本机凭据是否已变动并静默补传
+                val uploadedState = if (!isMismatch) uploadSelfAccountIfDirtyInternal() else null
+                if (uploadedState != null) {
+                    processRemoteState(identity, uploadedState)
+                } else {
+                    DormRefreshOutcome(
+                        remoteState = null,
+                        isNotModified = true,
+                        myMemberId = identity.memberId,
+                        hasRoomKey = identity.roomKeyB64.isNotBlank(),
+                        isAccountMismatch = isMismatch
+                    )
+                }
+            }
+
+            is DormStateFetchResult.Full -> processRemoteState(identity, fetchResult.state)
+        }
     }
 
-    suspend fun createLobby(
+    /** 当本机主账号密码、人脸选择或设备信息发生变化且处于 ACTIVE 无账号错配状态时，静默加密上传。 */
+    suspend fun uploadSelfAccountIfDirty(): Boolean = uploadSelfAccountIfDirtyInternal() != null
+
+    /** 创建寝室（立即 ACTIVE），一次提交群主本人加密账号及可选首批预导入本地室友。 */
+    suspend fun createDormWithPreImports(
         dormName: String,
-        maxMembers: Int,
-        ttlMinutes: Int
+        maxMembers: Int = DormRules.DEFAULT_MAX_MEMBERS,
+        preImportPhones: List<String> = emptyList()
     ): DormRefreshOutcome {
-        val loginPhone = requireLoggedInMainAccount()
-        val identity = ensureLocalIdentity()
-        val profile = buildIdentityProfile(identity)
-        val remote = apiClient.createLobby(
-            identity.toAuth(),
-            CreateLobbyRequest(
-                dormName = dormName.trim(),
-                maxMembers = maxMembers,
-                ttlMinutes = ttlMinutes,
-                displayName = profile.displayName,
-                maskedPhone = profile.maskedPhone,
-                publicKeyB64 = profile.publicKeyB64
-            )
-        )
-        bindOwnerPhoneNumber(loginPhone)
-        return handleRemoteState(remote, identity)
-    }
-
-    suspend fun joinLobby(lobbyCode: String): DormRefreshOutcome {
-        val loginPhone = requireLoggedInMainAccount()
-        val identity = ensureLocalIdentity()
-        val profile = buildIdentityProfile(identity)
-        val remote = apiClient.joinLobby(
-            identity.toAuth(),
-            JoinLobbyRequest(
-                lobbyCode = lobbyCode.trim(),
-                displayName = profile.displayName,
-                maskedPhone = profile.maskedPhone,
-                publicKeyB64 = profile.publicKeyB64
-            )
-        )
-        bindOwnerPhoneNumber(loginPhone)
-        return handleRemoteState(remote, identity)
-    }
-
-    suspend fun kickLobbyMember(dormId: String, targetMemberId: String): DormRefreshOutcome {
-        val identity = ensureLocalIdentity()
-        val remote = apiClient.lobbyKick(identity.toAuth(), dormId, targetMemberId)
-        return handleRemoteState(remote, identity)
-    }
-
-    suspend fun leaveOrCancelLobby(dormId: String): DormRefreshOutcome {
-        val identity = ensureLocalIdentity()
-        val remote = apiClient.leaveOrCancelLobby(identity.toAuth(), dormId)
-        // 若与房主封口建寝并发导致返回 ACTIVE，绝不自动上传当前账号密码，交由用户显式确认或退出
-        val outcome = handleRemoteState(remote, identity, isAllowAutoUpload = false)
-        return if (outcome.remoteState.status == DormRules.STATUS_ACTIVE && outcome.noticeMessage.isNullOrBlank()) {
-            outcome.copy(
-                noticeMessage = "发起人已抢先确认建寝，本次未自动上传你的学习通账号；如需同步请手动确认，或直接退出寝室。"
-            )
-        } else {
-            outcome
+        val cleanName = dormName.trim()
+        checkPredictable(cleanName.isNotEmpty() && cleanName.length <= 32) { "寝室名称长度须在 1~32 字之间" }
+        checkPredictable(maxMembers in DormRules.MIN_MAX_MEMBERS..DormRules.MAX_MAX_MEMBERS) {
+            "寝室人数上限须在 ${DormRules.MIN_MAX_MEMBERS}~${DormRules.MAX_MAX_MEMBERS} 人之间"
         }
-    }
 
-    /** 发起人核对大厅名单后生成寝室对称密钥，逐人公钥信封封装并绑定公钥映射封口建寝。 */
-    suspend fun sealLobby(
-        dormId: String,
-        expectedMembers: List<DormMemberDto>,
-        isAttachFacePhotos: Boolean,
-        selectedFaceObjectIds: List<String>
-    ): DormRefreshOutcome {
-        requireLoggedInMainAccount()
-        val preSnapshot = dataStore.data.first()
-        val boundOwnerPhone = preSnapshot.dormState.ownerPhoneNumber
-        val loginPhone = preSnapshot.loginSession.phoneNumber
-        checkPredictable(boundOwnerPhone.isBlank() || boundOwnerPhone == loginPhone) {
-            "当前登录的学习通账号与创建大厅时绑定的账号不一致，请切换回原账号后再确认建寝"
-        }
-        updateFacePreference(isAttachFacePhotos, selectedFaceObjectIds)
+        val myPhone = requireLoggedInMainAccount()
         val identity = ensureLocalIdentity()
         val snapshot = dataStore.data.first()
-        val ownPayload = buildOwnAccountPayload(snapshot)
-        val payloadJson = json.encodeToString(ownPayload)
-        val roomKey = DormCrypto.generateRoomKey()
 
-        val envelopes = LinkedHashMap<String, DormKeyEnvelopeUpload>(expectedMembers.size)
-        val expectedPublicKeys = LinkedHashMap<String, String>(expectedMembers.size)
-        expectedMembers.forEach { member ->
-            checkPredictable(member.publicKeyB64.isNotBlank()) { "成员 ${member.displayName} 缺少加密公钥" }
-            val wrapped = DormCrypto.wrapRoomKeyForRecipient(
-                roomKey = roomKey,
-                recipientPublicKeyB64 = member.publicKeyB64,
-                dormId = dormId,
-                recipientMemberId = member.memberId,
-                keyVersion = 1
-            )
-            envelopes[member.memberId] = wrapped.toUpload()
-            expectedPublicKeys[member.memberId] = member.publicKeyB64
-        }
-        val encryptedOwn = DormCrypto.encryptPayload(
+        val dormId = DormCrypto.generateDormId()
+        val roomKey = DormCrypto.generateRoomKey()
+        val roomKeyB64Url = DormCrypto.encodeRoomKey(roomKey)
+
+        val ownPayload = buildOwnAccountPayload(snapshot)
+        val ownUpload = encryptAccountUpload(roomKey, dormId, ownPayload)
+        val ownHash = computePayloadHash(ownPayload)
+
+        val preImports = buildPreImportUploads(
+            snapshot = snapshot,
+            phones = preImportPhones,
             roomKey = roomKey,
-            plaintextJson = payloadJson,
             dormId = dormId,
-            memberId = identity.memberId,
-            keyVersion = 1
+            myPhone = myPhone
         )
-        val remote = apiClient.sealLobby(
-            identity.toAuth(),
-            dormId,
-            SealLobbyRequest(
-                expectedMemberIds = expectedMembers.map { it.memberId },
-                expectedMemberPublicKeys = expectedPublicKeys,
-                keyEnvelopes = envelopes,
-                creatorPayload = DormPayloadUpload(
-                    ivB64 = encryptedOwn.ivB64,
-                    ciphertextB64 = encryptedOwn.ciphertextB64,
-                    hasFacePhotos = ownPayload.faceObjectIds.isNotEmpty()
-                )
+        checkPredictable(1 + preImports.size <= maxMembers) {
+            "群主与预导入室友总数（${1 + preImports.size}）不能超过人数上限（$maxMembers）"
+        }
+
+        val state = apiClient.createDorm(
+            auth = identity.toAuth(),
+            body = CreateDormRequest(
+                dormId = dormId,
+                dormName = cleanName,
+                maxMembers = maxMembers,
+                displayName = ownUpload.displayName,
+                maskedPhone = ownUpload.maskedPhone,
+                selfAccount = ownUpload,
+                preImportAccounts = preImports
             )
         )
-        persistOwnSyncedPayloadMetadata(
-            ownerPhoneNumber = ownPayload.phoneNumber,
-            payloadHash = computePayloadHash(ownPayload),
-            roomKey = roomKey,
-            keyVersion = 1
+
+        persistDormJoinSecrets(
+            dormId = dormId,
+            dormName = cleanName,
+            roomKeyB64Url = roomKeyB64Url,
+            ownerPhoneNumber = myPhone,
+            lastSyncedPayloadHash = ownHash,
+            membershipStatus = DormRules.STATUS_ACTIVE,
+            role = DormRules.ROLE_OWNER,
+            maxMembers = maxMembers,
+            membershipEpoch = state.dorm?.membershipEpoch ?: 1L
         )
         DormDiagnosticLog.logAction(
-            message = "寝室封口建寝成功",
+            message = "创建寝室成功（含 ${preImports.size} 位预导入室友）",
+            dormId = dormId,
+            fields = mapOf("maxMembers" to maxMembers, "preImportCount" to preImports.size)
+        )
+        return processRemoteState(ensureLocalIdentity(), state)
+    }
+
+    /** 群主批量预导入本地已有室友（立即生效）。 */
+    suspend fun preImportOtherUsers(
+        dormId: String,
+        phones: List<String>
+    ): DormBatchSubmitOutcome {
+        checkPredictable(phones.isNotEmpty()) { "请至少选择一位本地室友" }
+        val myPhone = requireLoggedInMainAccount()
+        val identity = ensureLocalIdentity()
+        val snapshot = dataStore.data.first()
+        val roomKey = requireLocalRoomKey(snapshot.dormState)
+        val uploads = buildPreImportUploads(snapshot, phones, roomKey, dormId, myPhone)
+        checkPredictable(uploads.isNotEmpty()) { "所选本地室友均缺少有效密码或不可导入" }
+
+        val response = apiClient.preImportAccounts(identity.toAuth(), dormId, uploads)
+        DormDiagnosticLog.logAction(
+            message = "群主批量预导入室友完成",
             dormId = dormId,
             fields = mapOf(
-                "memberCount" to expectedMembers.size,
-                "hasFacePhotos" to ownPayload.faceObjectIds.isNotEmpty()
+                "imported" to response.importedCount,
+                "updated" to response.updatedCount,
+                "skipped" to response.skippedCount
             )
         )
-        return handleRemoteState(remote, identity)
+        val outcome = processRemoteState(identity, response.state)
+        return DormBatchSubmitOutcome(
+            primaryCount = response.importedCount,
+            updatedCount = response.updatedCount,
+            skippedCount = response.skippedCount,
+            outcome = outcome
+        )
     }
 
-    suspend fun createInvite(dormId: String, ttlMinutes: Int): DormInviteDto {
-        val identity = ensureLocalIdentity()
-        return apiClient.createInvite(identity.toAuth(), dormId, ttlMinutes)
-    }
-
-    suspend fun revokeInvites(dormId: String): DormRefreshOutcome {
-        val identity = ensureLocalIdentity()
-        val remote = apiClient.revokeInvites(identity.toAuth(), dormId)
-        return handleRemoteState(remote, identity)
-    }
-
-    suspend fun previewInvite(dormId: String, inviteToken: String): DormInvitePreviewResponse =
-        apiClient.previewInvite(dormId, inviteToken)
-
-    suspend fun applyInvite(
+    /** 普通成员从本地手动室友列表推荐导入账号（需群主审批）。 */
+    suspend fun nominateOtherUsers(
         dormId: String,
-        inviteToken: String,
-        isAttachFacePhotos: Boolean,
-        selectedFaceObjectIds: List<String>
-    ): DormRefreshOutcome {
-        val loginPhone = requireLoggedInMainAccount()
-        updateFacePreference(isAttachFacePhotos, selectedFaceObjectIds)
+        phones: List<String>
+    ): DormBatchSubmitOutcome {
+        checkPredictable(phones.isNotEmpty()) { "请至少选择一位本地室友" }
+        val myPhone = requireLoggedInMainAccount()
         val identity = ensureLocalIdentity()
-        val profile = buildIdentityProfile(identity)
-        val remote = apiClient.applyInvite(
-            identity.toAuth(),
-            InviteTokenRequest(
-                dormId = dormId,
-                inviteToken = inviteToken,
-                displayName = profile.displayName,
-                maskedPhone = profile.maskedPhone,
-                publicKeyB64 = profile.publicKeyB64
+        val snapshot = dataStore.data.first()
+        val roomKey = requireLocalRoomKey(snapshot.dormState)
+        val uploads = buildPreImportUploads(snapshot, phones, roomKey, dormId, myPhone)
+        checkPredictable(uploads.isNotEmpty()) { "所选本地室友均缺少有效密码或不可推荐" }
+
+        val response = apiClient.submitNominations(identity.toAuth(), dormId, uploads)
+        DormDiagnosticLog.logAction(
+            message = "成员提交推荐导入室友申请",
+            dormId = dormId,
+            fields = mapOf("submitted" to response.submittedCount, "skipped" to response.skippedCount)
+        )
+        val outcome = processRemoteState(identity, response.state)
+        return DormBatchSubmitOutcome(
+            primaryCount = response.submittedCount,
+            skippedCount = response.skippedCount,
+            outcome = outcome
+        )
+    }
+
+    suspend fun decideNomination(
+        dormId: String,
+        accountId: String,
+        isApprove: Boolean
+    ): DormRefreshOutcome {
+        val identity = ensureLocalIdentity()
+        val decision = if (isApprove) DormRules.DECISION_APPROVE else DormRules.DECISION_REJECT
+        val state = apiClient.decideNomination(identity.toAuth(), dormId, accountId, decision)
+        DormDiagnosticLog.logAction(
+            message = if (isApprove) "群主同意推荐导入" else "群主拒绝推荐导入",
+            dormId = dormId
+        )
+        return processRemoteState(identity, state)
+    }
+
+    suspend fun deleteUnclaimedAccount(dormId: String, accountId: String): DormRefreshOutcome {
+        val identity = ensureLocalIdentity()
+        val state = apiClient.deleteUnclaimedAccount(identity.toAuth(), dormId, accountId)
+        DormDiagnosticLog.logAction(message = "群主移除未认领托管账号", dormId = dormId)
+        return processRemoteState(identity, state)
+    }
+
+    /** 群主生成邀请码并在本地拼装含 `#k=` 的 SuperLink 与分享文案（roomKey 不上传服务器）。 */
+    suspend fun createInvite(
+        dormId: String,
+        ttlMinutes: Int = DormRules.DEFAULT_INVITE_TTL_MINUTES,
+        maxUses: Int? = null,
+        requiresApproval: Boolean = false
+    ): CreatedDormInvite {
+        val identity = ensureLocalIdentity()
+        val snapshot = dataStore.data.first()
+        val roomKeyB64Url = DormCrypto.encodeRoomKey(requireLocalRoomKey(snapshot.dormState))
+
+        val res = apiClient.createInvite(
+            auth = identity.toAuth(),
+            dormId = dormId,
+            body = CreateInviteRequest(
+                ttlMinutes = ttlMinutes,
+                maxUses = maxUses,
+                requiresApproval = requiresApproval
             )
         )
-        bindOwnerPhoneNumber(loginPhone)
-        return handleRemoteState(remote, identity)
+        val dormName = res.state.dorm?.dormName ?: snapshot.dormState.dormName
+        val inviteUrl = DormSuperLink.buildInviteUrl(
+            dormId = dormId,
+            inviteCode = res.inviteCode,
+            roomKeyB64Url = roomKeyB64Url,
+            superlinkBaseUrl = apiClient.superlinkBaseUrl
+        )
+        val shareMessage = DormSuperLink.buildShareMessage(
+            dormName = dormName,
+            inviteUrl = inviteUrl,
+            requiresApproval = res.invite.requiresApproval
+        )
+        DormDiagnosticLog.logAction(
+            message = "群主生成 SuperLink 邀请码",
+            dormId = dormId,
+            fields = mapOf("ttlMinutes" to ttlMinutes, "requiresApproval" to requiresApproval)
+        )
+        return CreatedDormInvite(
+            inviteUrl = inviteUrl,
+            shareMessage = shareMessage,
+            invite = res.invite,
+            outcome = processRemoteState(identity, res.state)
+        )
+    }
+
+    suspend fun revokeInvite(dormId: String, inviteId: String): DormRefreshOutcome {
+        val identity = ensureLocalIdentity()
+        val state = apiClient.revokeInvite(identity.toAuth(), dormId, inviteId)
+        DormDiagnosticLog.logAction(message = "群主作废邀请链接", dormId = dormId)
+        return processRemoteState(identity, state)
+    }
+
+    suspend fun previewInvite(parsed: DormSuperLink.ParsedDormInvite): DormInvitePreviewResponse =
+        apiClient.previewInvite(dormId = parsed.dormId, inviteCode = parsed.inviteCode)
+
+    /** 统一入群入口：利用链接中的 `#k=` 加密本人账号一步提交（免审批直进 ACTIVE，需审批落入 PENDING）。 */
+    suspend fun joinByInvite(parsed: DormSuperLink.ParsedDormInvite): DormRefreshOutcome {
+        val myPhone = requireLoggedInMainAccount()
+        val identity = ensureLocalIdentity()
+        val snapshot = dataStore.data.first()
+        val roomKey = DormCrypto.decodeRoomKey(parsed.roomKeyB64Url)
+        val canonicalKey = DormCrypto.encodeRoomKey(roomKey)
+
+        val ownPayload = buildOwnAccountPayload(snapshot)
+        val ownUpload = encryptAccountUpload(roomKey, parsed.dormId, ownPayload)
+        val ownHash = computePayloadHash(ownPayload)
+
+        val state = apiClient.joinByInvite(
+            auth = identity.toAuth(),
+            body = JoinByInviteRequest(
+                dormId = parsed.dormId,
+                inviteCode = parsed.inviteCode,
+                displayName = ownUpload.displayName,
+                maskedPhone = ownUpload.maskedPhone,
+                account = ownUpload
+            )
+        )
+
+        persistDormJoinSecrets(
+            dormId = parsed.dormId,
+            dormName = state.dorm?.dormName ?: state.pendingRequest?.dormName.orEmpty(),
+            roomKeyB64Url = canonicalKey,
+            ownerPhoneNumber = myPhone,
+            lastSyncedPayloadHash = ownHash,
+            membershipStatus = state.status,
+            role = state.dorm?.myRole ?: DormRules.ROLE_MEMBER,
+            maxMembers = state.dorm?.maxMembers ?: DormRules.DEFAULT_MAX_MEMBERS,
+            membershipEpoch = state.dorm?.membershipEpoch ?: 0L,
+            pendingRequestId = state.pendingRequest?.requestId.orEmpty()
+        )
+        DormDiagnosticLog.logAction(
+            message = "通过 SuperLink 提交入寝完成",
+            dormId = parsed.dormId,
+            fields = mapOf("resultStatus" to state.status)
+        )
+        return processRemoteState(ensureLocalIdentity(), state)
+    }
+
+    suspend fun decideJoinRequest(
+        dormId: String,
+        requestId: String,
+        isApprove: Boolean
+    ): DormRefreshOutcome {
+        val identity = ensureLocalIdentity()
+        val decision = if (isApprove) DormRules.DECISION_APPROVE else DormRules.DECISION_REJECT
+        val state = apiClient.decideJoinRequest(identity.toAuth(), dormId, requestId, decision)
+        DormDiagnosticLog.logAction(
+            message = if (isApprove) "群主同意入群申请" else "群主拒绝入群申请",
+            dormId = dormId
+        )
+        return processRemoteState(identity, state)
     }
 
     suspend fun cancelJoinRequest(requestId: String): DormRefreshOutcome {
         val identity = ensureLocalIdentity()
-        val remote = apiClient.cancelJoinRequest(identity.toAuth(), requestId)
-        return handleRemoteState(remote, identity)
+        val state = apiClient.cancelJoinRequest(identity.toAuth(), requestId)
+        clearNonActiveDormFields()
+        DormDiagnosticLog.logAction(message = "申请人取消入群申请")
+        return processRemoteState(identity, state)
     }
 
-    /** 对入寝申请投票：同意时使用当前寝室密钥包裹给申请人公钥，拒绝时一票拦停。 */
-    suspend fun voteJoinRequest(
+    suspend fun updateSettings(
         dormId: String,
-        request: DormPendingJoinRequestDto,
-        isApprove: Boolean
+        dormName: String? = null,
+        maxMembers: Int? = null,
+        isLocked: Boolean? = null
     ): DormRefreshOutcome {
         val identity = ensureLocalIdentity()
-        val body = if (isApprove) {
-            val local = dataStore.data.first().dormState
-            checkPredictable(local.dormId == dormId && local.roomKeyB64.isNotBlank() && local.keyVersion > 0) {
-                "本地尚未获取到寝室密钥，请先刷新同步后再审批"
-            }
-            val roomKey = DormCrypto.decodeRoomKey(local.roomKeyB64)
-            val wrapped = DormCrypto.wrapRoomKeyForRecipient(
-                roomKey = roomKey,
-                recipientPublicKeyB64 = request.publicKeyB64,
-                dormId = dormId,
-                recipientMemberId = request.applicantMemberId,
-                keyVersion = local.keyVersion
+        val state = apiClient.updateSettings(
+            auth = identity.toAuth(),
+            dormId = dormId,
+            body = UpdateDormSettingsRequest(
+                dormName = dormName?.trim()?.takeIf { it.isNotEmpty() },
+                maxMembers = maxMembers,
+                isLocked = isLocked
             )
-            VoteJoinRequestBody(
-                decision = DormRules.DECISION_APPROVE,
-                keyVersion = local.keyVersion,
-                keyEnvelope = wrapped.toUpload()
-            )
-        } else {
-            VoteJoinRequestBody(decision = DormRules.DECISION_REJECT)
-        }
-        val remote = apiClient.voteJoinRequest(identity.toAuth(), dormId, request.requestId, body)
-        return handleRemoteState(remote, identity)
+        )
+        DormDiagnosticLog.logAction(message = "群主更新寝室设置", dormId = dormId)
+        return processRemoteState(identity, state)
     }
 
-    /** 用户手动点击确认后，将最新的学习通密码、设备信息与人脸共享清单加密同步到寝室。 */
-    suspend fun syncMyUpdatedAccount(
-        isAttachFacePhotos: Boolean,
-        selectedFaceObjectIds: List<String>
-    ): DormRefreshOutcome {
-        requireLoggedInMainAccount()
-        val preSnapshot = dataStore.data.first()
-        val preLocal = preSnapshot.dormState
-        checkPredictable(preLocal.membershipStatus == DormRules.STATUS_ACTIVE && preLocal.dormId.isNotBlank()) {
-            "当前未加入有效寝室"
-        }
-        checkPredictable(
-            preLocal.ownerPhoneNumber.isBlank() || preLocal.ownerPhoneNumber == preSnapshot.loginSession.phoneNumber
-        ) {
-            "当前登录的学习通账号与入寝绑定账号不一致，请切换回原账号后再同步"
-        }
-        updateFacePreference(isAttachFacePhotos, selectedFaceObjectIds)
+    suspend fun transferOwner(dormId: String, targetMemberId: String): DormRefreshOutcome {
         val identity = ensureLocalIdentity()
-        val snapshot = dataStore.data.first()
-        val local = snapshot.dormState
-        checkPredictable(local.membershipStatus == DormRules.STATUS_ACTIVE && local.dormId.isNotBlank()) {
-            "当前未加入有效寝室"
+        val state = apiClient.transferOwner(identity.toAuth(), dormId, targetMemberId)
+        DormDiagnosticLog.logAction(message = "群主转让寝室管理权", dormId = dormId)
+        return processRemoteState(identity, state)
+    }
+
+    suspend fun kickMember(dormId: String, targetMemberId: String): DormRefreshOutcome {
+        val identity = ensureLocalIdentity()
+        val state = apiClient.kickMember(identity.toAuth(), dormId, targetMemberId)
+        DormDiagnosticLog.logAction(message = "群主移出寝室成员", dormId = dormId)
+        return processRemoteState(identity, state)
+    }
+
+    suspend fun leaveDorm(dormId: String): DormLeaveOutcome {
+        val identity = ensureLocalIdentity()
+        val state = apiClient.leaveDorm(identity.toAuth(), dormId)
+        // 服务端已退寝后本地清理不可被页面销毁打断，按来源区分仅清理 isFromDorm == true
+        val removed = withContext(NonCancellable) {
+            syncEngine.cleanupAfterDormExit(dormId)
         }
-        checkPredictable(local.roomKeyB64.isNotBlank() && local.keyVersion > 0) {
-            "本地寝室密钥尚未就绪，请先刷新"
-        }
-        val ownPayload = buildOwnAccountPayload(snapshot)
-        val roomKey = DormCrypto.decodeRoomKey(local.roomKeyB64)
-        val encrypted = DormCrypto.encryptPayload(
-            roomKey = roomKey,
-            plaintextJson = json.encodeToString(ownPayload),
-            dormId = local.dormId,
-            memberId = identity.memberId,
-            keyVersion = local.keyVersion
-        )
-        val remote = apiClient.upsertPayload(
-            identity.toAuth(),
-            local.dormId,
-            UpsertPayloadRequest(
-                keyVersion = local.keyVersion,
-                payload = DormPayloadUpload(
-                    ivB64 = encrypted.ivB64,
-                    ciphertextB64 = encrypted.ciphertextB64,
-                    hasFacePhotos = ownPayload.faceObjectIds.isNotEmpty()
-                ),
-                isManualUpdate = true
-            )
-        )
-        persistOwnSyncedPayloadMetadata(
-            ownerPhoneNumber = ownPayload.phoneNumber,
-            payloadHash = computePayloadHash(ownPayload),
-            roomKey = roomKey,
-            keyVersion = local.keyVersion
-        )
         DormDiagnosticLog.logAction(
-            message = "手动同步更新本人寝室账号成功",
-            dormId = local.dormId,
-            fields = mapOf(
-                "keyVersion" to local.keyVersion,
-                "hasFacePhotos" to ownPayload.faceObjectIds.isNotEmpty()
-            )
+            message = "主动退出寝室并完成来源区分清理",
+            dormId = dormId,
+            fields = mapOf("removedDormAccounts" to removed)
         )
-        return handleRemoteState(remote, identity)
-    }
-
-    suspend fun updateDormSettings(
-        dormId: String,
-        isLocked: Boolean? = null,
-        maxMembers: Int? = null
-    ): DormRefreshOutcome {
-        val identity = ensureLocalIdentity()
-        val remote = apiClient.updateSettings(
-            identity.toAuth(),
-            dormId,
-            UpdateDormSettingsRequest(isLocked = isLocked, maxMembers = maxMembers)
-        )
-        return handleRemoteState(remote, identity)
-    }
-
-    /** 主动退出寝室并按选法 A 彻底清理本地所有寝室同步账号（受 NonCancellable 保护防中断残留）。 */
-    suspend fun leaveDorm(dormId: String): Pair<DormRefreshOutcome, Int> {
-        val identity = ensureLocalIdentity()
-        val remote = apiClient.leaveDorm(identity.toAuth(), dormId)
-        return withContext(NonCancellable) {
-            val removedCount = syncEngine.cleanupAfterDormExit(dormId)
-            DormDiagnosticLog.logAction(
-                message = "主动退出寝室并清理本地同步账号完成",
-                dormId = dormId,
-                fields = mapOf("removedCount" to removedCount)
-            )
-            val outcome = handleRemoteState(remote, identity, isSkipAutoExitNotice = true)
-            outcome to removedCount
-        }
-    }
-
-    suspend fun createKickProposal(
-        dormId: String,
-        targetMemberId: String,
-        reason: String
-    ): DormRefreshOutcome {
-        val identity = ensureLocalIdentity()
-        val remote = apiClient.createKickProposal(identity.toAuth(), dormId, targetMemberId, reason)
-        return handleRemoteState(remote, identity)
-    }
-
-    suspend fun voteKickProposal(
-        dormId: String,
-        proposalId: String,
-        isApprove: Boolean
-    ): DormRefreshOutcome {
-        val identity = ensureLocalIdentity()
-        val remote = apiClient.voteKickProposal(
-            identity.toAuth(),
-            dormId,
-            proposalId,
-            if (isApprove) DormRules.DECISION_APPROVE else DormRules.DECISION_REJECT
-        )
-        return handleRemoteState(remote, identity)
-    }
-
-    // ---------- 内部状态机收敛 ----------
-
-    private suspend fun handleRemoteState(
-        initialState: DormMeStateResponse,
-        identity: DormLocalState,
-        isSkipAutoExitNotice: Boolean = false,
-        isAllowAutoUpload: Boolean = true
-    ): DormRefreshOutcome {
-        var state = initialState
-        val localBefore = dataStore.data.first().dormState
-
-        if (state.status == DormRules.STATUS_NONE) {
-            val isPreviouslyActive = localBefore.membershipStatus == DormRules.STATUS_ACTIVE ||
-                localBefore.syncedPhoneNumbersCount > 0 ||
-                localBefore.syncedMemberPhonesCount > 0
-            val notice = withContext(NonCancellable) {
-                if (isPreviouslyActive && !isSkipAutoExitNotice) {
-                    val removed = syncEngine.cleanupAfterDormExit(localBefore.dormId)
-                    DormDiagnosticLog.logAction(
-                        message = "检测到已离开原寝室，自动清理本地同步账号",
-                        level = DiagnosticLevel.WARN,
-                        dormId = localBefore.dormId,
-                        fields = mapOf("removedCount" to removed)
-                    )
-                    "你已不在原寝室中，已自动清理本地 $removed 个寝室同步账号。如有安全顾虑，建议修改一次学习通密码。"
-                } else {
-                    clearNonActiveDormFields()
-                    state.recentRejected?.let { rejected ->
-                        DormDiagnosticLog.logAction(
-                            message = "入寝申请已被室友拒绝",
-                            level = DiagnosticLevel.WARN,
-                            dormId = rejected.dormId
-                        )
-                        "加入「${rejected.dormName}」的申请已被室友标记为不认识并拒绝"
-                    }
-                }
-            }
-            return DormRefreshOutcome(
+        return DormLeaveOutcome(
+            removedDormAccountsCount = removed,
+            outcome = DormRefreshOutcome(
                 remoteState = state,
                 myMemberId = identity.memberId,
-                noticeMessage = notice
+                hasRoomKey = false
             )
-        }
-
-        if (state.status == DormRules.STATUS_LOBBY && state.dorm != null) {
-            val dorm = state.dorm
-            dataStore.updateData { current ->
-                current.toBuilder().setDormState(
-                    current.dormState.toBuilder()
-                        .setDormId(dorm.dormId)
-                        .setDormName(dorm.dormName)
-                        .setMembershipStatus(DormRules.STATUS_LOBBY)
-                        .setLobbyCode(dorm.lobbyCode.orEmpty())
-                        .setLobbyExpiresAtMs(dorm.lobbyExpiresAtMs ?: 0L)
-                        .setMaxMembers(dorm.maxMembers)
-                        .setRole(dorm.myRole)
-                        .build()
-                ).build()
-            }
-            return DormRefreshOutcome(
-                remoteState = state,
-                myMemberId = identity.memberId
-            )
-        }
-
-        if (state.status == DormRules.STATUS_PENDING && state.pendingRequest != null) {
-            val pending = state.pendingRequest
-            dataStore.updateData { current ->
-                current.toBuilder().setDormState(
-                    current.dormState.toBuilder()
-                        .setDormId(pending.dormId)
-                        .setDormName(pending.dormName)
-                        .setMembershipStatus(DormRules.STATUS_PENDING)
-                        .setPendingRequestId(pending.requestId)
-                        .setLobbyCode("")
-                        .setLobbyExpiresAtMs(0L)
-                        .build()
-                ).build()
-            }
-            return DormRefreshOutcome(
-                remoteState = state,
-                myMemberId = identity.memberId
-            )
-        }
-
-        // ACTIVE 状态收敛
-        var dorm = state.dorm ?: return DormRefreshOutcome(
-            remoteState = state,
-            myMemberId = identity.memberId
-        )
-        val snapshot = dataStore.data.first()
-        val currentLoginPhone = snapshot.loginSession.phoneNumber
-        val myRemoteMemberBefore = dorm.members.firstOrNull { it.memberId == identity.memberId }
-        val isMaskedPhoneMismatch = localBefore.ownerPhoneNumber.isBlank() &&
-            currentLoginPhone.isNotBlank() &&
-            myRemoteMemberBefore != null &&
-            myRemoteMemberBefore.maskedPhone.isNotBlank() &&
-            DormCrypto.maskPhoneNumber(currentLoginPhone) != myRemoteMemberBefore.maskedPhone
-        val isAccountMismatch = isMaskedPhoneMismatch || (
-            localBefore.ownerPhoneNumber.isNotBlank() &&
-                currentLoginPhone.isNotBlank() &&
-                localBefore.ownerPhoneNumber != currentLoginPhone
-            )
-        val isAccountReady = currentLoginPhone.isNotBlank() && snapshot.loginSession.password.isNotBlank()
-        if (isAccountMismatch) {
-            DormDiagnosticLog.logSync(
-                message = "当前登录主账号与寝室绑定账号不一致，已暂停自动上传",
-                level = DiagnosticLevel.WARN,
-                dormId = dorm.dormId,
-                keyVersion = dorm.keyVersion,
-                fields = mapOf("isMaskedPhoneMismatch" to isMaskedPhoneMismatch)
-            )
-        }
-
-        // 1) 解包当前版本的寝室对称密钥
-        var roomKey = resolveOrUnwrapRoomKey(dorm, identity)
-
-        // 2) 若有成员退出/被移出，自动执行离群密钥轮换（不依赖旧密钥，仅重传本人未变更密文，不代写他人）
-        if (dorm.needsKeyRotation && dorm.keyVersion > 0) {
-            val rotatedState = tryRotateRoomKey(
-                dorm = dorm,
-                identity = identity,
-                isAccountMismatch = isAccountMismatch,
-                isAccountReady = isAccountReady
-            )
-            if (rotatedState != null) {
-                // 并发被移出导致 409 回查返回 NONE/非 ACTIVE 时，走正常离寝清理分支，绝不回落到旧 dorm
-                if (rotatedState.status != DormRules.STATUS_ACTIVE || rotatedState.dorm == null) {
-                    return handleRemoteState(
-                        initialState = rotatedState,
-                        identity = identity,
-                        isSkipAutoExitNotice = isSkipAutoExitNotice,
-                        isAllowAutoUpload = isAllowAutoUpload
-                    )
-                }
-                state = rotatedState
-                dorm = rotatedState.dorm
-                roomKey = resolveOrUnwrapRoomKey(dorm, identity)
-            }
-        }
-
-        // 3) 首次正式加入寝室（服务端无本人密文）或密钥轮换后本人密文版本落后且本地未改动时，自动上传本人密文
-        //    若本地密码/人脸已修改（脏标）或本次禁止自动上传（如退大厅竞态封口），严格等待用户手动确认
-        val myRemoteMember = dorm.members.firstOrNull { it.memberId == identity.memberId }
-        val isMyPayloadMissing = myRemoteMember != null && myRemoteMember.payload == null
-        val isMyPayloadStaleKeyVersion = myRemoteMember?.payload != null &&
-            myRemoteMember.payload.keyVersion != dorm.keyVersion
-        if (isAllowAutoUpload &&
-            roomKey != null &&
-            !isAccountMismatch &&
-            isAccountReady &&
-            (isMyPayloadMissing || isMyPayloadStaleKeyVersion)
-        ) {
-            val latestSnapshot = dataStore.data.first()
-            val ownPayload = buildOwnAccountPayload(latestSnapshot)
-            val ownHash = computePayloadHash(ownPayload)
-            val isUnchangedSinceLastSync = latestSnapshot.dormState.lastSyncedPayloadHash.isNotBlank() &&
-                latestSnapshot.dormState.lastSyncedPayloadHash == ownHash
-            if (isMyPayloadMissing || isUnchangedSinceLastSync) {
-                val encrypted = DormCrypto.encryptPayload(
-                    roomKey = roomKey,
-                    plaintextJson = json.encodeToString(ownPayload),
-                    dormId = dorm.dormId,
-                    memberId = identity.memberId,
-                    keyVersion = dorm.keyVersion
-                )
-                val uploadResult = runCatching {
-                    apiClient.upsertPayload(
-                        identity.toAuth(),
-                        dorm.dormId,
-                        UpsertPayloadRequest(
-                            keyVersion = dorm.keyVersion,
-                            payload = DormPayloadUpload(
-                                ivB64 = encrypted.ivB64,
-                                ciphertextB64 = encrypted.ciphertextB64,
-                                hasFacePhotos = ownPayload.faceObjectIds.isNotEmpty()
-                            ),
-                            isManualUpdate = false
-                        )
-                    )
-                }.onFailure { throwable ->
-                    if (throwable is CancellationException) throw throwable
-                    DormDiagnosticLog.logSync(
-                        message = "自动上传/重传本人寝室密文失败",
-                        level = DiagnosticLevel.WARN,
-                        dormId = dorm.dormId,
-                        keyVersion = dorm.keyVersion,
-                        fields = mapOf(
-                            "isFirstUpload" to isMyPayloadMissing,
-                            "reason" to DormDiagnosticLog.sanitizeDormErrorReason(throwable)
-                        )
-                    )
-                }
-                val uploadedState = uploadResult.getOrNull()
-                if (uploadedState != null && uploadedState.status == DormRules.STATUS_ACTIVE && uploadedState.dorm != null) {
-                    state = uploadedState
-                    dorm = uploadedState.dorm
-                    persistOwnSyncedPayloadMetadata(
-                        ownerPhoneNumber = ownPayload.phoneNumber,
-                        payloadHash = ownHash,
-                        roomKey = roomKey,
-                        keyVersion = dorm.keyVersion
-                    )
-                    DormDiagnosticLog.logSync(
-                        message = if (isMyPayloadMissing) "首次自动上传本人寝室密文成功" else "密钥升级后自动重传本人密文成功",
-                        dormId = dorm.dormId,
-                        keyVersion = dorm.keyVersion,
-                        fields = mapOf("hasFacePhotos" to ownPayload.faceObjectIds.isNotEmpty())
-                    )
-                }
-            }
-        }
-
-        // 保存最新寝室元信息（finalKey == null 时清空失效缓存，绝不将旧密钥绑定到新 keyVersion）
-        val finalKey = roomKey
-        val finalMyRemoteMember = dorm.members.firstOrNull { it.memberId == identity.memberId }
-        dataStore.updateData { current ->
-            val updatedDormState = applyActiveDormMetadataToLocalState(
-                current = current.dormState,
-                dorm = dorm,
-                resolvedRoomKey = finalKey,
-                currentLoginPhone = currentLoginPhone,
-                myRemoteMaskedPhone = finalMyRemoteMember?.maskedPhone.orEmpty()
-            )
-            current.toBuilder().setDormState(updatedDormState).build()
-        }
-
-        // 4) 解密其他室友账号并落盘去重同步
-        val otherActiveMemberIds = dorm.members
-            .filter { it.memberId != identity.memberId }
-            .mapTo(HashSet()) { it.memberId }
-        var syncReport: DormSyncReport? = null
-        val memberStatuses = LinkedHashMap<String, DormMemberLocalSyncStatus>()
-
-        if (finalKey != null) {
-            val decryptedRoommates = ArrayList<DormDecryptedRoommate>()
-            val decryptFailures = ArrayList<DormMemberSyncFailure>()
-            var hasUnresolvedActiveMembers = false
-
-            dorm.members.forEach { member ->
-                if (member.memberId == identity.memberId) {
-                    memberStatuses[member.memberId] = DormMemberLocalSyncStatus.SELF
-                    return@forEach
-                }
-                val enc = member.payload
-                if (enc == null || enc.keyVersion != dorm.keyVersion) {
-                    memberStatuses[member.memberId] = DormMemberLocalSyncStatus.WAITING_UPLOAD
-                    hasUnresolvedActiveMembers = true
-                    return@forEach
-                }
-                val decryptResult = runCatching {
-                    val plaintext = DormCrypto.decryptPayload(
-                        roomKey = finalKey,
-                        ivB64 = enc.ivB64,
-                        ciphertextB64 = enc.ciphertextB64,
-                        dormId = dorm.dormId,
-                        memberId = member.memberId,
-                        keyVersion = enc.keyVersion
-                    )
-                    json.decodeFromString<DormAccountPayload>(plaintext)
-                }
-                val decrypted = decryptResult.getOrNull()
-                if (decrypted != null) {
-                    decryptedRoommates.add(
-                        DormDecryptedRoommate(
-                            memberId = member.memberId,
-                            displayName = member.displayName,
-                            expectedMaskedPhone = member.maskedPhone,
-                            payloadVersion = enc.payloadVersion,
-                            payload = decrypted
-                        )
-                    )
-                } else {
-                    hasUnresolvedActiveMembers = true
-                    memberStatuses[member.memberId] = DormMemberLocalSyncStatus.DECRYPT_FAILED
-                    DormDiagnosticLog.logCrypto(
-                        message = "室友账号密文解密失败",
-                        level = DiagnosticLevel.ERROR,
-                        dormId = dorm.dormId,
-                        keyVersion = enc.keyVersion,
-                        fields = mapOf(
-                            "targetMemberId" to member.memberId,
-                            "maskedName" to DormDiagnosticLog.maskName(member.displayName)
-                        ),
-                        throwable = decryptResult.exceptionOrNull()
-                    )
-                    decryptFailures.add(
-                        DormMemberSyncFailure(
-                            memberId = member.memberId,
-                            displayName = member.displayName,
-                            message = "账号密文解密失败，请等待室友刷新重传"
-                        )
-                    )
-                }
-            }
-
-            val engineReport = syncEngine.syncRoommates(
-                dormId = dorm.dormId,
-                dormName = dorm.dormName,
-                myPhoneNumber = currentLoginPhone,
-                activeMemberIds = otherActiveMemberIds,
-                roommates = decryptedRoommates,
-                hasUnresolvedActiveMembers = hasUnresolvedActiveMembers
-            )
-            val engineFailedIds = engineReport.failedMembers.mapTo(HashSet()) { it.memberId }
-            decryptedRoommates.forEach { rm ->
-                memberStatuses[rm.memberId] = if (rm.memberId in engineFailedIds) {
-                    DormMemberLocalSyncStatus.LOGIN_FAILED
-                } else {
-                    DormMemberLocalSyncStatus.SYNCED
-                }
-            }
-            val mergedFailures = decryptFailures + engineReport.failedMembers
-            syncReport = engineReport.copy(
-                failedMembers = mergedFailures
-            )
-            if (engineReport.newlyImportedCount > 0 || engineReport.removedCount > 0 || mergedFailures.isNotEmpty()) {
-                DormDiagnosticLog.logSync(
-                    message = "寝室账号池同步完成 (同步=${engineReport.syncedCount}, 新增=${engineReport.newlyImportedCount}, 清理=${engineReport.removedCount}, 失败=${mergedFailures.size})",
-                    level = if (mergedFailures.isNotEmpty()) DiagnosticLevel.WARN else DiagnosticLevel.INFO,
-                    dormId = dorm.dormId,
-                    keyVersion = dorm.keyVersion,
-                    fields = mapOf(
-                        "memberCount" to dorm.members.size,
-                        "syncedCount" to engineReport.syncedCount,
-                        "newlyImportedCount" to engineReport.newlyImportedCount,
-                        "removedCount" to engineReport.removedCount,
-                        "failedCount" to mergedFailures.size,
-                        "waitingUploadCount" to memberStatuses.values.count { it == DormMemberLocalSyncStatus.WAITING_UPLOAD }
-                    )
-                )
-            }
-        } else {
-            // 本机暂未拿到当前版本寝室密钥：准确标记为 KEY_UNAVAILABLE，并照常清理已离群室友
-            dorm.members.forEach { member ->
-                memberStatuses[member.memberId] = when {
-                    member.memberId == identity.memberId -> DormMemberLocalSyncStatus.SELF
-                    member.payload == null -> DormMemberLocalSyncStatus.WAITING_UPLOAD
-                    else -> DormMemberLocalSyncStatus.KEY_UNAVAILABLE
-                }
-            }
-            val removed = syncEngine.removeDepartedMembersOnly(dorm.dormId, otherActiveMemberIds)
-            if (removed > 0) {
-                syncReport = DormSyncReport(removedCount = removed)
-            }
-            DormDiagnosticLog.logSync(
-                message = "本机暂未获取到当前版本寝室密钥 (KEY_UNAVAILABLE)",
-                level = DiagnosticLevel.WARN,
-                dormId = dorm.dormId,
-                keyVersion = dorm.keyVersion,
-                fields = mapOf(
-                    "memberCount" to dorm.members.size,
-                    "hasEnvelope" to (dorm.myKeyEnvelope != null),
-                    "envelopeKeyVersion" to (dorm.myKeyEnvelope?.keyVersion ?: 0),
-                    "removedCount" to removed
-                )
-            )
-        }
-
-        val needsManualUpload = finalMyRemoteMember != null &&
-            (finalMyRemoteMember.payload == null || finalMyRemoteMember.payload.keyVersion != dorm.keyVersion)
-        val isDirty = !isAccountMismatch && isAccountReady && (computeLocalProfileDirty() || needsManualUpload)
-        return DormRefreshOutcome(
-            remoteState = state,
-            myMemberId = identity.memberId,
-            hasRoomKey = finalKey != null,
-            needsKeyRotation = dorm.needsKeyRotation,
-            syncReport = syncReport,
-            isLocalProfileDirty = isDirty,
-            isAccountMismatch = isAccountMismatch,
-            memberSyncStatuses = memberStatuses
         )
     }
 
-    private suspend fun resolveOrUnwrapRoomKey(
-        dorm: DormSnapshotDto,
-        identity: DormLocalState
-    ): ByteArray? {
-        val local = dataStore.data.first().dormState
-        if (local.dormId == dorm.dormId &&
-            local.keyVersion == dorm.keyVersion &&
-            local.keyVersion > 0 &&
-            local.roomKeyB64.isNotBlank()
-        ) {
-            // 若本地缓存的密钥损坏，不要提前返回 null，继续尝试用服务端信封重新解包恢复
-            val cachedResult = runCatching { DormCrypto.decodeRoomKey(local.roomKeyB64) }
-            cachedResult.getOrNull()?.let { return it }
-            DormDiagnosticLog.logCrypto(
-                message = "本地缓存寝室密钥解码异常，尝试用服务端信封恢复",
-                level = DiagnosticLevel.WARN,
-                dormId = dorm.dormId,
-                keyVersion = dorm.keyVersion,
-                throwable = cachedResult.exceptionOrNull()
-            )
+    suspend fun dissolveDorm(dormId: String): DormLeaveOutcome {
+        val identity = ensureLocalIdentity()
+        val state = apiClient.dissolveDorm(identity.toAuth(), dormId)
+        val removed = withContext(NonCancellable) {
+            syncEngine.cleanupAfterDormExit(dormId)
         }
-        val envelope = dorm.myKeyEnvelope ?: return null
-        if (envelope.keyVersion != dorm.keyVersion) return null
-        val unwrapResult = runCatching {
-            DormCrypto.unwrapRoomKey(
-                envelope = DormCrypto.WrappedKeyEnvelope(
-                    ephemeralPublicKeyB64 = envelope.ephemeralPublicKeyB64,
-                    ivB64 = envelope.ivB64,
-                    ciphertextB64 = envelope.ciphertextB64
-                ),
-                recipientPrivateKeyB64 = identity.ecPrivateKeyB64,
-                dormId = dorm.dormId,
-                recipientMemberId = identity.memberId,
-                keyVersion = envelope.keyVersion
+        DormDiagnosticLog.logAction(
+            message = "群主解散寝室并完成本地清理",
+            dormId = dormId,
+            fields = mapOf("removedDormAccounts" to removed)
+        )
+        return DormLeaveOutcome(
+            removedDormAccountsCount = removed,
+            outcome = DormRefreshOutcome(
+                remoteState = state,
+                myMemberId = identity.memberId,
+                hasRoomKey = false
             )
-        }
-        unwrapResult.exceptionOrNull()?.let { err ->
-            DormDiagnosticLog.logCrypto(
-                message = "服务端寝室密钥信封解包失败",
-                level = DiagnosticLevel.ERROR,
-                dormId = dorm.dormId,
-                keyVersion = envelope.keyVersion,
-                fields = mapOf("senderMemberId" to envelope.senderMemberId),
-                throwable = err
-            )
-        }
-        return unwrapResult.getOrNull()
+        )
     }
 
-    private suspend fun tryRotateRoomKey(
-        dorm: DormSnapshotDto,
+    // ====================== 内部状态收敛与加解密 ======================
+
+    private suspend fun processRemoteState(
         identity: DormLocalState,
-        isAccountMismatch: Boolean,
-        isAccountReady: Boolean
-    ): DormMeStateResponse? {
-        val newVersion = dorm.keyVersion + 1
-        val newRoomKey = DormCrypto.generateRoomKey()
+        remoteState: DormMeStateResponse
+    ): DormRefreshOutcome {
+        val snapshot = dataStore.data.first()
+        val localDorm = snapshot.dormState
+        val loginPhone = snapshot.loginSession.phoneNumber
 
-        val newEnvelopes = LinkedHashMap<String, DormKeyEnvelopeUpload>(dorm.members.size)
-        for (member in dorm.members) {
-            if (member.publicKeyB64.isBlank()) {
-                DormDiagnosticLog.logCrypto(
-                    message = "密钥轮换中止：成员缺少公钥",
-                    level = DiagnosticLevel.WARN,
-                    dormId = dorm.dormId,
-                    keyVersion = dorm.keyVersion,
-                    fields = mapOf("targetMemberId" to member.memberId)
-                )
-                return null
-            }
-            val wrapResult = runCatching {
-                DormCrypto.wrapRoomKeyForRecipient(
-                    roomKey = newRoomKey,
-                    recipientPublicKeyB64 = member.publicKeyB64,
-                    dormId = dorm.dormId,
-                    recipientMemberId = member.memberId,
-                    keyVersion = newVersion
-                )
-            }
-            val wrapped = wrapResult.getOrNull()
-            if (wrapped == null) {
-                DormDiagnosticLog.logCrypto(
-                    message = "密钥轮换中止：成员密钥信封封装失败",
-                    level = DiagnosticLevel.WARN,
-                    dormId = dorm.dormId,
-                    keyVersion = newVersion,
-                    fields = mapOf("targetMemberId" to member.memberId),
-                    throwable = wrapResult.exceptionOrNull()
-                )
-                return null
-            }
-            newEnvelopes[member.memberId] = wrapped.toUpload()
-        }
+        return when (remoteState.status) {
+            DormRules.STATUS_ACTIVE -> processActiveState(identity, localDorm, loginPhone, remoteState)
 
-        // 安全策略：密钥轮换仅重传调用方本人且未改动过的账号密文，绝不代写其他室友密文
-        val reencryptedPayloads = LinkedHashMap<String, DormPayloadUpload>()
-        var reencryptedOwnMeta: Pair<String, String>? = null
-        if (!isAccountMismatch && isAccountReady) {
-            val latestSnapshot = dataStore.data.first()
-            val ownPayload = buildOwnAccountPayload(latestSnapshot)
-            val ownHash = computePayloadHash(ownPayload)
-            val isUnchanged = latestSnapshot.dormState.lastSyncedPayloadHash.isNotBlank() &&
-                latestSnapshot.dormState.lastSyncedPayloadHash == ownHash
-            val hasOwnPayloadOnServer = dorm.members.firstOrNull { it.memberId == identity.memberId }?.payload != null
-            if (!hasOwnPayloadOnServer || isUnchanged) {
-                val reenc = DormCrypto.encryptPayload(
-                    roomKey = newRoomKey,
-                    plaintextJson = json.encodeToString(ownPayload),
-                    dormId = dorm.dormId,
-                    memberId = identity.memberId,
-                    keyVersion = newVersion
-                )
-                reencryptedPayloads[identity.memberId] = DormPayloadUpload(
-                    ivB64 = reenc.ivB64,
-                    ciphertextB64 = reenc.ciphertextB64,
-                    hasFacePhotos = ownPayload.faceObjectIds.isNotEmpty()
-                )
-                reencryptedOwnMeta = ownPayload.phoneNumber to ownHash
-            }
-        }
-
-        val rotateResult = runCatching {
-            val rotated = apiClient.rotateRoomKey(
-                identity.toAuth(),
-                dorm.dormId,
-                RotateKeyRequestBody(
-                    expectedKeyVersion = dorm.keyVersion,
-                    expectedMemberIds = dorm.members.map { it.memberId },
-                    keyEnvelopes = newEnvelopes,
-                    reencryptedPayloads = reencryptedPayloads
-                )
-            )
-            if (reencryptedOwnMeta != null) {
-                persistOwnSyncedPayloadMetadata(
-                    ownerPhoneNumber = reencryptedOwnMeta.first,
-                    payloadHash = reencryptedOwnMeta.second,
-                    roomKey = newRoomKey,
-                    keyVersion = newVersion
-                )
-            } else {
+            DormRules.STATUS_PENDING -> {
+                val pending = remoteState.pendingRequest
                 dataStore.updateData { current ->
-                    current.toBuilder().setDormState(
-                        current.dormState.toBuilder()
-                            .setKeyVersion(newVersion)
-                            .setRoomKeyB64(DormCrypto.encodeRoomKey(newRoomKey))
-                            .build()
-                    ).build()
+                    val nextDorm = current.dormState.toBuilder()
+                        .setMembershipStatus(DormRules.STATUS_PENDING)
+                        .setDormId(pending?.dormId.orEmpty())
+                        .setDormName(pending?.dormName.orEmpty())
+                        .setPendingRequestId(pending?.requestId.orEmpty())
+                        .build()
+                    current.toBuilder().setDormState(nextDorm).build()
+                }
+                DormRefreshOutcome(
+                    remoteState = remoteState,
+                    myMemberId = identity.memberId,
+                    hasRoomKey = localDorm.roomKeyB64.isNotBlank()
+                )
+            }
+
+            else -> {
+                val previousDormId = localDorm.dormId
+                val wasActive = localDorm.membershipStatus == DormRules.STATUS_ACTIVE
+                var removedCount = 0
+                if (previousDormId.isNotBlank() || wasActive) {
+                    removedCount = withContext(NonCancellable) {
+                        syncEngine.cleanupAfterDormExit(previousDormId)
+                    }
+                } else if (localDorm.membershipStatus != DormRules.STATUS_NONE || localDorm.pendingRequestId.isNotBlank()) {
+                    clearNonActiveDormFields()
+                }
+                val notice = remoteState.recentNotice?.message?.takeIf { it.isNotBlank() }
+                    ?: if (wasActive) {
+                        if (removedCount > 0) {
+                            "你已不在寝室中，已清理 $removedCount 个寝室导入账号（原手动添加账号已保留）"
+                        } else {
+                            "你已不在寝室中（原手动添加账号已保留）"
+                        }
+                    } else {
+                        null
+                    }
+                DormRefreshOutcome(
+                    remoteState = remoteState,
+                    myMemberId = identity.memberId,
+                    hasRoomKey = false,
+                    noticeMessage = notice
+                )
+            }
+        }
+    }
+
+    private suspend fun processActiveState(
+        identity: DormLocalState,
+        localDorm: DormLocalState,
+        loginPhone: String,
+        remoteState: DormMeStateResponse
+    ): DormRefreshOutcome {
+        val dorm = remoteState.dorm
+            ?: return DormRefreshOutcome(remoteState = remoteState, myMemberId = identity.memberId)
+
+        val isMismatch = isMainAccountMismatched(localDorm.ownerPhoneNumber, loginPhone)
+        val roomKey = if (localDorm.roomKeyB64.isNotBlank()) {
+            runCatching { DormCrypto.decodeRoomKey(localDorm.roomKeyB64) }.getOrNull()
+        } else {
+            null
+        }
+
+        // 先落库寝室元信息与最新 membershipEpoch
+        dataStore.updateData { current ->
+            val nextDorm = current.dormState.toBuilder()
+                .setDormId(dorm.dormId)
+                .setDormName(dorm.dormName)
+                .setMembershipStatus(DormRules.STATUS_ACTIVE)
+                .setRole(dorm.myRole)
+                .setMaxMembers(dorm.maxMembers)
+                .setIsLocked(dorm.isLocked)
+                .setMembershipEpoch(dorm.membershipEpoch)
+                .setPendingRequestId("")
+                .apply {
+                    if (ownerPhoneNumber.isBlank() && loginPhone.isNotBlank()) {
+                        setOwnerPhoneNumber(loginPhone)
+                    }
+                }
+                .build()
+            current.toBuilder().setDormState(nextDorm).build()
+        }
+
+        if (roomKey == null) {
+            val statuses = LinkedHashMap<String, DormAccountLocalSyncStatus>()
+            remoteState.accounts.forEach { acc ->
+                statuses[acc.accountId] = if (acc.ownerMemberId == identity.memberId) {
+                    DormAccountLocalSyncStatus.SELF
+                } else {
+                    DormAccountLocalSyncStatus.KEY_UNAVAILABLE
                 }
             }
             DormDiagnosticLog.logCrypto(
-                message = "自动完成离群密钥轮换 (v${dorm.keyVersion} -> v$newVersion)",
-                dormId = dorm.dormId,
-                keyVersion = newVersion,
-                fields = mapOf(
-                    "fromKeyVersion" to dorm.keyVersion,
-                    "memberCount" to dorm.members.size,
-                    "isReencryptedSelf" to (reencryptedOwnMeta != null)
-                )
+                message = "本地缺少寝室对称密钥，无法解密账号池",
+                level = DiagnosticLevel.WARN,
+                dormId = dorm.dormId
             )
-            rotated
-        }.recoverCatching { err ->
-            if (err is CancellationException) throw err
-            // 并发情况下其他室友抢先完成轮换，重新拉取最新状态即可
-            if (err is DormApiException && err.httpCode == 409) {
-                DormDiagnosticLog.logCrypto(
-                    message = "密钥轮换遇并发 409 [${err.errorCode}]，回查最新状态",
+            return DormRefreshOutcome(
+                remoteState = remoteState,
+                myMemberId = identity.memberId,
+                hasRoomKey = false,
+                isAccountMismatch = isMismatch,
+                accountSyncStatuses = statuses,
+                noticeMessage = "本机缺少寝室加密密钥，请让群主重新发送邀请链接或退寝后重进"
+            )
+        }
+
+        val myPhoneHash = if (loginPhone.isNotBlank()) {
+            DormCrypto.computePhoneHash(roomKey, dorm.dormId, loginPhone)
+        } else {
+            ""
+        }
+
+        val statuses = LinkedHashMap<String, DormAccountLocalSyncStatus>()
+        val decryptedAccounts = ArrayList<DormDecryptedAccount>()
+        var hasUnresolved = false
+
+        for (acc in remoteState.accounts) {
+            val isSelfAccount = acc.ownerMemberId == identity.memberId ||
+                (myPhoneHash.isNotEmpty() && acc.phoneHash.equals(myPhoneHash, ignoreCase = true))
+            if (isSelfAccount) {
+                statuses[acc.accountId] = DormAccountLocalSyncStatus.SELF
+                continue
+            }
+
+            val decryptedPayload = runCatching {
+                val plainJson = DormCrypto.decryptAccountPayload(
+                    roomKey = roomKey,
                     dormId = dorm.dormId,
-                    keyVersion = dorm.keyVersion,
-                    fields = mapOf("errorCode" to err.errorCode)
+                    phoneHash = acc.phoneHash,
+                    ivB64 = acc.ivB64,
+                    ciphertextB64 = acc.ciphertextB64
                 )
-                apiClient.getMyState(identity.toAuth())
-            } else {
+                json.decodeFromString<DormAccountPayload>(plainJson)
+            }.onFailure { err ->
                 DormDiagnosticLog.logCrypto(
-                    message = "自动密钥轮换失败",
+                    message = "解密寝室账号密文失败",
                     level = DiagnosticLevel.WARN,
                     dormId = dorm.dormId,
-                    keyVersion = newVersion,
+                    fields = mapOf("accountId" to acc.accountId),
                     throwable = err
                 )
-                null
+            }.getOrNull()
+
+            if (decryptedPayload == null) {
+                statuses[acc.accountId] = DormAccountLocalSyncStatus.DECRYPT_FAILED
+                hasUnresolved = true
+            } else {
+                decryptedAccounts.add(
+                    DormDecryptedAccount(
+                        accountId = acc.accountId,
+                        ownerMemberId = acc.ownerMemberId,
+                        sourceType = acc.sourceType,
+                        displayName = acc.displayName,
+                        expectedMaskedPhone = acc.maskedPhone,
+                        expectedPhoneHash = acc.phoneHash,
+                        payloadVersion = acc.payloadVersion,
+                        payload = decryptedPayload
+                    )
+                )
             }
         }
-        rotateResult.exceptionOrNull()?.let { throwable ->
-            if (throwable is CancellationException) throw throwable
+
+        val activeAccountIds = remoteState.accounts.mapTo(HashSet()) { it.accountId }
+        val syncReport = syncEngine.syncAccounts(
+            dormId = dorm.dormId,
+            dormName = dorm.dormName,
+            roomKey = roomKey,
+            myPhoneNumber = loginPhone,
+            activeAccountIds = activeAccountIds,
+            decryptedAccounts = decryptedAccounts,
+            hasUnresolvedActiveAccounts = hasUnresolved
+        )
+
+        val failedMap = syncReport.failedAccounts.associateBy { it.accountId }
+        decryptedAccounts.forEach { acc ->
+            statuses[acc.accountId] = if (acc.accountId in failedMap) {
+                DormAccountLocalSyncStatus.LOGIN_FAILED
+            } else {
+                DormAccountLocalSyncStatus.SYNCED
+            }
         }
-        return rotateResult.getOrNull()
+
+        // 若本机无账号错配且本人账号缺失或已变更，静默补传最新密文
+        var finalState = remoteState
+        if (!isMismatch && loginPhone.isNotBlank()) {
+            val hasSelfOnServer = remoteState.accounts.any { it.ownerMemberId == identity.memberId }
+            val updated = uploadSelfAccountIfDirtyInternal(forceUpload = !hasSelfOnServer)
+            if (updated != null) {
+                finalState = updated
+            }
+        }
+
+        return DormRefreshOutcome(
+            remoteState = finalState,
+            myMemberId = identity.memberId,
+            hasRoomKey = true,
+            syncReport = syncReport,
+            isAccountMismatch = isMismatch,
+            accountSyncStatuses = statuses
+        )
+    }
+
+    private suspend fun uploadSelfAccountIfDirtyInternal(forceUpload: Boolean = false): DormMeStateResponse? {
+        val snapshot = dataStore.data.first()
+        val dorm = snapshot.dormState
+        val login = snapshot.loginSession
+        if (dorm.membershipStatus != DormRules.STATUS_ACTIVE ||
+            dorm.dormId.isBlank() ||
+            dorm.roomKeyB64.isBlank() ||
+            dorm.memberId.isBlank() ||
+            dorm.authSecret.isBlank()
+        ) {
+            return null
+        }
+        if (login.phoneNumber.isBlank() || login.password.isBlank()) return null
+        if (isMainAccountMismatched(dorm.ownerPhoneNumber, login.phoneNumber)) return null
+
+        val ownPayload = buildOwnAccountPayload(snapshot)
+        val payloadHash = computePayloadHash(ownPayload)
+        if (!forceUpload && payloadHash == dorm.lastSyncedPayloadHash) {
+            return null
+        }
+
+        val roomKey = runCatching { DormCrypto.decodeRoomKey(dorm.roomKeyB64) }.getOrNull() ?: return null
+        val upload = encryptAccountUpload(roomKey, dorm.dormId, ownPayload)
+        val state = apiClient.upsertSelfAccount(dorm.toAuth(), dorm.dormId, upload)
+
+        dataStore.updateData { current ->
+            val nextDorm = current.dormState.toBuilder()
+                .setOwnerPhoneNumber(login.phoneNumber)
+                .setLastSyncedPayloadHash(payloadHash)
+                .setMembershipEpoch(state.dorm?.membershipEpoch ?: current.dormState.membershipEpoch)
+                .setLastSyncTimestamp(System.currentTimeMillis())
+                .build()
+            current.toBuilder().setDormState(nextDorm).build()
+        }
+        DormDiagnosticLog.logSync(
+            message = "已自动加密上报本人最新账号凭据",
+            dormId = dorm.dormId,
+            fields = mapOf("hasFaces" to upload.hasFacePhotos)
+        )
+        return state
     }
 
     private suspend fun buildOwnAccountPayload(snapshot: ChaoxingSignFakerDataStore): DormAccountPayload {
         val login = snapshot.loginSession
-        checkPredictable(login.phoneNumber.isNotBlank() && login.password.isNotBlank()) {
-            "请先使用密码登录本机学习通主账号后再同步到寝室"
-        }
-        val phone = login.phoneNumber
+        val phone = login.phoneNumber.trim()
         val userName = ChaoxingHttpClient.instance?.name?.takeIf { it.isNotBlank() }
             ?: login.name.ifBlank { DormCrypto.maskPhoneNumber(phone) }
         val availableFaces = snapshot.faceRecognitionConfiguresMap[phone]
@@ -1074,191 +857,224 @@ internal class DormRepository(
         )
     }
 
-    private suspend fun buildIdentityProfile(identity: DormLocalState): DormIdentityProfileRequest {
+    private fun buildPreImportUploads(
+        snapshot: ChaoxingSignFakerDataStore,
+        phones: List<String>,
+        roomKey: ByteArray,
+        dormId: String,
+        myPhone: String
+    ): List<DormEncryptedAccountUpload> {
+        val selectedPhones = phones.map { it.trim() }.filter { it.isNotEmpty() && it != myPhone }.distinct()
+        val sessionByPhone = snapshot.otherUsersList.associateBy { it.phoneNumber.trim() }
+        val uploads = ArrayList<DormEncryptedAccountUpload>(selectedPhones.size)
+        for (phone in selectedPhones) {
+            val session = sessionByPhone[phone] ?: continue
+            // 严禁把从其他寝室导入的账号二次转存导出
+            if (session.isFromDorm) continue
+            if (session.password.isBlank()) continue
+            val faceIds = snapshot.faceRecognitionConfiguresMap[phone]
+                ?.imagesList
+                .orEmpty()
+                .map { it.objectId }
+                .let(ChaoxingFaceHelper::sanitizeFaceObjectIds)
+            val payload = DormAccountPayload(
+                phoneNumber = phone,
+                encryptedPassword = session.password,
+                userName = session.name.ifBlank { DormCrypto.maskPhoneNumber(phone) },
+                faceObjectIds = faceIds,
+                deviceCode = session.deviceCode.takeIf { it.isNotBlank() },
+                uniqueId = session.uniqueId.takeIf { it.isNotBlank() },
+                deviceModel = session.deviceModel.takeIf { it.isNotBlank() },
+                updatedAtMs = System.currentTimeMillis()
+            )
+            uploads.add(encryptAccountUpload(roomKey, dormId, payload))
+        }
+        return uploads
+    }
+
+    private fun encryptAccountUpload(
+        roomKey: ByteArray,
+        dormId: String,
+        payload: DormAccountPayload
+    ): DormEncryptedAccountUpload {
+        val phoneHash = DormCrypto.computePhoneHash(roomKey, dormId, payload.phoneNumber)
+        val blob = DormCrypto.encryptAccountPayload(
+            roomKey = roomKey,
+            dormId = dormId,
+            phoneHash = phoneHash,
+            plaintextJson = json.encodeToString(payload)
+        )
+        val masked = DormCrypto.maskPhoneNumber(payload.phoneNumber)
+        return DormEncryptedAccountUpload(
+            phoneHash = phoneHash,
+            displayName = payload.userName.ifBlank { masked }.take(32),
+            maskedPhone = masked,
+            hasFacePhotos = payload.faceObjectIds.isNotEmpty(),
+            ivB64 = blob.ivB64,
+            ciphertextB64 = blob.ciphertextB64
+        )
+    }
+
+    private suspend fun buildIdentityProfile(): DormIdentityProfileRequest {
         val snapshot = dataStore.data.first()
         val login = snapshot.loginSession
         val displayName = ChaoxingHttpClient.instance?.name?.takeIf { it.isNotBlank() }
             ?: login.name.takeIf { it.isNotBlank() }
             ?: "未命名同学"
-        val maskedPhone = DormCrypto.maskPhoneNumber(login.phoneNumber)
         return DormIdentityProfileRequest(
-            displayName = displayName,
-            maskedPhone = maskedPhone,
-            publicKeyB64 = identity.ecPublicKeyB64
+            displayName = displayName.take(32),
+            maskedPhone = DormCrypto.maskPhoneNumber(login.phoneNumber)
         )
     }
 
     private suspend fun requireLoggedInMainAccount(): String {
         val snapshot = dataStore.data.first()
-        val phone = snapshot.loginSession.phoneNumber
-        if (phone.isBlank() || snapshot.loginSession.password.isBlank()) {
+        val phone = snapshot.loginSession.phoneNumber.trim()
+        if (phone.isEmpty() || snapshot.loginSession.password.isBlank()) {
             throw ChaoxingPredictableException("请先登录学习通主账号（需已保存登录密码）后再使用寝室同步")
         }
         return phone
     }
 
-    private suspend fun bindOwnerPhoneNumber(phoneNumber: String) {
-        if (phoneNumber.isBlank()) return
-        dataStore.updateData { current ->
-            current.toBuilder().setDormState(
-                current.dormState.toBuilder()
-                    .setOwnerPhoneNumber(phoneNumber)
-                    .build()
-            ).build()
-        }
+    private fun requireLocalRoomKey(dormState: DormLocalState): ByteArray {
+        checkPredictable(dormState.roomKeyB64.isNotBlank()) { "本机缺少寝室加密密钥，无法加密账号" }
+        return DormCrypto.decodeRoomKey(dormState.roomKeyB64)
     }
 
-    private suspend fun persistOwnSyncedPayloadMetadata(
+    private suspend fun persistDormJoinSecrets(
+        dormId: String,
+        dormName: String,
+        roomKeyB64Url: String,
         ownerPhoneNumber: String,
-        payloadHash: String,
-        roomKey: ByteArray,
-        keyVersion: Int
+        lastSyncedPayloadHash: String,
+        membershipStatus: String,
+        role: String,
+        maxMembers: Int,
+        membershipEpoch: Long,
+        pendingRequestId: String = ""
     ) {
         dataStore.updateData { current ->
-            current.toBuilder().setDormState(
-                current.dormState.toBuilder()
-                    .setOwnerPhoneNumber(ownerPhoneNumber)
-                    .setLastSyncedPayloadHash(payloadHash)
-                    .setRoomKeyB64(DormCrypto.encodeRoomKey(roomKey))
-                    .setKeyVersion(keyVersion)
-                    .setLastSyncTimestamp(System.currentTimeMillis())
-                    .build()
-            ).build()
+            val nextDorm = current.dormState.toBuilder()
+                .setDormId(dormId)
+                .setDormName(dormName)
+                .setRoomKeyB64(roomKeyB64Url)
+                .setOwnerPhoneNumber(ownerPhoneNumber)
+                .setLastSyncedPayloadHash(lastSyncedPayloadHash)
+                .setMembershipStatus(membershipStatus)
+                .setRole(role)
+                .setMaxMembers(maxMembers)
+                .setMembershipEpoch(membershipEpoch)
+                .setPendingRequestId(pendingRequestId)
+                .setLastSyncTimestamp(System.currentTimeMillis())
+                .build()
+            current.toBuilder().setDormState(nextDorm).build()
         }
     }
 
     private suspend fun clearNonActiveDormFields() {
         dataStore.updateData { current ->
-            current.toBuilder().setDormState(
-                current.dormState.toBuilder()
-                    .setDormId("")
-                    .setDormName("")
-                    .setMembershipStatus(DormRules.STATUS_NONE)
-                    .setPendingRequestId("")
-                    .setLobbyCode("")
-                    .setLobbyExpiresAtMs(0L)
-                    .setKeyVersion(0)
-                    .setRoomKeyB64("")
-                    .setIsLocked(false)
-                    .setRole("")
-                    .setOwnerPhoneNumber("")
-                    .setLastSyncedPayloadHash("")
-                    .build()
-            ).build()
+            val nextDorm = current.dormState.toBuilder()
+                .setDormId("")
+                .setDormName("")
+                .setMembershipStatus(DormRules.STATUS_NONE)
+                .setPendingRequestId("")
+                .setRoomKeyB64("")
+                .setMembershipEpoch(0L)
+                .setIsLocked(false)
+                .setRole("")
+                .setOwnerPhoneNumber("")
+                .setLastSyncedPayloadHash("")
+                .build()
+            current.toBuilder().setDormState(nextDorm).build()
         }
-    }
-
-    private fun computePayloadHash(payload: DormAccountPayload): String {
-        val canonical = listOf(
-            payload.phoneNumber,
-            payload.encryptedPassword,
-            payload.userName,
-            payload.faceObjectIds.joinToString(","),
-            payload.deviceCode.orEmpty(),
-            payload.uniqueId.orEmpty(),
-            payload.deviceModel.orEmpty()
-        ).joinToString("|")
-        return DormCrypto.sha256Hex(canonical)
     }
 
     private fun DormLocalState.toAuth(): DormAuthCredentials =
         DormAuthCredentials(memberId = memberId, authSecret = authSecret)
-
-    private fun DormCrypto.WrappedKeyEnvelope.toUpload(): DormKeyEnvelopeUpload =
-        DormKeyEnvelopeUpload(
-            ephemeralPublicKeyB64 = ephemeralPublicKeyB64,
-            ivB64 = ivB64,
-            ciphertextB64 = ciphertextB64
-        )
 }
 
-/**
- * 纯函数：初始化本地设备 E2EE 身份与默认人脸共享偏好。
- * 未登录主账号时仅生成密钥身份，绝不将 isFacePreferenceInitialized 固化为空列表，
- * 以便用户登录后首次进入寝室时自动勾选其真实人脸照片。
- */
+// ====================== 纯逻辑辅助函数（便于单测覆盖） ======================
+
+internal fun computePayloadHash(payload: DormAccountPayload): String {
+    val canonical = listOf(
+        payload.phoneNumber.trim(),
+        payload.encryptedPassword,
+        payload.userName,
+        payload.faceObjectIds.joinToString(","),
+        payload.deviceCode.orEmpty(),
+        payload.uniqueId.orEmpty(),
+        payload.deviceModel.orEmpty()
+    ).joinToString("|")
+    return DormCrypto.sha256Hex(canonical)
+}
+
+internal fun isMainAccountMismatched(dormOwnerPhone: String, currentPhone: String): Boolean =
+    dormOwnerPhone.isNotBlank() && currentPhone.isNotBlank() && dormOwnerPhone.trim() != currentPhone.trim()
+
 internal fun applyIdentityInitializationToStore(
     current: ChaoxingSignFakerDataStore,
     newMemberId: String,
-    newSecret: String,
-    keyPair: DormCrypto.EcKeyPairEncoded?
+    newSecret: String
 ): ChaoxingSignFakerDataStore {
     val existing = current.dormState
     val builder = existing.toBuilder()
     var isChanged = false
 
-    val isIdentityMissing = existing.memberId.isBlank() ||
-        existing.authSecret.isBlank() ||
-        existing.ecPublicKeyB64.isBlank() ||
-        existing.ecPrivateKeyB64.isBlank()
-    if (isIdentityMissing && keyPair != null && newMemberId.isNotBlank() && newSecret.isNotBlank()) {
-        builder
-            .setMemberId(newMemberId)
-            .setAuthSecret(newSecret)
-            .setEcPublicKeyB64(keyPair.publicKeyB64)
-            .setEcPrivateKeyB64(keyPair.privateKeyB64)
-        isChanged = true
+    if (existing.memberId.isBlank() || existing.authSecret.isBlank()) {
+        if (newMemberId.isNotBlank() && newSecret.isNotBlank()) {
+            builder.setMemberId(newMemberId).setAuthSecret(newSecret)
+            isChanged = true
+        }
     }
 
     val loginPhone = current.loginSession.phoneNumber
     if (!existing.isFacePreferenceInitialized && loginPhone.isNotBlank()) {
-        val defaultFaces = current.faceRecognitionConfiguresMap[loginPhone]
+        val existingFaceIds = current.faceRecognitionConfiguresMap[loginPhone]
             ?.imagesList
             .orEmpty()
-            .take(ChaoxingFaceHelper.MAX_FACE_IMAGES)
             .map { it.objectId }
+            .distinct()
+            .take(ChaoxingFaceHelper.MAX_FACE_IMAGES)
         builder
             .setIsAttachFacePhotos(true)
             .setIsFacePreferenceInitialized(true)
             .clearSelectedFaceObjectIds()
-            .addAllSelectedFaceObjectIds(defaultFaces)
+            .addAllSelectedFaceObjectIds(existingFaceIds)
         isChanged = true
     }
 
-    return if (isChanged) {
-        current.toBuilder().setDormState(builder.build()).build()
-    } else {
-        current
-    }
+    if (!isChanged) return current
+    return current.toBuilder().setDormState(builder.build()).build()
 }
 
-/**
- * 纯函数：将 ACTIVE 寝室元信息安全写入本地 DormLocalState。
- * 仅在成功解出当前版本寝室对称密钥（resolvedRoomKey != null）时写入 keyVersion 与 roomKeyB64；
- * 若未能解出密钥则强制清空本地密钥缓存与版本号，彻底杜绝旧密钥污染新版本号的致命问题。
- */
-internal fun applyActiveDormMetadataToLocalState(
-    current: DormLocalState,
-    dorm: DormSnapshotDto,
-    resolvedRoomKey: ByteArray?,
-    currentLoginPhone: String,
-    myRemoteMaskedPhone: String = ""
-): DormLocalState {
-    val builder = current.toBuilder()
-        .setDormId(dorm.dormId)
-        .setDormName(dorm.dormName)
-        .setMembershipStatus(DormRules.STATUS_ACTIVE)
-        .setMaxMembers(dorm.maxMembers)
-        .setIsLocked(dorm.isLocked)
-        .setRole(dorm.myRole)
-        .setPendingRequestId("")
-        .setLobbyCode("")
-        .setLobbyExpiresAtMs(0L)
-
-    if (resolvedRoomKey != null) {
-        builder
-            .setKeyVersion(dorm.keyVersion)
-            .setRoomKeyB64(DormCrypto.encodeRoomKey(resolvedRoomKey))
-    } else {
-        builder
-            .setKeyVersion(0)
-            .setRoomKeyB64("")
+internal fun filterCandidateLocalOtherUsers(
+    snapshot: ChaoxingSignFakerDataStore,
+    dormId: String,
+    roomKey: ByteArray?,
+    existingPhoneHashes: Set<String>
+): List<DormCandidateOtherUser> {
+    val myPhone = snapshot.loginSession.phoneNumber.trim()
+    val candidates = ArrayList<DormCandidateOtherUser>()
+    val seenPhones = HashSet<String>()
+    for (session: ChaoxingOtherUserSession in snapshot.otherUsersList) {
+        val phone = session.phoneNumber.trim()
+        if (phone.isEmpty() || phone == myPhone || !seenPhones.add(phone)) continue
+        if (session.isFromDorm) continue
+        if (session.password.isBlank()) continue
+        if (roomKey != null && dormId.isNotBlank() && existingPhoneHashes.isNotEmpty()) {
+            val hash = DormCrypto.computePhoneHash(roomKey, dormId, phone)
+            if (hash in existingPhoneHashes) continue
+        }
+        val faceCount = snapshot.faceRecognitionConfiguresMap[phone]?.imagesCount ?: 0
+        candidates.add(
+            DormCandidateOtherUser(
+                phoneNumber = phone,
+                maskedPhone = DormCrypto.maskPhoneNumber(phone),
+                displayName = session.name.ifBlank { DormCrypto.maskPhoneNumber(phone) },
+                faceCount = faceCount,
+                isObsoleteSession = session.isObsoleteSession
+            )
+        )
     }
-
-    val isMaskedPhoneCompatible = myRemoteMaskedPhone.isBlank() ||
-        DormCrypto.maskPhoneNumber(currentLoginPhone) == myRemoteMaskedPhone
-    if (current.ownerPhoneNumber.isBlank() && currentLoginPhone.isNotBlank() && isMaskedPhoneCompatible) {
-        builder.setOwnerPhoneNumber(currentLoginPhone)
-    }
-    return builder.build()
+    return candidates
 }

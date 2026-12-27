@@ -267,4 +267,30 @@ class AppExternalEventTest {
         )
         assertTrue(corruptedRestore.pendingEvents.isEmpty())
     }
+
+    @Test
+    fun queuesAndDispatchesOpenDormInviteEventAcrossSerialization() = runBlocking {
+        val rawUrl = "starsign://dorm-join?d=dorm_0123456789abcdef&c=code_1234567890abcd#k=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+        val encoded = ExternalEventQueue().enqueueOpenDormInvite(rawUrl).encodeToJson()
+        val restored = ExternalEventQueue.decodeFromJson(encoded)
+        assertEquals(1, restored?.pendingEvents?.size)
+        val event = restored!!.pendingEvents.single()
+        assertTrue(event is AppExternalEvent.OpenDormInvite)
+
+        var receivedUrl: String? = null
+        var consumedId: Long? = null
+        handleExternalEvent(
+            event = event,
+            isBlockedByAuthScreen = false,
+            onBlockedByAuth = {},
+            onOpenExternalQuerySetting = {},
+            onOpenDormInvite = { receivedUrl = it },
+            resolveSignDestination = { throw AssertionError("unexpected") },
+            onNavigateToSignDestination = {},
+            onSignResolveFailure = {},
+            onConsumeEvent = { consumedId = it }
+        )
+        assertEquals(rawUrl, receivedUrl)
+        assertEquals(event.id, consumedId)
+    }
 }
