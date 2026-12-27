@@ -7,15 +7,26 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
+import java.io.BufferedReader
+import java.io.EOFException
+import java.io.IOException
+import java.io.InputStreamReader
+import java.net.ConnectException
+import java.net.InetAddress
 import java.net.InetSocketAddress
+import java.net.ServerSocket
+import java.net.SocketException
+import java.net.SocketTimeoutException
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
+import kotlin.concurrent.thread
 
 class DormApiClientTest {
 
@@ -272,5 +283,169 @@ class DormApiClientTest {
         val memberStats = state.members.single().signStats
         assertEquals(9, memberStats?.otherUserSign)
         assertEquals(16, memberStats?.totalSignCount)
+    }
+
+    @Test
+    fun `getMyState retries once when pooled keep-alive socket is closed by server`() = runBlocking {
+        val body = """{"status":"NONE","serverTimeMs":1700000000000}""".toByteArray(Charsets.UTF_8)
+        val firstSocketClosed = CountDownLatch(1)
+        val acceptedConnections = AtomicInteger(0)
+
+        ServerSocket(0, 8, InetAddress.getByName("127.0.0.1")).use { rawServer ->
+            val serverThread = thread(isDaemon = true) {
+                repeat(2) { idx ->
+                    val sock = runCatching { rawServer.accept() }.getOrNull() ?: return@thread
+                    acceptedConnections.incrementAndGet()
+                    sock.soTimeout = 3000
+                    val reader = BufferedReader(InputStreamReader(sock.getInputStream(), Charsets.UTF_8))
+                    // 读完 HTTP 请求头
+                    var line = reader.readLine()
+                    while (!line.isNullOrEmpty()) {
+                        line = reader.readLine()
+                    }
+                    val respHeaders = buildString {
+                        append("HTTP/1.1 200 OK\r\n")
+                        append("Content-Type: application/json; charset=utf-8\r\n")
+                        append("Content-Length: ${body.size}\r\n")
+                        append("Connection: keep-alive\r\n")
+                        append("\r\n")
+                    }.toByteArray(Charsets.UTF_8)
+                    sock.getOutputStream().apply {
+                        write(respHeaders)
+                        write(body)
+                        flush()
+                    }
+                    if (idx == 0) {
+                        // 模拟服务端空闲超时后静默断开 Keep-Alive 连接
+                        Thread.sleep(60)
+                        sock.close()
+                        firstSocketClosed.countDown()
+                    } else {
+                        Thread.sleep(60)
+                        sock.close()
+                    }
+                }
+            }
+
+            // 故意拉长空闲驱逐阈值，迫使第 2 次 GET 复用已关闭连接以验证陈旧连接自动重试
+            val retryClient = DormApiClient(
+                rawEndpoint = "http://127.0.0.1:${rawServer.localPort}",
+                appToken = "test-token",
+                certPem = "",
+                isAllowCleartextLoopbackForTests = true,
+                idlePoolEvictThresholdMs = 60_000L
+            )
+
+            val first = retryClient.getMyState(auth)
+            assertTrue(first is DormStateFetchResult.Full)
+            assertTrue(firstSocketClosed.await(3, TimeUnit.SECONDS))
+            Thread.sleep(40)
+
+            val second = retryClient.getMyState(auth)
+            assertTrue(second is DormStateFetchResult.Full)
+            assertEquals(DormRules.STATUS_NONE, (second as DormStateFetchResult.Full).state.status)
+            assertEquals(2, acceptedConnections.get())
+            serverThread.join(2000)
+        }
+    }
+
+    @Test
+    fun `proactive idle eviction opens fresh connection before POST after idle window`() = runBlocking {
+        val body = """{"status":"NONE","serverTimeMs":1700000000000}""".toByteArray(Charsets.UTF_8)
+        val firstSocketClosed = CountDownLatch(1)
+        val acceptedConnections = AtomicInteger(0)
+
+        ServerSocket(0, 8, InetAddress.getByName("127.0.0.1")).use { rawServer ->
+            val serverThread = thread(isDaemon = true) {
+                repeat(2) { idx ->
+                    val sock = runCatching { rawServer.accept() }.getOrNull() ?: return@thread
+                    acceptedConnections.incrementAndGet()
+                    sock.soTimeout = 3000
+                    val input = sock.getInputStream()
+                    // 按字节读取请求头与请求体，避免 UTF-8 多字节字符导致 Content-Length 计数偏差
+                    val headerBytes = ByteArray(4096)
+                    var headerLen = 0
+                    var headerEnd = -1
+                    while (headerEnd < 0 && headerLen < headerBytes.size) {
+                        val b = input.read()
+                        if (b < 0) break
+                        headerBytes[headerLen++] = b.toByte()
+                        if (headerLen >= 4 &&
+                            headerBytes[headerLen - 4] == '\r'.code.toByte() &&
+                            headerBytes[headerLen - 3] == '\n'.code.toByte() &&
+                            headerBytes[headerLen - 2] == '\r'.code.toByte() &&
+                            headerBytes[headerLen - 1] == '\n'.code.toByte()
+                        ) {
+                            headerEnd = headerLen
+                        }
+                    }
+                    val headerText = String(headerBytes, 0, headerLen, Charsets.ISO_8859_1)
+                    val contentLength = headerText.lineSequence()
+                        .firstOrNull { it.lowercase().startsWith("content-length:") }
+                        ?.substringAfter(":")
+                        ?.trim()
+                        ?.toIntOrNull()
+                        ?: 0
+                    var remaining = contentLength
+                    val bodyBuf = ByteArray(1024)
+                    while (remaining > 0) {
+                        val n = input.read(bodyBuf, 0, minOf(remaining, bodyBuf.size))
+                        if (n < 0) break
+                        remaining -= n
+                    }
+                    val respHeaders = buildString {
+                        append("HTTP/1.1 200 OK\r\n")
+                        append("Content-Type: application/json; charset=utf-8\r\n")
+                        append("Content-Length: ${body.size}\r\n")
+                        append("Connection: keep-alive\r\n")
+                        append("\r\n")
+                    }.toByteArray(Charsets.UTF_8)
+                    sock.getOutputStream().apply {
+                        write(respHeaders)
+                        write(body)
+                        flush()
+                    }
+                    if (idx == 0) {
+                        Thread.sleep(30)
+                        sock.close()
+                        firstSocketClosed.countDown()
+                    } else {
+                        Thread.sleep(30)
+                        sock.close()
+                    }
+                }
+            }
+
+            val evictingClient = DormApiClient(
+                rawEndpoint = "http://127.0.0.1:${rawServer.localPort}",
+                appToken = "test-token",
+                certPem = "",
+                isAllowCleartextLoopbackForTests = true,
+                idlePoolEvictThresholdMs = 40L
+            )
+
+            assertTrue(evictingClient.getMyState(auth) is DormStateFetchResult.Full)
+            assertTrue(firstSocketClosed.await(3, TimeUnit.SECONDS))
+            Thread.sleep(60)
+
+            // 非幂等 POST 不会触发自动重试，但在超窗驱逐空闲连接后应直接建新连并成功
+            val reg = evictingClient.registerIdentity(
+                auth = auth,
+                profile = DormIdentityProfileRequest(displayName = "测试", maskedPhone = "138****0001")
+            )
+            assertEquals(DormRules.STATUS_NONE, reg.status)
+            assertEquals(2, acceptedConnections.get())
+            serverThread.join(2000)
+        }
+    }
+
+    @Test
+    fun `isStaleSocketFailure matches EOF and connection abort but excludes connect and timeout`() {
+        assertTrue(DormApiClient.isStaleSocketFailure(EOFException("eof")))
+        assertTrue(DormApiClient.isStaleSocketFailure(IOException("unexpected end of stream", EOFException())))
+        assertTrue(DormApiClient.isStaleSocketFailure(SocketException("Software caused connection abort")))
+        assertFalse(DormApiClient.isStaleSocketFailure(ConnectException("Connection refused")))
+        assertFalse(DormApiClient.isStaleSocketFailure(SocketTimeoutException("timeout")))
+        assertFalse(DormApiClient.isStaleSocketFailure(DormApiException(401, "AUTH_FAILED", "denied")))
     }
 }

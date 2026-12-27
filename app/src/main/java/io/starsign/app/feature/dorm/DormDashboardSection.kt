@@ -216,8 +216,13 @@ private fun DormOverviewCard(
             }
 
             val syncTimeText = formatDormTimestamp(lastSyncTimestamp)
+            val unclaimedCount = (dorm.activeAccountCount - dorm.memberCount).coerceAtLeast(0)
             val metaParts = buildList {
-                add("${dorm.activeAccountCount}/${dorm.maxMembers} 人")
+                if (unclaimedCount > 0) {
+                    add("已入群 ${dorm.memberCount} 人 · 托管 $unclaimedCount 人（${dorm.activeAccountCount}/${dorm.maxMembers}）")
+                } else {
+                    add("${dorm.memberCount}/${dorm.maxMembers} 人")
+                }
                 if (dorm.isLocked) add("已锁定")
                 if (syncTimeText.isNotEmpty()) add("更新于 $syncTimeText")
             }
@@ -462,9 +467,29 @@ private fun DormMembersCard(
                 }
             }
 
+            if (unclaimedAccounts.isNotEmpty()) {
+                if (remoteState.members.isNotEmpty()) {
+                    HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
+                }
+                Column(modifier = Modifier.fillMaxWidth().padding(bottom = 4.dp)) {
+                    Text(
+                        text = "托管代签账号 · 未入群（${unclaimedAccounts.size} 人）",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Text(
+                        text = "仅供已入群成员代签；对方需通过邀请链接加入后才能在自己手机看到寝室",
+                        fontSize = 11.sp,
+                        lineHeight = 15.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f)
+                    )
+                }
+            }
+
             unclaimedAccounts.forEachIndexed { index, account ->
                 key(account.accountId) {
-                    if (remoteState.members.isNotEmpty() || index > 0) {
+                    if (index > 0) {
                         HorizontalDivider(modifier = Modifier.padding(vertical = 6.dp))
                     }
                     val syncStatus = uiState.accountSyncStatuses[account.accountId]
@@ -487,7 +512,7 @@ private fun DormMembersCard(
                                     overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.weight(1f, fill = false)
                                 )
-                                RoleBadge("未加入")
+                                RoleBadge("未入群")
                             }
                             val detailText = buildList {
                                 add(account.maskedPhone)

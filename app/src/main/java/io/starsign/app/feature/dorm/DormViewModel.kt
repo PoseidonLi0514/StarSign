@@ -344,9 +344,10 @@ internal class DormViewModel(
             dismissDialog()
             applyRefreshOutcome(res.outcome, isSilent = true)
             val msg = buildString {
-                append("预导入完成：新增 ${res.primaryCount} 位")
+                append("已导入代签池：新增 ${res.primaryCount} 位")
                 if (res.updatedCount > 0) append("，刷新 ${res.updatedCount} 位")
                 if (res.skippedCount > 0) append("，跳过 ${res.skippedCount} 位")
+                if (res.primaryCount > 0) append("（对方需通过邀请链接入群后才能看到寝室）")
             }
             emitSnackbar(msg)
         }

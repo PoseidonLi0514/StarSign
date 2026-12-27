@@ -432,7 +432,8 @@ object ChaoxingOtherUserHelper {
                         tempOkHttpClient,
                         context,
                         sharedEntity.phoneNumber,
-                        virtualDeviceProfile = virtualDeviceProfile
+                        virtualDeviceProfile = virtualDeviceProfile,
+                        isOtherUserAccount = true,
                     )
 
                 val latestOccupiedDeviceCodes = ChaoxingDeviceInfoHelper.collectOccupiedDeviceCodes(

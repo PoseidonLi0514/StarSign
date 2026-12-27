@@ -199,9 +199,15 @@ internal fun CreateDormDialog(
 
                 if (candidates.isNotEmpty()) {
                     Text(
-                        text = "同时导入本地室友（${selectedPhones.size}/$maxSelectable）",
+                        text = "同时导入本地室友到代签池（${selectedPhones.size}/$maxSelectable）",
                         fontSize = 13.sp,
                         fontWeight = FontWeight.Medium
+                    )
+                    Text(
+                        text = "仅共享代签账号，不会自动拉对方入群；对方仍需通过邀请链接加入后才能看到寝室。",
+                        fontSize = 11.sp,
+                        lineHeight = 15.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     candidates.forEach { candidate ->
                         key(candidate.phoneNumber) {
@@ -577,6 +583,16 @@ internal fun SelectLocalRoommatesDialog(
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 DialogInlineErrorBanner(errorMessage)
+                Text(
+                    text = if (mode == LocalRoommatePickerMode.PRE_IMPORT) {
+                        "导入后仅供已入群成员代签，不会自动拉对方入群；对方仍需通过邀请链接加入后才能看到寝室。"
+                    } else {
+                        "推荐后需群主确认，通过后仅供已入群成员代签；对方仍需通过邀请链接加入。"
+                    },
+                    fontSize = 11.sp,
+                    lineHeight = 15.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
                 if (maxSelectable == 0) {
                     Text(
                         text = "寝室人数已满",
