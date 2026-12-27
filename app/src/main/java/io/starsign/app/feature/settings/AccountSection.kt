@@ -20,14 +20,17 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
@@ -37,6 +40,9 @@ import androidx.compose.ui.unit.sp
 import coil3.ImageLoader
 import coil3.compose.AsyncImage
 import io.starsign.app.R
+import io.starsign.app.api.ChaoxingDeviceInfoHelper
+import io.starsign.app.api.LocalOaidReader
+import io.starsign.app.api.LocalOaidStatus
 import io.starsign.app.components.AnalyserCard
 import io.starsign.app.components.CustomizeClientCard
 import io.starsign.app.components.SnackbarAlertDialog
@@ -49,6 +55,9 @@ import io.starsign.app.ui.theme.LocalStarSignCardPalette
 internal fun AccountSection(
     account: SettingsAccountInfo?,
     imageLoader: ImageLoader,
+    deviceCodeResolution: ChaoxingDeviceInfoHelper.LocalDeviceCodeResolution?,
+    isRefreshingOaid: Boolean,
+    onRefreshOaid: () -> Unit,
     onRequestSignoff: () -> Unit,
     onNavigateFavoriteLocation: () -> Unit
 ) {
@@ -105,6 +114,13 @@ internal fun AccountSection(
     }
     Spacer(modifier = Modifier.height(8.dp))
 
+    DeviceOaidStatusCard(
+        resolution = deviceCodeResolution,
+        isRefreshing = isRefreshingOaid,
+        onRefresh = onRefreshOaid
+    )
+    Spacer(modifier = Modifier.height(8.dp))
+
     Button(
         onClick = {
             hapticFeedback.performHapticFeedback(HapticFeedbackType.ContextClick)
@@ -148,6 +164,114 @@ internal fun AccountSection(
     AnalyserCard()
     Spacer(modifier = Modifier.height(8.dp))
     CustomizeClientCard()
+}
+
+@Composable
+private fun DeviceOaidStatusCard(
+    resolution: ChaoxingDeviceInfoHelper.LocalDeviceCodeResolution?,
+    isRefreshing: Boolean,
+    onRefresh: () -> Unit
+) {
+    val hapticFeedback = LocalHapticFeedback.current
+    val oaid = resolution?.oaidResult
+    val source = resolution?.source
+
+    val availableOaid = oaid?.takeIf { it.isAvailable }
+    val isOaidActive = availableOaid != null &&
+        source != ChaoxingDeviceInfoHelper.DeviceCodeSource.OAID_COLLIDED_FALLBACK
+    val title = when {
+        resolution == null -> "本机 OAID 状态：检测中..."
+        isOaidActive -> "本机已采集真机 OAID"
+        availableOaid != null &&
+            source == ChaoxingDeviceInfoHelper.DeviceCodeSource.OAID_COLLIDED_FALLBACK ->
+            "真机 OAID 与本地代签账号冲突"
+        oaid?.status == LocalOaidStatus.ZERO_OR_LIMITED -> "本机 OAID 已被系统限制"
+        oaid?.status == LocalOaidStatus.UNSUPPORTED -> "当前设备不支持 OAID"
+        else -> "本机 OAID 读取异常"
+    }
+    val subtitle = when {
+        resolution == null -> "正在探测本机系统 OAID 通道，用于与官方学在西电对齐设备码。"
+        isOaidActive ->
+            "通道：${LocalOaidReader.providerDisplayName(availableOaid.provider)}（${availableOaid.oaidLength} 位）· 设备码与官方学在西电一致，寝室成员自动同步。"
+        availableOaid != null &&
+            source == ChaoxingDeviceInfoHelper.DeviceCodeSource.OAID_COLLIDED_FALLBACK ->
+            "通道：${LocalOaidReader.providerDisplayName(availableOaid.provider)} · 为避免同机重复签到已回退为独立设备码。"
+        oaid?.status == LocalOaidStatus.ZERO_OR_LIMITED ->
+            "通道：${LocalOaidReader.providerDisplayName(oaid.provider)} · 请在系统隐私设置开启广告标识符（OAID）后点击右侧刷新；当前使用固定设备码。"
+        oaid?.status == LocalOaidStatus.UNSUPPORTED ->
+            "模拟器、海外系统或未内置 OAID 服务属正常情况，已使用固定设备码；建议全程通过 StarSign 签到避免混用官方客户端。"
+        else ->
+            "通道：${LocalOaidReader.providerDisplayName(oaid?.provider.orEmpty())}（${oaid?.errorSummary ?: "IPC异常"}）· 当前使用固定设备码，可点击右侧重试。"
+    }
+    val iconRes = when {
+        isOaidActive -> R.drawable.ic_tablet_smartphone_check
+        oaid?.status == LocalOaidStatus.UNSUPPORTED -> R.drawable.ic_tablet_smartphone_info
+        else -> R.drawable.ic_tablet_smartphone_warning
+    }
+    val iconTint = when {
+        isOaidActive -> Color(0xFF4CAF50)
+        oaid?.status == LocalOaidStatus.UNSUPPORTED -> MaterialTheme.colorScheme.onSurfaceVariant
+        else -> Color(0xFFFF9800)
+    }
+
+    Card(
+        shape = RoundedCornerShape(18.dp),
+        modifier = Modifier.fillMaxWidth(),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+        )
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            if (resolution == null || isRefreshing) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(22.dp),
+                    strokeWidth = 2.dp
+                )
+            } else {
+                Icon(
+                    painter = painterResource(iconRes),
+                    contentDescription = title,
+                    tint = iconTint,
+                    modifier = Modifier.size(26.dp)
+                )
+            }
+            Spacer(modifier = Modifier.width(10.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = title,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    lineHeight = 18.sp
+                )
+                Spacer(modifier = Modifier.height(2.dp))
+                Text(
+                    text = subtitle,
+                    fontSize = 11.sp,
+                    lineHeight = 15.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            IconButton(
+                enabled = !isRefreshing,
+                onClick = {
+                    hapticFeedback.performHapticFeedback(HapticFeedbackType.ContextClick)
+                    onRefresh()
+                }
+            ) {
+                Icon(
+                    painter = painterResource(R.drawable.ic_refresh_rounded),
+                    contentDescription = "重新检测 OAID",
+                    tint = MaterialTheme.colorScheme.primary
+                )
+            }
+        }
+    }
 }
 
 @Composable

@@ -334,6 +334,43 @@ object DiagnosticLogger {
     }
 
     /**
+     * 记录本机 OAID 采集与设备码来源的脱敏状态（仅上报状态/通道/长度，绝不上报 OAID 或 deviceCode 原文）。
+     */
+    fun logOaidStatus(
+        oaidStatus: String,
+        isOaidAvailable: Boolean,
+        provider: String,
+        oaidLength: Int,
+        deviceCodeSource: String,
+        isUpgraded: Boolean,
+        errorSummary: String? = null,
+        isManualRefresh: Boolean = false
+    ) {
+        val level = when {
+            oaidStatus == "error" || deviceCodeSource == "oaid_collided_fallback" -> DiagnosticLevel.WARN
+            else -> DiagnosticLevel.INFO
+        }
+        val fields = buildMap<String, Any?> {
+            put("oaidStatus", oaidStatus)
+            put("oaidAvailable", isOaidAvailable)
+            put("oaidProvider", provider)
+            put("oaidLength", oaidLength)
+            put("deviceCodeSource", deviceCodeSource)
+            put("isDeviceCodeUpgraded", isUpgraded)
+            put("isManualRefresh", isManualRefresh)
+            if (!errorSummary.isNullOrBlank()) {
+                put("errorSummary", errorSummary)
+            }
+        }
+        logLifecycle(
+            subCategory = "lifecycle.oaid",
+            message = "本机 OAID 检测完成 (status=$oaidStatus, provider=$provider, len=$oaidLength, source=$deviceCodeSource)",
+            level = level,
+            fields = fields
+        )
+    }
+
+    /**
      * 设置页“立即上传诊断日志”手动入口：封口当前所有日志并可选附带路由与 UA 调试日志快照。
      */
     suspend fun flushNow(isIncludeDebugSnapshots: Boolean = true): DiagnosticUploadSummary =

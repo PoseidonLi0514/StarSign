@@ -15,8 +15,12 @@ import android.os.Build
 import android.provider.Settings
 import android.util.Base64
 import com.alibaba.fastjson2.JSONObject
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import io.starsign.app.datastore.ChaoxingSignFakerDataStore
+import io.starsign.app.logging.DiagnosticLogger
 import io.starsign.app.utilities.UaHeaderDebugLogger
 import io.starsign.app.utilities.chaoxingDataStore
 import io.starsign.app.utilities.requirePredictable
@@ -26,6 +30,7 @@ import java.security.KeyFactory
 import java.security.MessageDigest
 import java.security.interfaces.RSAPublicKey
 import java.security.spec.X509EncodedKeySpec
+import java.util.Base64 as JavaBase64
 import java.util.Locale
 import java.util.UUID
 import javax.crypto.Cipher
@@ -36,9 +41,53 @@ object ChaoxingDeviceInfoHelper {
         "MIGfMA0GCSqGSIb3DQEBAQUAA4GNADCBiQKBgQC79d8Ot0hCbxxSISC6x8SCwTBspFSzlLKHJUYqoFNu1TSRaw4hEYkOnvEaL1VyoxV6HXcDrzwYvaFZaZaPQPFnfCHZy5dQwxcmifgSHqS+oKXw40Ys4cVIqnU5d90S7EWSRdBglX489jlqVaNcQSkDx2TYmC+DbAq9FV/BU09ISQIDAQAB"
     private const val RSA_PLAIN_BLOCK_SIZE = 117
     private const val DEVICE_FLAG_INFO_KEY = "QrCbNY@MuK1X8HGw"
-    private val INVALID_UNIQUE_ID_REGEX = Regex("^0{16,64}$")
     private val INVALID_DEVICE_MODELS =
         setOf("unknown", "android", "null", "none", "n/a", "generic", "sdk", "emulator")
+
+    enum class DeviceCodeSource(val wireName: String) {
+        /** 首次直接由真机 OAID 加密生成。 */
+        OAID_FRESH("oaid_fresh"),
+
+        /** 已是当前真机 OAID 对应设备码，沿用缓存。 */
+        OAID_CACHED("oaid_cached"),
+
+        /** 由旧随机/变更前设备码自动升级为当前真机 OAID 加密设备码。 */
+        UPGRADED_TO_OAID("upgraded_to_oaid"),
+
+        /** 真机 OAID 与本地其他已存代签账号冲突，为防止同机重复签到已回退。 */
+        OAID_COLLIDED_FALLBACK("oaid_collided_fallback"),
+
+        /** 未获取到真机 OAID（或此前命中重复签到），保留现有可用持久化设备码避免无意义换码。 */
+        FALLBACK_CACHED("fallback_cached"),
+
+        /** 未获取到真机 OAID，按官方 bl.b.d() 规范以 32 位无连字符 uniqueId 加密生成。 */
+        FALLBACK_UNIQUE_ID("fallback_unique_id"),
+
+        /** uniqueId 设备码与本地已有账号冲突时，回退至独立随机 32 位无连字符 UUID 加密生成。 */
+        FALLBACK_RANDOM("fallback_random")
+    }
+
+    internal data class LocalDeviceCodeDecision(
+        val deviceCode: String,
+        val isNotRandomizedDeviceCode: Boolean,
+        val source: DeviceCodeSource,
+        val shouldWrite: Boolean,
+        val shouldClearDuplicatedFlag: Boolean
+    )
+
+    data class LocalDeviceCodeResolution(
+        val oaidResult: LocalOaidResult,
+        val source: DeviceCodeSource,
+        val isNotRandomizedDeviceCode: Boolean,
+        val isUpgraded: Boolean
+    )
+
+    private val _latestLocalDeviceCodeResolution = MutableStateFlow<LocalDeviceCodeResolution?>(null)
+    val latestLocalDeviceCodeResolution: StateFlow<LocalDeviceCodeResolution?> =
+        _latestLocalDeviceCodeResolution.asStateFlow()
+
+    @Volatile
+    private var lastReportedOaidLogKey: String? = null
     private const val UA_SCHILD_SALT = $$"ipL$TkeiEmfy1gTXb2XHrdLN0a@7c^vu"
     private const val UA_CHANNEL_KALIMDOR = "@Kalimdor"
     private const val UA_CHANNEL_AZEROTH = "@Azeroth"
@@ -96,27 +145,47 @@ object ChaoxingDeviceInfoHelper {
         }.getOrNull()
 
     @SuppressLint("GetInstance")
-    private fun encryptDeviceCode(plainUniqueId: String): String {
+    internal fun encryptDeviceCode(plainUniqueId: String): String {
         val cipher = Cipher.getInstance("AES/ECB/PKCS5Padding")
         cipher.init(
             Cipher.ENCRYPT_MODE,
             SecretKeySpec(DEVICE_FLAG_INFO_KEY.toByteArray(Charsets.UTF_8), "AES")
         )
-        return Base64.encodeToString(
-            cipher.doFinal(plainUniqueId.toByteArray(Charsets.UTF_8)),
-            Base64.NO_WRAP
+        return JavaBase64.getEncoder().encodeToString(
+            cipher.doFinal(plainUniqueId.toByteArray(Charsets.UTF_8))
         )
     }
 
-    suspend fun getLocalMachineDeviceCode(context: Context): String {
-        val uniqueId = getLocalMachineUniqueId(context)
-        if (uniqueId.isEmpty()) return ""
-        return encryptDeviceCode(uniqueId)
+    @SuppressLint("GetInstance")
+    internal fun decryptDeviceCode(deviceCode: String): String? = runCatching {
+        val cipher = Cipher.getInstance("AES/ECB/PKCS5Padding")
+        cipher.init(
+            Cipher.DECRYPT_MODE,
+            SecretKeySpec(DEVICE_FLAG_INFO_KEY.toByteArray(Charsets.UTF_8), "AES")
+        )
+        val raw = JavaBase64.getMimeDecoder().decode(deviceCode)
+        String(cipher.doFinal(raw), Charsets.UTF_8)
+    }.getOrNull()
+
+    /**
+     * 规范化外部链接/二维码解析出的 deviceCode：
+     * 部分聊天工具或浏览器会将 `%2B` 还原为裸 `+`，经 `Uri.getQueryParameter` 解码后变成空格，此处与 pwd 保持一致还原为 `+`。
+     */
+    fun normalizeSharedDeviceCode(raw: String?): String? =
+        raw?.trim()?.replace(" ", "+")?.takeIf { it.isNotEmpty() }
+
+    suspend fun getLocalMachineDeviceCode(
+        context: Context,
+        forceRefreshOaid: Boolean = false
+    ): String {
+        val oaidResult = LocalOaidReader.getOaid(context, forceRefresh = forceRefreshOaid)
+        if (!oaidResult.isAvailable) return ""
+        return encryptDeviceCode(oaidResult.oaid)
     }
 
     fun isLegacyRandomizedDeviceCode(deviceCode: String): Boolean {
         if (deviceCode.isEmpty()) return false
-        val decoded = runCatching { Base64.decode(deviceCode, Base64.DEFAULT) }.getOrNull()
+        val decoded = runCatching { JavaBase64.getMimeDecoder().decode(deviceCode) }.getOrNull()
             ?: return false
         return decoded.size == 64 &&
             decoded.copyOfRange(0, 32).contentEquals(decoded.copyOfRange(32, 64))
@@ -150,51 +219,252 @@ object ChaoxingDeviceInfoHelper {
         return candidate
     }
 
-    suspend fun getCachedLocalMachineDeviceCode(context: Context): String {
-        val dataStore = context.chaoxingDataStore.data.first()
-        val storedDeviceCode = dataStore.loginSession.deviceCode
-        if (storedDeviceCode.isNotEmpty() && !isLegacyRandomizedDeviceCode(storedDeviceCode)) {
-            return storedDeviceCode
-        }
-        val generatedDeviceCode = getLocalMachineDeviceCode(context)
-        val isNotRandomizedDeviceCode = generatedDeviceCode.isNotEmpty()
-        val occupiedDeviceCodes = collectOccupiedDeviceCodes(
-            dataStore,
-            excludePhoneNumber = dataStore.loginSession.phoneNumber
-        )
-        val deviceCode = if (isNotRandomizedDeviceCode) {
-            generatedDeviceCode
-        } else {
-            generateUniqueDeviceCode(occupiedDeviceCodes)
-        }
-        return context.chaoxingDataStore.updateData { currentDataStore ->
-            val currentDeviceCode = currentDataStore.loginSession.deviceCode
-            if (currentDeviceCode.isNotEmpty() && !isLegacyRandomizedDeviceCode(currentDeviceCode)) {
-                currentDataStore
-            } else {
-                currentDataStore.toBuilder().setLoginSession(
-                    currentDataStore.loginSession.toBuilder()
-                        .setDeviceCode(deviceCode)
-                        .setIsNotRandomizedDeviceCode(isNotRandomizedDeviceCode)
-                        .build()
-                ).build()
+    /**
+     * 为无共享 `deviceCode` 的账号优先基于其持久化 32 位无连字符 `uniqueId`（对齐官方 `bl.b.d()`）生成设备码；
+     * 若与本地已占用设备码冲突，则回退至新的随机 32 位无连字符 UUID 加密。
+     */
+    fun generateUniqueIdBasedDeviceCode(
+        uniqueId: String,
+        excludedDeviceCodes: Set<String>
+    ): String {
+        val trimmed = uniqueId.trim()
+        if (trimmed.isNotEmpty() && !OaidValidator.isInvalidZeroOaid(trimmed)) {
+            val candidate = encryptDeviceCode(trimmed)
+            if (candidate !in excludedDeviceCodes) {
+                return candidate
             }
-        }.loginSession.deviceCode
-    }
-
-    fun randomizedDeviceCode(): String {
-        var virtualOaid = UUID.randomUUID().toString().lowercase(Locale.US)
-        while (INVALID_UNIQUE_ID_REGEX.matches(virtualOaid.replace("-", ""))) {
-            virtualOaid = UUID.randomUUID().toString().lowercase(Locale.US)
         }
-        return encryptDeviceCode(virtualOaid)
+        return generateUniqueDeviceCode(excludedDeviceCodes)
     }
 
     /**
-     * 已移除友盟 SDK（UMConfigure.getOaid），不再采集本机 OAID；
-     * 返回空字符串由 getCachedLocalMachineDeviceCode 回退至持久化的虚拟 OAID 加密设备码。
+     * 纯逻辑决策：决定本机主账号 `deviceCode` 的生成、保留与向真机 OAID 升级策略。
+     * - 采集到有效 OAID 且不与本地其他账号碰撞时，优先使用/自动升级为真机 OAID 加密值（若此前命中重复签到，仅在手动刷新时强制回切）；
+     * - 未采集到有效 OAID（如模拟器/关闭系统广告标识符）时，若本地已有可用持久化设备码则保持原样不动，避免无意义换码与寝室重传；
+     * - 新安装且无 OAID 时，严格按官方 `bl.b.d()` 规范加密 32 位无连字符 `uniqueId`。
      */
-    private fun getLocalMachineUniqueId(@Suppress("UNUSED_PARAMETER") context: Context): String = ""
+    internal fun resolveLocalDeviceCodeDecision(
+        storedDeviceCode: String,
+        isStoredNotRandomized: Boolean,
+        isStoredDuplicatedBefore: Boolean,
+        storedUniqueId: String,
+        oaidResult: LocalOaidResult,
+        occupiedDeviceCodes: Set<String>,
+        isForceUpgradeOaid: Boolean = false
+    ): LocalDeviceCodeDecision {
+        val isStoredUsable = isUsableDeviceCode(storedDeviceCode, occupiedDeviceCodes)
+
+        if (oaidResult.isAvailable) {
+            val oaidDeviceCode = encryptDeviceCode(oaidResult.oaid)
+            if (oaidDeviceCode !in occupiedDeviceCodes) {
+                if (storedDeviceCode == oaidDeviceCode && isStoredNotRandomized && !isStoredDuplicatedBefore) {
+                    return LocalDeviceCodeDecision(
+                        deviceCode = storedDeviceCode,
+                        isNotRandomizedDeviceCode = true,
+                        source = DeviceCodeSource.OAID_CACHED,
+                        shouldWrite = false,
+                        shouldClearDuplicatedFlag = false
+                    )
+                }
+                if (isStoredDuplicatedBefore && isStoredUsable && !isForceUpgradeOaid) {
+                    return LocalDeviceCodeDecision(
+                        deviceCode = storedDeviceCode,
+                        isNotRandomizedDeviceCode = false,
+                        source = DeviceCodeSource.FALLBACK_CACHED,
+                        shouldWrite = false,
+                        shouldClearDuplicatedFlag = false
+                    )
+                }
+                val isUpgrade = storedDeviceCode.isNotEmpty() && storedDeviceCode != oaidDeviceCode
+                return LocalDeviceCodeDecision(
+                    deviceCode = oaidDeviceCode,
+                    isNotRandomizedDeviceCode = true,
+                    source = if (isUpgrade) DeviceCodeSource.UPGRADED_TO_OAID else DeviceCodeSource.OAID_FRESH,
+                    shouldWrite = true,
+                    shouldClearDuplicatedFlag = true
+                )
+            }
+
+            // 真机 OAID 与本地其他已存代签账号冲突（例如曾同机导出多个号），保留或回退为不冲突设备码
+            if (isStoredUsable) {
+                return LocalDeviceCodeDecision(
+                    deviceCode = storedDeviceCode,
+                    isNotRandomizedDeviceCode = false,
+                    source = DeviceCodeSource.OAID_COLLIDED_FALLBACK,
+                    shouldWrite = isStoredNotRandomized,
+                    shouldClearDuplicatedFlag = false
+                )
+            }
+            val fallbackCode = generateUniqueIdBasedDeviceCode(storedUniqueId, occupiedDeviceCodes)
+            return LocalDeviceCodeDecision(
+                deviceCode = fallbackCode,
+                isNotRandomizedDeviceCode = false,
+                source = DeviceCodeSource.OAID_COLLIDED_FALLBACK,
+                shouldWrite = true,
+                shouldClearDuplicatedFlag = false
+            )
+        }
+
+        // 未获取到真机 OAID：已有合法持久化设备码则原样保留，不破坏已有稳定性
+        if (isStoredUsable) {
+            return LocalDeviceCodeDecision(
+                deviceCode = storedDeviceCode,
+                isNotRandomizedDeviceCode = isStoredNotRandomized,
+                source = DeviceCodeSource.FALLBACK_CACHED,
+                shouldWrite = false,
+                shouldClearDuplicatedFlag = false
+            )
+        }
+
+        val trimmedUniqueId = storedUniqueId.trim()
+        val uniqueIdCandidate = if (trimmedUniqueId.isNotEmpty() && !OaidValidator.isInvalidZeroOaid(trimmedUniqueId)) {
+            encryptDeviceCode(trimmedUniqueId)
+        } else {
+            null
+        }
+        return if (uniqueIdCandidate != null && uniqueIdCandidate !in occupiedDeviceCodes) {
+            LocalDeviceCodeDecision(
+                deviceCode = uniqueIdCandidate,
+                isNotRandomizedDeviceCode = false,
+                source = DeviceCodeSource.FALLBACK_UNIQUE_ID,
+                shouldWrite = true,
+                shouldClearDuplicatedFlag = false
+            )
+        } else {
+            LocalDeviceCodeDecision(
+                deviceCode = generateUniqueDeviceCode(occupiedDeviceCodes),
+                isNotRandomizedDeviceCode = false,
+                source = DeviceCodeSource.FALLBACK_RANDOM,
+                shouldWrite = true,
+                shouldClearDuplicatedFlag = false
+            )
+        }
+    }
+
+    suspend fun getCachedLocalMachineDeviceCode(
+        context: Context,
+        forceRefreshOaid: Boolean = false
+    ): String = resolveLocalMachineDeviceCodeInternal(
+        context = context,
+        forceRefreshOaid = forceRefreshOaid
+    ).first
+
+    /**
+     * 设置页“重新检测 OAID”入口：绕过内存缓存重新探测系统 OAID，并在拿到真机 OAID 后立即更新本机设备码与内存客户端。
+     */
+    suspend fun refreshLocalMachineDeviceCode(context: Context): LocalDeviceCodeResolution =
+        resolveLocalMachineDeviceCodeInternal(
+            context = context,
+            forceRefreshOaid = true
+        ).second
+
+    private suspend fun resolveLocalMachineDeviceCodeInternal(
+        context: Context,
+        forceRefreshOaid: Boolean
+    ): Pair<String, LocalDeviceCodeResolution> {
+        val oaidResult = LocalOaidReader.getOaid(context, forceRefresh = forceRefreshOaid)
+        val initialDataStore = context.chaoxingDataStore.data.first()
+        val initialPhone = initialDataStore.loginSession.phoneNumber
+        val ensuredUniqueId = if (initialPhone.isNotEmpty()) {
+            getOrRandomUniqueId(context, initialPhone)
+        } else {
+            initialDataStore.loginSession.uniqueId.ifEmpty { randomUniqueId() }
+        }
+
+        var finalDecision: LocalDeviceCodeDecision? = null
+        val updatedStore = context.chaoxingDataStore.updateData { currentDataStore ->
+            val currentLogin = currentDataStore.loginSession
+            val currentPhone = currentLogin.phoneNumber
+            val currentUniqueId = currentLogin.uniqueId.ifEmpty { ensuredUniqueId }
+            val currentOccupied = collectOccupiedDeviceCodes(
+                currentDataStore,
+                excludePhoneNumber = currentPhone.takeIf { it.isNotEmpty() }
+            )
+            val decision = resolveLocalDeviceCodeDecision(
+                storedDeviceCode = currentLogin.deviceCode,
+                isStoredNotRandomized = currentLogin.isNotRandomizedDeviceCode,
+                isStoredDuplicatedBefore = currentLogin.isDeviceCodeDuplicatedSignBefore,
+                storedUniqueId = currentUniqueId,
+                oaidResult = oaidResult,
+                occupiedDeviceCodes = currentOccupied,
+                isForceUpgradeOaid = forceRefreshOaid
+            )
+            finalDecision = decision
+            if (!decision.shouldWrite || currentPhone.isEmpty()) {
+                currentDataStore
+            } else {
+                val loginBuilder = currentLogin.toBuilder()
+                    .setDeviceCode(decision.deviceCode)
+                    .setIsNotRandomizedDeviceCode(decision.isNotRandomizedDeviceCode)
+                if (currentLogin.uniqueId.isEmpty() && currentUniqueId.isNotEmpty()) {
+                    loginBuilder.setUniqueId(currentUniqueId)
+                }
+                if (decision.shouldClearDuplicatedFlag) {
+                    loginBuilder.setIsDeviceCodeDuplicatedSignBefore(false)
+                }
+                currentDataStore.toBuilder()
+                    .setLoginSession(loginBuilder.build())
+                    .build()
+            }
+        }
+
+        val decision = finalDecision ?: resolveLocalDeviceCodeDecision(
+            storedDeviceCode = updatedStore.loginSession.deviceCode,
+            isStoredNotRandomized = updatedStore.loginSession.isNotRandomizedDeviceCode,
+            isStoredDuplicatedBefore = updatedStore.loginSession.isDeviceCodeDuplicatedSignBefore,
+            storedUniqueId = updatedStore.loginSession.uniqueId.ifEmpty { ensuredUniqueId },
+            oaidResult = oaidResult,
+            occupiedDeviceCodes = collectOccupiedDeviceCodes(
+                updatedStore,
+                excludePhoneNumber = updatedStore.loginSession.phoneNumber.takeIf { it.isNotEmpty() }
+            ),
+            isForceUpgradeOaid = forceRefreshOaid
+        )
+
+        val resolvedPhone = updatedStore.loginSession.phoneNumber
+        val resolvedCode = updatedStore.loginSession.deviceCode.ifEmpty { decision.deviceCode }
+        if (resolvedPhone.isNotEmpty() && resolvedCode.isNotEmpty()) {
+            ChaoxingHttpClient.instance?.takeIf { it.phoneNumber == resolvedPhone }?.let { client ->
+                client.deviceCode = resolvedCode
+            }
+        }
+
+        val isUpgraded = decision.source == DeviceCodeSource.UPGRADED_TO_OAID
+        val resolution = LocalDeviceCodeResolution(
+            oaidResult = oaidResult,
+            source = decision.source,
+            isNotRandomizedDeviceCode = decision.isNotRandomizedDeviceCode,
+            isUpgraded = isUpgraded
+        )
+        _latestLocalDeviceCodeResolution.value = resolution
+
+        val logKey = "${oaidResult.status.wireName}|${oaidResult.provider}|${oaidResult.oaidLength}|${decision.source.wireName}"
+        if (forceRefreshOaid || isUpgraded || logKey != lastReportedOaidLogKey) {
+            lastReportedOaidLogKey = logKey
+            DiagnosticLogger.logOaidStatus(
+                oaidStatus = oaidResult.status.wireName,
+                isOaidAvailable = oaidResult.isAvailable,
+                provider = oaidResult.provider,
+                oaidLength = oaidResult.oaidLength,
+                deviceCodeSource = decision.source.wireName,
+                isUpgraded = isUpgraded,
+                errorSummary = oaidResult.errorSummary,
+                isManualRefresh = forceRefreshOaid
+            )
+        }
+        return resolvedCode to resolution
+    }
+
+    /**
+     * 对齐学在西电无 OAID 回退分支 `bl.b.d()`：生成 32 位小写无连字符 UUID v4 后做 AES-128-ECB 加密。
+     */
+    fun randomizedDeviceCode(): String {
+        var fallbackUniqueId = randomUniqueId()
+        while (OaidValidator.isInvalidZeroOaid(fallbackUniqueId)) {
+            fallbackUniqueId = randomUniqueId()
+        }
+        return encryptDeviceCode(fallbackUniqueId)
+    }
 
     @SuppressLint("HardwareIds")
     private fun buildDeviceInfo(
@@ -525,7 +795,8 @@ object ChaoxingDeviceInfoHelper {
         if (index < 0) return generateUniqueDeviceCode(occupiedDeviceCodes)
         val storedDeviceCode = dataStore.getOtherUsers(index).deviceCode
         if (isUsableDeviceCode(storedDeviceCode, occupiedDeviceCodes)) return storedDeviceCode
-        val generated = generateUniqueDeviceCode(occupiedDeviceCodes)
+        val storedUniqueId = dataStore.getOtherUsers(index).uniqueId
+        val generated = generateUniqueIdBasedDeviceCode(storedUniqueId, occupiedDeviceCodes)
         val updatedStore = context.chaoxingDataStore.updateData { current ->
             val currentIndex =
                 current.otherUsersList.indexOfFirst { it.phoneNumber == phoneNumber }
@@ -539,7 +810,10 @@ object ChaoxingDeviceInfoHelper {
             val finalCode = if (generated !in currentOccupied) {
                 generated
             } else {
-                generateUniqueDeviceCode(currentOccupied)
+                generateUniqueIdBasedDeviceCode(
+                    current.getOtherUsers(currentIndex).uniqueId,
+                    currentOccupied
+                )
             }
             current.toBuilder().setOtherUsers(
                 currentIndex,

@@ -43,7 +43,8 @@ object ChaoxingOtherUserHelper {
         sharedEntity: ChaoxingOtherUserSharedEntity,
         occupiedDeviceCodes: Set<String>
     ): ChaoxingOtherUserSession {
-        val sharedDeviceCode = sharedEntity.deviceCode?.takeIf { it.isNotEmpty() }
+        val sharedDeviceCode =
+            ChaoxingDeviceInfoHelper.normalizeSharedDeviceCode(sharedEntity.deviceCode)
         val sharedUniqueId = sharedEntity.uniqueId?.takeIf { it.isNotEmpty() }
         val isHasSharedEnhancedInfo =
             sharedUniqueId != null && sharedEntity.deviceModel?.isNotBlank() == true
@@ -76,7 +77,10 @@ object ChaoxingOtherUserHelper {
                     .setIsDeviceCodeDuplicatedSignBefore(false)
             } else {
                 builder.setDeviceCode(
-                    ChaoxingDeviceInfoHelper.generateUniqueDeviceCode(occupiedDeviceCodes)
+                    ChaoxingDeviceInfoHelper.generateUniqueIdBasedDeviceCode(
+                        sharedUniqueId ?: uniqueId,
+                        occupiedDeviceCodes
+                    )
                 )
                     .setIsNotRandomizedDeviceCode(false)
             }
@@ -136,8 +140,12 @@ object ChaoxingOtherUserHelper {
             val faceObjectIds = selectedFaceObjectIds
                 .distinct()
                 .filter { it in availableFaceObjectIds }.take(ChaoxingFaceHelper.MAX_FACE_IMAGES)
-            val deviceCode = sharedEntity.deviceCode?.takeIf { it.isNotEmpty() }
-                ?: ChaoxingDeviceInfoHelper.getOrRandomDeviceCode(context, sharedEntity.phoneNumber)
+            val deviceCode =
+                ChaoxingDeviceInfoHelper.normalizeSharedDeviceCode(sharedEntity.deviceCode)
+                    ?: ChaoxingDeviceInfoHelper.getOrRandomDeviceCode(
+                        context,
+                        sharedEntity.phoneNumber
+                    )
             val uniqueId = sharedEntity.uniqueId?.takeIf { it.isNotEmpty() }
                 ?: ChaoxingDeviceInfoHelper.getOrRandomUniqueId(context, sharedEntity.phoneNumber)
             val deviceModel = sharedEntity.deviceModel?.trim()
@@ -440,7 +448,8 @@ object ChaoxingOtherUserHelper {
                     context.chaoxingDataStore.data.first(),
                     excludePhoneNumber = sharedEntity.phoneNumber
                 )
-                val sharedDeviceCode = sharedEntity.deviceCode?.takeIf { it.isNotEmpty() }
+                val sharedDeviceCode =
+            ChaoxingDeviceInfoHelper.normalizeSharedDeviceCode(sharedEntity.deviceCode)
                 val isSharedDeviceCodeUsable = sharedDeviceCode != null &&
                         ChaoxingDeviceInfoHelper.isUsableDeviceCode(
                             sharedDeviceCode,
@@ -460,7 +469,10 @@ object ChaoxingOtherUserHelper {
                     )
 
                     else -> Triple(
-                        ChaoxingDeviceInfoHelper.generateUniqueDeviceCode(latestOccupiedDeviceCodes),
+                        ChaoxingDeviceInfoHelper.generateUniqueIdBasedDeviceCode(
+                            sessionUniqueId,
+                            latestOccupiedDeviceCodes
+                        ),
                         false,
                         false
                     )

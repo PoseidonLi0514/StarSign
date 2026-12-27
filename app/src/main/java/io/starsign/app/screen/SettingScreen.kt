@@ -33,7 +33,10 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.serialization.Serializable
 import io.starsign.app.BuildConfig
+import io.starsign.app.api.ChaoxingDeviceInfoHelper
 import io.starsign.app.api.ChaoxingHttpClient
+import io.starsign.app.api.LocalOaidReader
+import io.starsign.app.api.LocalOaidStatus
 import io.starsign.app.components.AppUpdateDialog
 import io.starsign.app.data.settings.SettingsRepository
 import io.starsign.app.feature.settings.AccountSection
@@ -89,6 +92,8 @@ fun SettingScreen(
     val displayUserEntity =
         (cloneClient ?: ChaoxingHttpClient.instance)?.userEntity
     val diagnosticQueueStats by DiagnosticLogger.queueStats.collectAsState()
+    val deviceCodeResolution by ChaoxingDeviceInfoHelper.latestLocalDeviceCodeResolution.collectAsState()
+    var isRefreshingOaid by remember { mutableStateOf(false) }
     var isUploadingDiagnosticLogs by remember { mutableStateOf(false) }
     var isShowSignoffDialog by remember { mutableStateOf(false) }
     var isCommandDialogVisible by remember { mutableStateOf(false) }
@@ -97,6 +102,17 @@ fun SettingScreen(
         mutableStateOf<AppUpdateCheckResult.UpdateAvailable?>(null)
     }
     var isExternalProviderInformationTipsDialogVisible by remember { mutableStateOf(false) }
+
+    LaunchedEffect(Unit) {
+        if (ChaoxingDeviceInfoHelper.latestLocalDeviceCodeResolution.value == null) {
+            runCatching {
+                ChaoxingDeviceInfoHelper.getCachedLocalMachineDeviceCode(context)
+            }.onFailure { throwable ->
+                if (throwable is CancellationException) throw throwable
+                throwable.logUnexpectedError("SettingScreen.loadOaidStatus")
+            }
+        }
+    }
 
     // 消费来自外部 Intent 的一次性设置提示请求，避免重组或返回时重复弹窗。
     LaunchedEffect(isExternalQueryTipsPending) {
@@ -177,6 +193,44 @@ fun SettingScreen(
         AccountSection(
             account = uiState.account,
             imageLoader = imageLoader,
+            deviceCodeResolution = deviceCodeResolution,
+            isRefreshingOaid = isRefreshingOaid,
+            onRefreshOaid = {
+                if (isRefreshingOaid) return@AccountSection
+                isRefreshingOaid = true
+                coroutineScope.launch {
+                    runCatching {
+                        ChaoxingDeviceInfoHelper.refreshLocalMachineDeviceCode(context)
+                    }.onSuccess { resolution ->
+                        isRefreshingOaid = false
+                        val oaid = resolution.oaidResult
+                        val message = when {
+                            resolution.isUpgraded ->
+                                "已获取真机 OAID 并升级本机设备码，寝室成员将自动同步"
+                            oaid.isAvailable &&
+                                resolution.source == ChaoxingDeviceInfoHelper.DeviceCodeSource.OAID_COLLIDED_FALLBACK ->
+                                "真机 OAID 与本地代签账号冲突，已继续使用独立设备码"
+                            oaid.isAvailable ->
+                                "已通过 ${LocalOaidReader.providerDisplayName(oaid.provider)} 验证真机 OAID，设备码与官方学在西电一致"
+                            oaid.status == LocalOaidStatus.ZERO_OR_LIMITED ->
+                                "仍未获取到 OAID：请在系统隐私设置开启广告标识符（OAID）"
+                            oaid.status == LocalOaidStatus.UNSUPPORTED ->
+                                "当前设备不支持系统 OAID，已继续使用固定设备码"
+                            else ->
+                                "OAID 检测失败（${oaid.errorSummary ?: "未知错误"}），已继续使用固定设备码"
+                        }
+                        snackbarHostState.displaySnackbar(message, coroutineScope)
+                    }.onFailure { throwable ->
+                        isRefreshingOaid = false
+                        if (throwable is CancellationException) throw throwable
+                        snackbarHostState.displaySnackbar(
+                            "重新检测 OAID 失败：${throwable.message ?: throwable.javaClass.simpleName}",
+                            coroutineScope
+                        )
+                        throwable.logUnexpectedError("SettingScreen.refreshOaid")
+                    }
+                }
+            },
             onRequestSignoff = { isShowSignoffDialog = true },
             onNavigateFavoriteLocation = naviToFavoriteLocationSetting
         )
