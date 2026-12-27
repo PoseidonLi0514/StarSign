@@ -86,6 +86,7 @@ import io.starsign.app.api.ChaoxingFaceHelper
 import io.starsign.app.api.ChaoxingHttpClient
 import io.starsign.app.api.ChaoxingOtherUserHelper.getSessionPuid
 import io.starsign.app.data.dorm.DormCrypto
+import io.starsign.app.data.dorm.DormRepositoryProvider
 import io.starsign.app.datastore.ChaoxingOtherUserSession
 import io.starsign.app.datastore.OtherUserTagType
 import io.starsign.app.entity.ChaoxingSignResult
@@ -399,6 +400,8 @@ fun OtherUserSelectorComponent(
 
         var isDatastoreLoadReady by remember { mutableStateOf(false) }
         LaunchedEffect(Unit) {
+            // 非阻塞异步触发寝室静默节流同步（30 秒节流），不阻塞代签选人列表首帧渲染
+            DormRepositoryProvider.getAutoSyncCoordinator(context).onOtherUserSelectorOpened()
             val clonePhoneNumber = if (isCloneSession) {
                 ChaoxingHttpClient.cloneInstance?.phoneNumber
             } else {

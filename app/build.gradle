@@ -82,6 +82,30 @@ def dormEndpointB64 = Base64.encoder.encodeToString(dormEndpoint.getBytes("UTF-8
 def dormAppTokenB64 = Base64.encoder.encodeToString(dormAppToken.getBytes("UTF-8"))
 def dormCertPemB64 = dormCertPemBase64Env ?: Base64.encoder.encodeToString(dormCertPem.getBytes("UTF-8"))
 
+// 可选：寝室 SuperLink 静态跳转页地址（如 https://dorm.example.com/dorm/join），留空则客户端自动降级为 starsign://dorm-join
+def dormSuperlinkBaseUrl = (readConfigValue("dorm.superlinkBaseUrl", ["DORM_SUPERLINK_BASE_URL"]) ?: "").replaceAll("/+\$", "")
+def dormSuperlinkScheme = "starsign-disabled"
+def dormSuperlinkHost = "disabled.local"
+def dormSuperlinkPathPrefix = "/dorm/join"
+def dormSuperlinkBaseUrlNormalized = ""
+if (!dormSuperlinkBaseUrl.isEmpty()) {
+    try {
+        def parsedSuperlink = java.net.URI.create(dormSuperlinkBaseUrl)
+        if ("https".equalsIgnoreCase(parsedSuperlink.scheme) && parsedSuperlink.host != null && !parsedSuperlink.host.trim().isEmpty()) {
+            dormSuperlinkScheme = "https"
+            dormSuperlinkHost = parsedSuperlink.host.trim()
+            def rawPath = parsedSuperlink.path ?: ""
+            dormSuperlinkPathPrefix = rawPath.isEmpty() ? "/" : rawPath
+            dormSuperlinkBaseUrlNormalized = dormSuperlinkBaseUrl
+        } else {
+            logger.warn("忽略非法的 dorm.superlinkBaseUrl 配置（须为合法 https URL）：${dormSuperlinkBaseUrl}")
+        }
+    } catch (IllegalArgumentException ignored) {
+        logger.warn("忽略无法解析的 dorm.superlinkBaseUrl 配置：${dormSuperlinkBaseUrl}")
+    }
+}
+def dormSuperlinkBaseUrlB64 = Base64.encoder.encodeToString(dormSuperlinkBaseUrlNormalized.getBytes("UTF-8"))
+
 base {
     archivesName = "StarSign-v${appVersionName}-arm64-v8a"
 }
@@ -107,10 +131,14 @@ android {
         buildConfigField("String", "DORM_ENDPOINT_B64", "\"${dormEndpointB64}\"")
         buildConfigField("String", "DORM_APP_TOKEN_B64", "\"${dormAppTokenB64}\"")
         buildConfigField("String", "DORM_CERT_PEM_B64", "\"${dormCertPemB64}\"")
+        buildConfigField("String", "DORM_SUPERLINK_BASE_URL_B64", "\"${dormSuperlinkBaseUrlB64}\"")
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         manifestPlaceholders = [
-                BAIDU_API_KEY: baiduApiKey
+                BAIDU_API_KEY: baiduApiKey,
+                DORM_SUPERLINK_SCHEME: dormSuperlinkScheme,
+                DORM_SUPERLINK_HOST: dormSuperlinkHost,
+                DORM_SUPERLINK_PATH_PREFIX: dormSuperlinkPathPrefix
         ]
     }
 

@@ -3,169 +3,107 @@ package io.starsign.app.data.dorm
 import io.starsign.app.utilities.ChaoxingPredictableException
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import java.security.KeyPairGenerator
-import java.security.spec.ECGenParameterSpec
 import java.util.Base64
 import javax.crypto.AEADBadTagException
+import javax.crypto.Mac
+import javax.crypto.spec.SecretKeySpec
 
 class DormCryptoTest {
 
     @Test
-    fun `ecdh envelope wrap and unwrap recovers exact room key and matches server wire format`() {
-        val alice = DormCrypto.generateEcKeyPair()
+    fun `roomKey encodes as 43-char Base64URL without padding and round-trips`() {
         val roomKey = DormCrypto.generateRoomKey()
+        assertEquals(32, roomKey.size)
+        val encoded = DormCrypto.encodeRoomKey(roomKey)
+        assertEquals(43, encoded.length)
+        assertTrue(Regex("^[A-Za-z0-9_-]{43}$").matches(encoded))
+        assertArrayEquals(roomKey, DormCrypto.decodeRoomKey(encoded))
+    }
 
-        // 验证客户端生成的 P-256 公钥严格符合服务端 91 字节未压缩 SPKI DER 前缀协议
-        val pubBytes = Base64.getDecoder().decode(alice.publicKeyB64)
-        val expectedPrefixHex = "3059301306072a8648ce3d020106082a8648ce3d03010703420004"
-        assertEquals(91, pubBytes.size)
-        assertEquals(expectedPrefixHex, pubBytes.take(27).joinToString("") { "%02x".format(it) })
-
-        val envelope = DormCrypto.wrapRoomKeyForRecipient(
-            roomKey = roomKey,
-            recipientPublicKeyB64 = alice.publicKeyB64,
-            dormId = "dorm_abc123",
-            recipientMemberId = "mem_alice",
-            keyVersion = 1
-        )
-
-        // 验证信封字段字节长度严格匹配服务端校验（91B SPKI / 12B IV / 48B AES-256-GCM 密文）
-        assertEquals(91, Base64.getDecoder().decode(envelope.ephemeralPublicKeyB64).size)
-        assertEquals(12, Base64.getDecoder().decode(envelope.ivB64).size)
-        assertEquals(48, Base64.getDecoder().decode(envelope.ciphertextB64).size)
-
-        val recovered = DormCrypto.unwrapRoomKey(
-            envelope = envelope,
-            recipientPrivateKeyB64 = alice.privateKeyB64,
-            dormId = "dorm_abc123",
-            recipientMemberId = "mem_alice",
-            keyVersion = 1
-        )
-        assertArrayEquals(roomKey, recovered)
+    @Test(expected = ChaoxingPredictableException::class)
+    fun `decodeRoomKey rejects invalid key length`() {
+        val shortKey = Base64.getUrlEncoder().withoutPadding().encodeToString(ByteArray(16))
+        DormCrypto.decodeRoomKey(shortKey)
     }
 
     @Test
-    fun `unwrap fails for wrong recipient private key or tampered aad context`() {
-        val alice = DormCrypto.generateEcKeyPair()
-        val bob = DormCrypto.generateEcKeyPair()
+    fun `computePhoneHash matches v2 HMAC-SHA256 wire specification`() {
+        val roomKey = ByteArray(32) { it.toByte() }
+        val dormId = "dorm_0123456789abcdef01234567"
+        val phone = "13800138000"
+
+        val actual = DormCrypto.computePhoneHash(roomKey, dormId, "  $phone  ")
+        val mac = Mac.getInstance("HmacSHA256")
+        mac.init(SecretKeySpec(roomKey, "HmacSHA256"))
+        val expected = mac.doFinal("starsign-dorm-phone:v2:$dormId:$phone".toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it) }
+
+        assertEquals(64, actual.length)
+        assertEquals(expected, actual)
+        assertNotEquals(actual, DormCrypto.computePhoneHash(roomKey, "dorm_other_00000000000000", phone))
+        assertNotEquals(actual, DormCrypto.computePhoneHash(roomKey, dormId, "13900139000"))
+    }
+
+    @Test
+    fun `account payload encrypt and decrypt round-trips with random IV`() {
         val roomKey = DormCrypto.generateRoomKey()
+        val dormId = DormCrypto.generateDormId()
+        val phoneHash = DormCrypto.computePhoneHash(roomKey, dormId, "13812345678")
+        val plain = """{"phoneNumber":"13812345678","encryptedPassword":"enc","userName":"张三"}"""
 
-        val envelope = DormCrypto.wrapRoomKeyForRecipient(
-            roomKey = roomKey,
-            recipientPublicKeyB64 = alice.publicKeyB64,
-            dormId = "dorm_1",
-            recipientMemberId = "mem_alice",
-            keyVersion = 1
+        val blob1 = DormCrypto.encryptAccountPayload(roomKey, dormId, phoneHash, plain)
+        val blob2 = DormCrypto.encryptAccountPayload(roomKey, dormId, phoneHash, plain)
+
+        assertNotEquals(blob1.ivB64, blob2.ivB64)
+        assertEquals(12, Base64.getDecoder().decode(blob1.ivB64).size)
+        assertEquals(
+            plain,
+            DormCrypto.decryptAccountPayload(roomKey, dormId, phoneHash, blob1.ivB64, blob1.ciphertextB64)
         )
-
-        val wrongKeyResult = runCatching {
-            DormCrypto.unwrapRoomKey(
-                envelope = envelope,
-                recipientPrivateKeyB64 = bob.privateKeyB64,
-                dormId = "dorm_1",
-                recipientMemberId = "mem_alice",
-                keyVersion = 1
-            )
-        }
-        assertTrue(wrongKeyResult.isFailure)
-
-        val wrongVersionResult = runCatching {
-            DormCrypto.unwrapRoomKey(
-                envelope = envelope,
-                recipientPrivateKeyB64 = alice.privateKeyB64,
-                dormId = "dorm_1",
-                recipientMemberId = "mem_alice",
-                keyVersion = 2
-            )
-        }
-        assertTrue(wrongVersionResult.exceptionOrNull() is AEADBadTagException)
     }
 
-    @Test
-    fun `decodeRoomKey and wrapRoomKey reject invalid inputs with ChaoxingPredictableException`() {
-        val badBase64 = runCatching { DormCrypto.decodeRoomKey("!!!invalid_b64!!!") }
-        assertTrue(badBase64.exceptionOrNull() is ChaoxingPredictableException)
-
-        val wrongLen = runCatching {
-            DormCrypto.decodeRoomKey(Base64.getEncoder().encodeToString(ByteArray(16)))
-        }
-        assertTrue(wrongLen.exceptionOrNull() is ChaoxingPredictableException)
-
-        // 非 secp256r1 曲线（如 secp384r1）公钥必须被拒绝
-        val p384Gen = KeyPairGenerator.getInstance("EC").apply {
-            initialize(ECGenParameterSpec("secp384r1"))
-        }
-        val p384PubB64 = Base64.getEncoder().encodeToString(p384Gen.generateKeyPair().public.encoded)
-        val wrongCurve = runCatching {
-            DormCrypto.wrapRoomKeyForRecipient(
-                roomKey = DormCrypto.generateRoomKey(),
-                recipientPublicKeyB64 = p384PubB64,
-                dormId = "dorm_1",
-                recipientMemberId = "mem_1",
-                keyVersion = 1
-            )
-        }
-        assertTrue(wrongCurve.exceptionOrNull() is ChaoxingPredictableException)
-    }
-
-    @Test
-    fun `payload encrypt and decrypt round trip and reject cross-member replay`() {
+    @Test(expected = AEADBadTagException::class)
+    fun `decrypt rejects cross-dorm AAD replay`() {
         val roomKey = DormCrypto.generateRoomKey()
-        val plaintext = """{"phoneNumber":"13800138000","encryptedPassword":"abc","userName":"张三"}"""
+        val dormA = "dorm_aaaaaaaaaaaaaaaaaaaaaaaa"
+        val dormB = "dorm_bbbbbbbbbbbbbbbbbbbbbbbb"
+        val phoneHash = DormCrypto.computePhoneHash(roomKey, dormA, "13812345678")
+        val blob = DormCrypto.encryptAccountPayload(roomKey, dormA, phoneHash, """{"k":"v"}""")
 
-        val blob = DormCrypto.encryptPayload(
-            roomKey = roomKey,
-            plaintextJson = plaintext,
-            dormId = "dorm_302",
-            memberId = "mem_1",
-            keyVersion = 3
-        )
-        assertNotEquals(plaintext, blob.ciphertextB64)
-        assertEquals(12, Base64.getDecoder().decode(blob.ivB64).size)
-        assertTrue(Base64.getDecoder().decode(blob.ciphertextB64).size >= 17)
+        DormCrypto.decryptAccountPayload(roomKey, dormB, phoneHash, blob.ivB64, blob.ciphertextB64)
+    }
 
-        val decrypted = DormCrypto.decryptPayload(
-            roomKey = roomKey,
-            ivB64 = blob.ivB64,
-            ciphertextB64 = blob.ciphertextB64,
-            dormId = "dorm_302",
-            memberId = "mem_1",
-            keyVersion = 3
-        )
-        assertEquals(plaintext, decrypted)
+    @Test(expected = AEADBadTagException::class)
+    fun `decrypt rejects cross-phoneHash slot substitution`() {
+        val roomKey = DormCrypto.generateRoomKey()
+        val dormId = DormCrypto.generateDormId()
+        val hashA = DormCrypto.computePhoneHash(roomKey, dormId, "13800000001")
+        val hashB = DormCrypto.computePhoneHash(roomKey, dormId, "13800000002")
+        val blob = DormCrypto.encryptAccountPayload(roomKey, dormId, hashA, """{"k":"v"}""")
 
-        val replayResult = runCatching {
-            DormCrypto.decryptPayload(
-                roomKey = roomKey,
-                ivB64 = blob.ivB64,
-                ciphertextB64 = blob.ciphertextB64,
-                dormId = "dorm_302",
-                memberId = "mem_2",
-                keyVersion = 3
-            )
-        }
-        assertTrue(replayResult.exceptionOrNull() is AEADBadTagException)
-
-        val badIvLen = runCatching {
-            DormCrypto.decryptPayload(
-                roomKey = roomKey,
-                ivB64 = Base64.getEncoder().encodeToString(ByteArray(8)),
-                ciphertextB64 = blob.ciphertextB64,
-                dormId = "dorm_302",
-                memberId = "mem_1",
-                keyVersion = 3
-            )
-        }
-        assertTrue(badIvLen.exceptionOrNull() is ChaoxingPredictableException)
+        DormCrypto.decryptAccountPayload(roomKey, dormId, hashB, blob.ivB64, blob.ciphertextB64)
     }
 
     @Test
-    fun `mask phone number hides middle digits`() {
+    fun `maskPhoneNumber and id generators follow expected format`() {
         assertEquals("138****5678", DormCrypto.maskPhoneNumber("13812345678"))
-        assertEquals("***9999", DormCrypto.maskPhoneNumber("9999"))
-        assertEquals("未知号码", DormCrypto.maskPhoneNumber(""))
+        assertEquals("***5678", DormCrypto.maskPhoneNumber("125678"))
+        assertEquals("未知号码", DormCrypto.maskPhoneNumber("   "))
+        assertTrue(DormCrypto.generateMemberId().startsWith("mem_"))
+        assertTrue(DormCrypto.generateDormId().startsWith("dorm_"))
+        assertTrue(DormCrypto.generateMemberIdentitySecret().length >= 32)
+        assertTrue(DormCrypto.canDecodeRoomKey(DormCrypto.encodeRoomKey(DormCrypto.generateRoomKey())))
+        assertFalse(DormCrypto.canDecodeRoomKey("not+valid/standard==b64"))
+        assertFalse(DormCrypto.canDecodeRoomKey(""))
+    }
+
+    @Test(expected = io.starsign.app.utilities.ChaoxingPredictableException::class)
+    fun `encrypt rejects blank phoneHash AAD binding`() {
+        val roomKey = DormCrypto.generateRoomKey()
+        DormCrypto.encryptAccountPayload(roomKey, "dorm_0123456789abcdef01234567", "   ", """{"k":"v"}""")
     }
 }

@@ -1,0 +1,308 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="referrer" content="no-referrer" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; form-action 'none'; base-uri 'none';" />
+  <title>加入 StarSign 寝室</title>
+  <style>
+    :root {
+      color-scheme: light dark;
+      --bg: #f6f7fb;
+      --card: #ffffff;
+      --text: #16181d;
+      --muted: #5f6675;
+      --primary: #2563eb;
+      --primary-hover: #1d4ed8;
+      --border: #e4e7ef;
+      --warn-bg: #fff7ed;
+      --warn-text: #9a3412;
+      --ok-bg: #ecfdf5;
+      --ok-text: #065f46;
+      --err-bg: #fef2f2;
+      --err-text: #991b1b;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #0f1218;
+        --card: #181c25;
+        --text: #f1f5f9;
+        --muted: #94a3b8;
+        --primary: #3b82f6;
+        --primary-hover: #60a5fa;
+        --border: #2a3140;
+        --warn-bg: #3b2210;
+        --warn-text: #fdba74;
+        --ok-bg: #0c2e22;
+        --ok-text: #6ee7b7;
+        --err-bg: #3b1316;
+        --err-text: #fca5a5;
+      }
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 20px;
+    }
+    .card {
+      width: 100%;
+      max-width: 420px;
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 20px;
+      padding: 28px 24px;
+      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.08);
+    }
+    .badge {
+      display: inline-block;
+      font-size: 12px;
+      font-weight: 600;
+      padding: 4px 10px;
+      border-radius: 999px;
+      background: rgba(37, 99, 235, 0.12);
+      color: var(--primary);
+      margin-bottom: 12px;
+    }
+    h1 {
+      margin: 0 0 8px;
+      font-size: 22px;
+      line-height: 1.3;
+    }
+    .subtitle {
+      margin: 0 0 20px;
+      font-size: 14px;
+      line-height: 1.6;
+      color: var(--muted);
+    }
+    .banner {
+      display: none;
+      padding: 12px 14px;
+      border-radius: 12px;
+      font-size: 13px;
+      line-height: 1.55;
+      margin-bottom: 16px;
+    }
+    .banner.warn { background: var(--warn-bg); color: var(--warn-text); }
+    .banner.ok { background: var(--ok-bg); color: var(--ok-text); }
+    .banner.err { background: var(--err-bg); color: var(--err-text); }
+    .btn {
+      width: 100%;
+      border: none;
+      border-radius: 12px;
+      padding: 13px 16px;
+      font-size: 15px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: opacity 0.15s ease;
+    }
+    .btn + .btn { margin-top: 10px; }
+    .btn-primary { background: var(--primary); color: #ffffff; }
+    .btn-primary:hover { background: var(--primary-hover); }
+    .btn-secondary {
+      background: transparent;
+      color: var(--text);
+      border: 1px solid var(--border);
+    }
+    .btn:disabled { opacity: 0.5; cursor: not-allowed; }
+    .note {
+      margin-top: 18px;
+      padding-top: 14px;
+      border-top: 1px solid var(--border);
+      font-size: 12px;
+      line-height: 1.6;
+      color: var(--muted);
+    }
+    .wechat-mask {
+      display: none;
+      position: fixed;
+      inset: 0;
+      background: rgba(0, 0, 0, 0.78);
+      color: #ffffff;
+      padding: 24px;
+      z-index: 999;
+      flex-direction: column;
+      align-items: flex-end;
+    }
+    .wechat-mask.show { display: flex; }
+    .wechat-arrow {
+      font-size: 28px;
+      margin-right: 12px;
+      margin-bottom: 8px;
+    }
+    .wechat-box {
+      max-width: 300px;
+      background: rgba(255, 255, 255, 0.12);
+      border: 1px solid rgba(255, 255, 255, 0.25);
+      border-radius: 14px;
+      padding: 14px 16px;
+      font-size: 14px;
+      line-height: 1.6;
+    }
+    .wechat-close {
+      margin-top: 12px;
+      background: #ffffff;
+      color: #111827;
+      border: none;
+      border-radius: 8px;
+      padding: 7px 14px;
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+  </style>
+</head>
+<body>
+  <div id="wechatMask" class="wechat-mask" role="dialog" aria-modal="true">
+    <div class="wechat-arrow">↗</div>
+    <div class="wechat-box">
+      <strong>当前在内置浏览器中打开</strong><br />
+      请点击右上角 <strong>···</strong> 菜单，选择<strong>「在浏览器打开」</strong>即可自动唤起 StarSign。<br />
+      也可以关闭此提示，直接点「复制邀请链接」后打开 StarSign 寝室页自动识别。
+      <div><button id="closeMaskBtn" class="wechat-close" type="button">我知道了，改为复制链接</button></div>
+    </div>
+  </div>
+
+  <main class="card">
+    <span class="badge">StarSign</span>
+    <h1>加入寝室</h1>
+    <p id="subtitle" class="subtitle">正在打开 StarSign…</p>
+
+    <div id="statusBanner" class="banner"></div>
+
+    <button id="openAppBtn" class="btn btn-primary" type="button">在 StarSign 中打开</button>
+    <button id="copyLinkBtn" class="btn btn-secondary" type="button">复制邀请链接</button>
+
+    <div class="note">
+      本地端到端加密同步，密钥仅保存在链接 <code>#k=</code> 中，不会上传至中转页服务器。
+    </div>
+  </main>
+
+  <script>
+    (function () {
+      "use strict";
+
+      var ID_RE = /^[A-Za-z0-9_-]{12,64}$/;
+      var CODE_RE = /^[A-Za-z0-9_-]{12,64}$/;
+      var KEY_RE = /^[A-Za-z0-9_-]{42,44}$/;
+
+      var subtitleEl = document.getElementById("subtitle");
+      var bannerEl = document.getElementById("statusBanner");
+      var openBtn = document.getElementById("openAppBtn");
+      var copyBtn = document.getElementById("copyLinkBtn");
+      var maskEl = document.getElementById("wechatMask");
+      var closeMaskBtn = document.getElementById("closeMaskBtn");
+
+      function showBanner(type, text) {
+        bannerEl.className = "banner " + type;
+        bannerEl.textContent = text;
+        bannerEl.style.display = "block";
+      }
+
+      function parseHashKey(hashText) {
+        var raw = (hashText || "").replace(/^#/, "");
+        if (!raw) return "";
+        var parts = raw.split("&");
+        for (var i = 0; i < parts.length; i++) {
+          var kv = parts[i].split("=");
+          if (kv[0] === "k" && kv.length >= 2) {
+            try {
+              return decodeURIComponent(kv.slice(1).join("=")).trim();
+            } catch (e) {
+              return "";
+            }
+          }
+        }
+        return "";
+      }
+
+      var params = new URLSearchParams(window.location.search || "");
+      var dormId = (params.get("d") || "").trim();
+      var inviteCode = (params.get("c") || "").trim();
+      var roomKey = parseHashKey(window.location.hash);
+
+      var isValid = ID_RE.test(dormId) && CODE_RE.test(inviteCode) && KEY_RE.test(roomKey);
+      if (!isValid) {
+        subtitleEl.textContent = "邀请链接无效，请让群主重新发送。";
+        showBanner("err", "链接参数不完整或已损坏。");
+        openBtn.disabled = true;
+        copyBtn.disabled = true;
+        return;
+      }
+
+      var deepLink =
+        "starsign://dorm-join?d=" +
+        encodeURIComponent(dormId) +
+        "&c=" +
+        encodeURIComponent(inviteCode) +
+        "#k=" +
+        encodeURIComponent(roomKey);
+
+      var ua = navigator.userAgent || "";
+      var isInAppBrowser = /MicroMessenger|QQ\/|Weibo|DingTalk|AlipayClient/i.test(ua);
+
+      function triggerOpenApp() {
+        if (isInAppBrowser) {
+          maskEl.classList.add("show");
+          return;
+        }
+        window.location.href = deepLink;
+      }
+
+      function copyText(text) {
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          return navigator.clipboard.writeText(text);
+        }
+        return new Promise(function (resolve, reject) {
+          try {
+            var ta = document.createElement("textarea");
+            ta.value = text;
+            ta.setAttribute("readonly", "");
+            ta.style.position = "fixed";
+            ta.style.opacity = "0";
+            document.body.appendChild(ta);
+            ta.select();
+            var ok = document.execCommand("copy");
+            document.body.removeChild(ta);
+            if (ok) resolve();
+            else reject(new Error("copy_failed"));
+          } catch (err) {
+            reject(err);
+          }
+        });
+      }
+
+      openBtn.addEventListener("click", triggerOpenApp);
+      copyBtn.addEventListener("click", function () {
+        copyText(deepLink).then(
+          function () {
+            showBanner("ok", "已复制链接，打开 StarSign 寝室页即可自动识别加入。");
+          },
+          function () {
+            showBanner("warn", "无法自动复制，请手动复制地址栏链接后粘贴到 StarSign 寝室页。");
+          }
+        );
+      });
+      closeMaskBtn.addEventListener("click", function () {
+        maskEl.classList.remove("show");
+      });
+
+      if (isInAppBrowser) {
+        subtitleEl.textContent = "请点右上角「在浏览器打开」，或复制链接后打开 StarSign。";
+        showBanner("warn", "微信/QQ 内置浏览器无法直接唤起应用。");
+        maskEl.classList.add("show");
+      } else {
+        subtitleEl.textContent = "若未自动打开，请点击下方按钮或复制链接在 StarSign 中粘贴。";
+        setTimeout(triggerOpenApp, 260);
+      }
+    })();
+  </script>
+</body>
+</html>

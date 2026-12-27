@@ -5,6 +5,7 @@ import io.starsign.app.utilities.ChaoxingPredictableException
 import io.starsign.app.utilities.requirePredictable
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.job
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
@@ -29,7 +30,7 @@ import javax.net.ssl.SSLContext
 import javax.net.ssl.TrustManagerFactory
 import javax.net.ssl.X509TrustManager
 
-/** 寝室服务端业务异常，保留错误码以区分并发冲突（如名单变更 / 密钥版本过期）与常规提示。 */
+/** 寝室服务端业务异常，保留 HTTP 状态码与服务端 errorCode 供上层精准分支处理。 */
 internal class DormApiException(
     val httpCode: Int,
     val errorCode: String,
@@ -48,16 +49,16 @@ internal enum class DormServerConfigStatus {
 }
 
 /**
- * 独立于超星业务链路的寝室同步 HTTP 客户端：
- * - 从 BuildConfig Base64 解码端点、应用 Token 与可选自签 IP 证书（源码零明文）
- * - 显式禁用 3xx 重定向（防 X-App-Token / X-Member-Secret 经重定向泄露），强制 HTTPS（单测可显式放行本地环回 HTTP）
- * - 使用 HttpUrl.Builder().addPathSegment 拼接路径，杜绝路径注入
- * - OkHttpClient 与 X.509 证书在 IO 线程惰性初始化，避免阻塞主线程组合阶段
+ * 寝室同步 v2 独立 HTTP 客户端：
+ * - 从 BuildConfig Base64 解码服务端地址、App Token、可选自签证书与可选 SuperLink 静态域名；
+ * - 强制 HTTPS（单测可放行回环 HTTP）、禁止 3xx 重定向防凭据外泄、自签证书模式直连绕开系统代理；
+ * - 支持 `GET /v2/me/state?ifEpoch=<n>` 304 零正文短路与旧版 v1 协议 `410 UPGRADE_REQUIRED` 友好提示。
  */
 internal class DormApiClient internal constructor(
     rawEndpoint: String,
     appToken: String,
     certPem: String,
+    rawSuperlinkBaseUrl: String = "",
     private val isAllowCleartextLoopbackForTests: Boolean = false,
     private val isConfigBase64Malformed: Boolean = false
 ) {
@@ -65,6 +66,7 @@ internal class DormApiClient internal constructor(
         rawEndpoint = decodeBase64Utf8OrNull(BuildConfig.DORM_ENDPOINT_B64).orEmpty(),
         appToken = decodeBase64Utf8OrNull(BuildConfig.DORM_APP_TOKEN_B64).orEmpty(),
         certPem = decodeBase64Utf8OrNull(BuildConfig.DORM_CERT_PEM_B64).orEmpty(),
+        rawSuperlinkBaseUrl = decodeBase64Utf8OrNull(BuildConfig.DORM_SUPERLINK_BASE_URL_B64).orEmpty(),
         isAllowCleartextLoopbackForTests = false,
         isConfigBase64Malformed =
             decodeBase64Utf8OrNull(BuildConfig.DORM_ENDPOINT_B64) == null ||
@@ -76,12 +78,14 @@ internal class DormApiClient internal constructor(
         encodeDefaults = true
         ignoreUnknownKeys = true
         explicitNulls = false
+        coerceInputValues = true
     }
 
     private val rawEndpointTrimmed: String = rawEndpoint.trim()
     private val endpoint: String = rawEndpointTrimmed.trimEnd('/')
     private val appToken: String = appToken.trim()
     private val certPem: String = certPem.trim()
+    val superlinkBaseUrl: String = rawSuperlinkBaseUrl.trim().trimEnd('/')
 
     private val validatedBaseUrl: HttpUrl? =
         if (isConfigBase64Malformed) null else parseAndValidateBaseUrl(this.endpoint, isAllowCleartextLoopbackForTests)
@@ -105,158 +109,222 @@ internal class DormApiClient internal constructor(
     val isConfigured: Boolean
         get() = configStatus == DormServerConfigStatus.READY
 
-    suspend fun getMyState(auth: DormAuthCredentials): DormMeStateResponse =
-        requestJson("GET", listOf("v1", "me", "state"), auth, null)
+    // ====================== /v2/* 路由接口 ======================
 
     suspend fun registerIdentity(
         auth: DormAuthCredentials,
         profile: DormIdentityProfileRequest
     ): DormMeStateResponse =
-        requestJson("POST", listOf("v1", "me", "register"), auth, json.encodeToString(profile))
+        requestJson("POST", listOf("v2", "identities", "register"), auth, json.encodeToString(profile))
 
-    suspend fun createLobby(
+    suspend fun getMyState(
         auth: DormAuthCredentials,
-        body: CreateLobbyRequest
+        ifEpoch: Long? = null,
+        ifDormId: String? = null
+    ): DormStateFetchResult = withContext(Dispatchers.IO) {
+        val startedNs = System.nanoTime()
+        val pathSegments = listOf("v2", "me", "state")
+        runCatching {
+            val (baseUrl, client) = getOrCreateClient()
+            val urlBuilder = buildRequestUrl(baseUrl, pathSegments).newBuilder()
+            if (ifEpoch != null && ifEpoch > 0L) {
+                urlBuilder.addQueryParameter("ifEpoch", ifEpoch.toString())
+            }
+            if (!ifDormId.isNullOrBlank()) {
+                urlBuilder.addQueryParameter("ifDormId", ifDormId.trim())
+            }
+            val request = Request.Builder()
+                .url(urlBuilder.build())
+                .header("Accept", "application/json")
+                .apply {
+                    if (appToken.isNotEmpty()) header("X-App-Token", appToken)
+                    header("X-Member-Id", auth.memberId)
+                    header("X-Member-Secret", auth.authSecret)
+                }
+                .get()
+                .build()
+
+            val call = client.newCall(request)
+            val cancelHandle = coroutineContext.job.invokeOnCompletion { cause ->
+                if (cause is CancellationException) call.cancel()
+            }
+            try {
+                call.execute().use { response ->
+                    val elapsedMs = (System.nanoTime() - startedNs) / 1_000_000L
+                    if (response.code == 304) {
+                        val epoch = response.header("X-Dorm-Epoch")?.toLongOrNull() ?: (ifEpoch ?: 0L)
+                        val serverTimeMs = response.header("X-Server-Time-Ms")?.toLongOrNull()
+                            ?: System.currentTimeMillis()
+                        DormDiagnosticLog.logApiSuccess("GET", pathSegments, 304, elapsedMs)
+                        return@use DormStateFetchResult.NotModified(epoch = epoch, serverTimeMs = serverTimeMs)
+                    }
+                    val rawBody = response.body.string()
+                    if (!response.isSuccessful) {
+                        throw parseApiError(response.code, rawBody)
+                    }
+                    val decoded = json.decodeFromString<DormMeStateResponse>(rawBody)
+                    DormDiagnosticLog.logApiSuccess("GET", pathSegments, response.code, elapsedMs)
+                    DormStateFetchResult.Full(decoded)
+                }
+            } finally {
+                cancelHandle.dispose()
+            }
+        }.onFailure { throwable ->
+            if (throwable is CancellationException) throw throwable
+            if (!coroutineContext.isActive) {
+                throw CancellationException("寝室同步请求已取消", throwable)
+            }
+            val elapsedMs = (System.nanoTime() - startedNs) / 1_000_000L
+            DormDiagnosticLog.logApiError("GET", pathSegments, elapsedMs, throwable)
+        }.getOrThrow()
+    }
+
+    suspend fun createDorm(
+        auth: DormAuthCredentials,
+        body: CreateDormRequest
     ): DormMeStateResponse =
-        requestJson("POST", listOf("v1", "dorms", "lobbies"), auth, json.encodeToString(body))
-
-    suspend fun joinLobby(
-        auth: DormAuthCredentials,
-        body: JoinLobbyRequest
-    ): DormMeStateResponse =
-        requestJson("POST", listOf("v1", "dorms", "lobbies", "join"), auth, json.encodeToString(body))
-
-    suspend fun lobbyKick(
-        auth: DormAuthCredentials,
-        dormId: String,
-        targetMemberId: String
-    ): DormMeStateResponse =
-        requestJson(
-            "POST",
-            listOf("v1", "dorms", dormId, "lobby", "kick"),
-            auth,
-            json.encodeToString(TargetMemberRequest(targetMemberId = targetMemberId))
-        )
-
-    suspend fun leaveOrCancelLobby(
-        auth: DormAuthCredentials,
-        dormId: String
-    ): DormMeStateResponse =
-        requestJson("POST", listOf("v1", "dorms", dormId, "lobby", "leave"), auth, "{}")
-
-    suspend fun sealLobby(
-        auth: DormAuthCredentials,
-        dormId: String,
-        body: SealLobbyRequest
-    ): DormMeStateResponse =
-        requestJson("POST", listOf("v1", "dorms", dormId, "lobby", "seal"), auth, json.encodeToString(body))
-
-    suspend fun createInvite(
-        auth: DormAuthCredentials,
-        dormId: String,
-        ttlMinutes: Int
-    ): DormInviteDto =
-        requestJson(
-            "POST",
-            listOf("v1", "dorms", dormId, "invite"),
-            auth,
-            json.encodeToString(CreateInviteRequest(ttlMinutes = ttlMinutes))
-        )
-
-    suspend fun revokeInvites(
-        auth: DormAuthCredentials,
-        dormId: String
-    ): DormMeStateResponse =
-        requestJson("POST", listOf("v1", "dorms", dormId, "invite", "revoke"), auth, "{}")
-
-    suspend fun previewInvite(
-        dormId: String,
-        inviteToken: String
-    ): DormInvitePreviewResponse =
-        requestJson(
-            "POST",
-            listOf("v1", "dorms", "invites", "preview"),
-            null,
-            json.encodeToString(InviteTokenRequest(dormId = dormId, inviteToken = inviteToken))
-        )
-
-    suspend fun applyInvite(
-        auth: DormAuthCredentials,
-        body: InviteTokenRequest
-    ): DormMeStateResponse =
-        requestJson("POST", listOf("v1", "dorms", "invites", "apply"), auth, json.encodeToString(body))
-
-    suspend fun cancelJoinRequest(
-        auth: DormAuthCredentials,
-        requestId: String
-    ): DormMeStateResponse =
-        requestJson("POST", listOf("v1", "requests", requestId, "cancel"), auth, "{}")
-
-    suspend fun voteJoinRequest(
-        auth: DormAuthCredentials,
-        dormId: String,
-        requestId: String,
-        body: VoteJoinRequestBody
-    ): DormMeStateResponse =
-        requestJson(
-            "POST",
-            listOf("v1", "dorms", dormId, "requests", requestId, "vote"),
-            auth,
-            json.encodeToString(body)
-        )
-
-    suspend fun upsertPayload(
-        auth: DormAuthCredentials,
-        dormId: String,
-        body: UpsertPayloadRequest
-    ): DormMeStateResponse =
-        requestJson("POST", listOf("v1", "dorms", dormId, "payload"), auth, json.encodeToString(body))
+        requestJson("POST", listOf("v2", "dorms"), auth, json.encodeToString(body))
 
     suspend fun updateSettings(
         auth: DormAuthCredentials,
         dormId: String,
         body: UpdateDormSettingsRequest
     ): DormMeStateResponse =
-        requestJson("POST", listOf("v1", "dorms", dormId, "settings"), auth, json.encodeToString(body))
+        requestJson("PATCH", listOf("v2", "dorms", dormId, "settings"), auth, json.encodeToString(body))
 
     suspend fun leaveDorm(
         auth: DormAuthCredentials,
         dormId: String
     ): DormMeStateResponse =
-        requestJson("POST", listOf("v1", "dorms", dormId, "leave"), auth, "{}")
+        requestJson("POST", listOf("v2", "dorms", dormId, "leave"), auth, "{}")
 
-    suspend fun createKickProposal(
+    suspend fun dissolveDorm(
+        auth: DormAuthCredentials,
+        dormId: String
+    ): DormMeStateResponse =
+        requestJson("DELETE", listOf("v2", "dorms", dormId), auth, null)
+
+    suspend fun transferOwner(
         auth: DormAuthCredentials,
         dormId: String,
-        targetMemberId: String,
-        reason: String
+        targetMemberId: String
     ): DormMeStateResponse =
         requestJson(
             "POST",
-            listOf("v1", "dorms", dormId, "kicks"),
+            listOf("v2", "dorms", dormId, "transfer-owner"),
             auth,
-            json.encodeToString(TargetMemberRequest(targetMemberId = targetMemberId, reason = reason))
+            json.encodeToString(TransferOwnerRequest(targetMemberId = targetMemberId))
         )
 
-    suspend fun voteKickProposal(
+    suspend fun kickMember(
         auth: DormAuthCredentials,
         dormId: String,
-        proposalId: String,
+        targetMemberId: String
+    ): DormMeStateResponse =
+        requestJson("POST", listOf("v2", "dorms", dormId, "members", targetMemberId, "kick"), auth, "{}")
+
+    suspend fun upsertSelfAccount(
+        auth: DormAuthCredentials,
+        dormId: String,
+        account: DormEncryptedAccountUpload
+    ): DormMeStateResponse =
+        requestJson("PUT", listOf("v2", "dorms", dormId, "accounts", "self"), auth, json.encodeToString(account))
+
+    suspend fun preImportAccounts(
+        auth: DormAuthCredentials,
+        dormId: String,
+        accounts: List<DormEncryptedAccountUpload>
+    ): PreImportAccountsResponse =
+        requestJson(
+            "POST",
+            listOf("v2", "dorms", dormId, "accounts", "preimport"),
+            auth,
+            json.encodeToString(BatchAccountsRequest(accounts = accounts))
+        )
+
+    suspend fun deleteUnclaimedAccount(
+        auth: DormAuthCredentials,
+        dormId: String,
+        accountId: String
+    ): DormMeStateResponse =
+        requestJson("DELETE", listOf("v2", "dorms", dormId, "accounts", accountId), auth, null)
+
+    suspend fun submitNominations(
+        auth: DormAuthCredentials,
+        dormId: String,
+        accounts: List<DormEncryptedAccountUpload>
+    ): NominationsSubmitResponse =
+        requestJson(
+            "POST",
+            listOf("v2", "dorms", dormId, "nominations"),
+            auth,
+            json.encodeToString(BatchAccountsRequest(accounts = accounts))
+        )
+
+    suspend fun decideNomination(
+        auth: DormAuthCredentials,
+        dormId: String,
+        accountId: String,
         decision: String
     ): DormMeStateResponse =
         requestJson(
             "POST",
-            listOf("v1", "dorms", dormId, "kicks", proposalId, "vote"),
+            listOf("v2", "dorms", dormId, "nominations", accountId, "decide"),
             auth,
-            json.encodeToString(VoteKickRequestBody(decision = decision))
+            json.encodeToString(DecideRequest(decision = decision))
         )
 
-    suspend fun rotateRoomKey(
+    suspend fun createInvite(
         auth: DormAuthCredentials,
         dormId: String,
-        body: RotateKeyRequestBody
+        body: CreateInviteRequest
+    ): CreateInviteResponse =
+        requestJson("POST", listOf("v2", "dorms", dormId, "invites"), auth, json.encodeToString(body))
+
+    suspend fun revokeInvite(
+        auth: DormAuthCredentials,
+        dormId: String,
+        inviteId: String
     ): DormMeStateResponse =
-        requestJson("POST", listOf("v1", "dorms", dormId, "keys", "rotate"), auth, json.encodeToString(body))
+        requestJson("DELETE", listOf("v2", "dorms", dormId, "invites", inviteId), auth, null)
+
+    suspend fun previewInvite(
+        dormId: String,
+        inviteCode: String
+    ): DormInvitePreviewResponse =
+        requestJson(
+            "POST",
+            listOf("v2", "dorms", "invites", "preview"),
+            null,
+            json.encodeToString(PreviewInviteRequest(dormId = dormId, inviteCode = inviteCode))
+        )
+
+    suspend fun joinByInvite(
+        auth: DormAuthCredentials,
+        body: JoinByInviteRequest
+    ): DormMeStateResponse =
+        requestJson("POST", listOf("v2", "dorms", "invites", "join"), auth, json.encodeToString(body))
+
+    suspend fun decideJoinRequest(
+        auth: DormAuthCredentials,
+        dormId: String,
+        requestId: String,
+        decision: String
+    ): DormMeStateResponse =
+        requestJson(
+            "POST",
+            listOf("v2", "dorms", dormId, "requests", requestId, "decide"),
+            auth,
+            json.encodeToString(DecideRequest(decision = decision))
+        )
+
+    suspend fun cancelJoinRequest(
+        auth: DormAuthCredentials,
+        requestId: String
+    ): DormMeStateResponse =
+        requestJson("POST", listOf("v2", "dorms", "requests", requestId, "cancel"), auth, "{}")
+
+    // ====================== 底层请求与连接安全加固 ======================
 
     private suspend inline fun <reified T> requestJson(
         method: String,
@@ -264,12 +332,12 @@ internal class DormApiClient internal constructor(
         auth: DormAuthCredentials?,
         jsonBody: String?
     ): T = withContext(Dispatchers.IO) {
-        val (baseUrl, client) = getOrCreateClient()
-        val requestUrl = buildRequestUrl(baseUrl, pathSegments)
         val startedNs = System.nanoTime()
         runCatching {
+            val (baseUrl, client) = getOrCreateClient()
+            val url = buildRequestUrl(baseUrl, pathSegments)
             val builder = Request.Builder()
-                .url(requestUrl)
+                .url(url)
                 .header("Accept", "application/json")
             if (appToken.isNotEmpty()) {
                 builder.header("X-App-Token", appToken)
@@ -280,29 +348,19 @@ internal class DormApiClient internal constructor(
             }
             when (method) {
                 "GET" -> builder.get()
-                else -> {
-                    val bodyText = jsonBody ?: "{}"
-                    builder.method(method, bodyText.toRequestBody(MEDIA_TYPE_JSON))
-                }
+                "DELETE" -> builder.delete()
+                else -> builder.method(method, (jsonBody ?: "{}").toRequestBody(MEDIA_TYPE_JSON))
             }
+
             val call = client.newCall(builder.build())
-            // 绑定协程取消句柄，取消请求时立即中断阻塞中的 OkHttp Call，避免滞留锁或连接
             val cancelHandle = coroutineContext.job.invokeOnCompletion { cause ->
-                if (cause is CancellationException) {
-                    call.cancel()
-                }
+                if (cause is CancellationException) call.cancel()
             }
             try {
                 call.execute().use { response ->
                     val rawBody = response.body.string()
                     if (!response.isSuccessful) {
-                        val parsedErr = runCatching {
-                            json.decodeFromString<DormErrorResponse>(rawBody)
-                        }.getOrNull()
-                        val code = parsedErr?.error?.ifBlank { "HTTP_${response.code}" } ?: "HTTP_${response.code}"
-                        val message = parsedErr?.message?.ifBlank { "请求失败（HTTP ${response.code}）" }
-                            ?: "请求失败（HTTP ${response.code}）"
-                        throw DormApiException(response.code, code, message)
+                        throw parseApiError(response.code, rawBody)
                     }
                     val decoded = json.decodeFromString<T>(rawBody)
                     val elapsedMs = (System.nanoTime() - startedNs) / 1_000_000L
@@ -314,9 +372,24 @@ internal class DormApiClient internal constructor(
             }
         }.onFailure { throwable ->
             if (throwable is CancellationException) throw throwable
+            if (!coroutineContext.isActive) {
+                throw CancellationException("寝室同步请求已取消", throwable)
+            }
             val elapsedMs = (System.nanoTime() - startedNs) / 1_000_000L
             DormDiagnosticLog.logApiError(method, pathSegments, elapsedMs, throwable)
         }.getOrThrow()
+    }
+
+    private fun parseApiError(httpCode: Int, rawBody: String): DormApiException {
+        val parsed = runCatching { json.decodeFromString<DormErrorResponse>(rawBody) }.getOrNull()
+        val code = parsed?.error?.ifBlank { "HTTP_$httpCode" } ?: "HTTP_$httpCode"
+        val fallbackMsg = if (httpCode == 410 || code == DormRules.ERROR_UPGRADE_REQUIRED) {
+            "寝室同步协议已升级，请更新 StarSign 至最新版本"
+        } else {
+            "请求失败（HTTP $httpCode）"
+        }
+        val message = parsed?.message?.ifBlank { fallbackMsg } ?: fallbackMsg
+        return DormApiException(httpCode, code, message)
     }
 
     private fun getOrCreateClient(): Pair<HttpUrl, OkHttpClient> {
@@ -363,7 +436,6 @@ internal class DormApiClient internal constructor(
             .writeTimeout(15, TimeUnit.SECONDS)
             .callTimeout(20, TimeUnit.SECONDS)
             .retryOnConnectionFailure(false)
-            // 严禁跟随 3xx 重定向，避免 X-App-Token / X-Member-Secret 泄露到第三方主机
             .followRedirects(false)
             .followSslRedirects(false)
             .connectionPool(ConnectionPool(4, 2, TimeUnit.MINUTES))
@@ -393,7 +465,6 @@ internal class DormApiClient internal constructor(
                 }.getOrNull() ?: return@HostnameVerifier false
                 peerCert.encoded.contentEquals(pinnedEncoded)
             }
-            // 与日志上传一致：使用自签 IP 证书时强制直连，防止系统代理拦截导致证书固定失败
             builder
                 .proxy(Proxy.NO_PROXY)
                 .sslSocketFactory(sslContext.socketFactory, trustManager)
@@ -412,16 +483,19 @@ internal class DormApiClient internal constructor(
             endpointB64: String,
             appTokenB64: String = "",
             certPemB64: String = "",
+            superlinkBaseUrlB64: String = "",
             isAllowCleartextLoopbackForTests: Boolean = false
         ): DormApiClient {
             val decodedEndpoint = decodeBase64Utf8OrNull(endpointB64)
             val decodedToken = decodeBase64Utf8OrNull(appTokenB64)
             val decodedCert = decodeBase64Utf8OrNull(certPemB64)
+            val decodedSuperlink = decodeBase64Utf8OrNull(superlinkBaseUrlB64).orEmpty()
             val isMalformed = decodedEndpoint == null || decodedToken == null || decodedCert == null
             return DormApiClient(
                 rawEndpoint = decodedEndpoint.orEmpty(),
                 appToken = decodedToken.orEmpty(),
                 certPem = decodedCert.orEmpty(),
+                rawSuperlinkBaseUrl = decodedSuperlink,
                 isAllowCleartextLoopbackForTests = isAllowCleartextLoopbackForTests,
                 isConfigBase64Malformed = isMalformed
             )
@@ -456,7 +530,6 @@ internal class DormApiClient internal constructor(
             return builder.build()
         }
 
-        /** 空字符串返回 ""；非空但 Base64 非法时返回 null 以触发 Fail-Closed 拒绝降级。 */
         internal fun decodeBase64Utf8OrNull(encoded: String): String? =
             if (encoded.isBlank()) {
                 ""

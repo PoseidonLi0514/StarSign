@@ -7,35 +7,34 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import io.starsign.app.R
 import io.starsign.app.data.dorm.DormMyPendingRequestDto
 
 @Composable
 internal fun DormPendingSection(
-    request: DormMyPendingRequestDto,
+    pendingRequest: DormMyPendingRequestDto,
+    clockAnchor: DormServerClockAnchor?,
     isBusy: Boolean,
     onRefresh: () -> Unit,
-    onCancelRequest: () -> Unit
+    onCancelRequest: (requestId: String) -> Unit
 ) {
-    val progress = if (request.requiredApprovals > 0) {
-        (request.approveCount.toFloat() / request.requiredApprovals.toFloat()).coerceIn(0f, 1f)
-    } else {
-        0f
-    }
-
     Column(
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -43,44 +42,37 @@ internal fun DormPendingSection(
         Card(
             modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(16.dp),
-            colors = CardDefaults.cardColors(
-                containerColor = MaterialTheme.colorScheme.secondaryContainer
-            )
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer)
         ) {
             Column(modifier = Modifier.padding(16.dp)) {
-                Text(
-                    text = "等待「${request.dormName}」室友审批",
-                    fontSize = 18.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.onSecondaryContainer
-                )
-                Spacer(Modifier.height(8.dp))
-                Text(
-                    text = "已获同意：${request.approveCount} / ${request.requiredApprovals} 人（需超过 50% 现有室友同意）",
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.Medium,
-                    color = MaterialTheme.colorScheme.onSecondaryContainer
-                )
-                Spacer(Modifier.height(8.dp))
-                LinearProgressIndicator(
-                    progress = { progress },
-                    modifier = Modifier.fillMaxWidth()
-                )
-                if (request.approverNames.isNotEmpty()) {
-                    Spacer(Modifier.height(8.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(
+                        painterResource(R.drawable.ic_clock_fading),
+                        contentDescription = null,
+                        modifier = Modifier.size(20.dp),
+                        tint = MaterialTheme.colorScheme.onSecondaryContainer
+                    )
+                    Spacer(Modifier.width(8.dp))
                     Text(
-                        text = "已同意室友：${request.approverNames.joinToString("、")}",
-                        fontSize = 12.sp,
+                        text = "等待群主同意",
+                        fontSize = 17.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSecondaryContainer
+                    )
+                }
+                Spacer(Modifier.height(6.dp))
+                DormCountdownText(
+                    expiresAtMs = pendingRequest.expiresAtMs,
+                    clockAnchor = clockAnchor,
+                    onExpired = onRefresh
+                ) { remain, isExpired ->
+                    val dormLabel = pendingRequest.dormName.ifBlank { "寝室" }
+                    Text(
+                        text = if (isExpired) "$dormLabel · 申请已过期" else "$dormLabel · 剩余 $remain",
+                        fontSize = 13.sp,
                         color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.85f)
                     )
                 }
-                Spacer(Modifier.height(10.dp))
-                Text(
-                    text = "审批通过前不会交换任何学习通账号数据；通过后刷新本页即可自动完成端到端账号池同步。",
-                    fontSize = 12.sp,
-                    lineHeight = 17.sp,
-                    color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.78f)
-                )
             }
         }
 
@@ -93,15 +85,14 @@ internal fun DormPendingSection(
                 enabled = !isBusy,
                 modifier = Modifier.weight(1f)
             ) {
-                Text("刷新审批进度")
+                Icon(painterResource(R.drawable.ic_refresh_rounded), null, Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("刷新")
             }
             OutlinedButton(
-                onClick = onCancelRequest,
+                onClick = { onCancelRequest(pendingRequest.requestId) },
                 enabled = !isBusy,
-                modifier = Modifier.weight(1f),
-                colors = ButtonDefaults.outlinedButtonColors(
-                    contentColor = MaterialTheme.colorScheme.error
-                )
+                modifier = Modifier.weight(1f)
             ) {
                 Text("撤回申请")
             }

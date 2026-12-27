@@ -2,6 +2,8 @@ package io.starsign.app.feature.dorm
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -11,19 +13,21 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.key
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -33,364 +37,252 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.starsign.app.R
+import io.starsign.app.api.ChaoxingFaceHelper
 import io.starsign.app.components.CommonCardTip
-import io.starsign.app.data.dorm.DormInviteDto
+import io.starsign.app.data.dorm.DormAccountDto
+import io.starsign.app.data.dorm.DormAccountLocalSyncStatus
+import io.starsign.app.data.dorm.DormMeStateResponse
 import io.starsign.app.data.dorm.DormMemberDto
-import io.starsign.app.data.dorm.DormMemberLocalSyncStatus
-import io.starsign.app.data.dorm.DormPendingJoinRequestDto
-import io.starsign.app.data.dorm.DormPendingKickProposalDto
 import io.starsign.app.data.dorm.DormRules
-import io.starsign.app.data.dorm.DormSnapshotDto
-import io.starsign.app.data.dorm.DormSyncReport
-import io.starsign.app.datastore.ChaoxingFaceRecognitionImage
-import io.starsign.app.feature.otheruser.OtherUserPhotoSection
+import io.starsign.app.data.dorm.DormSummaryDto
 import io.starsign.app.ui.theme.Orange
 
 @Composable
 internal fun DormDashboardSection(
-    dorm: DormSnapshotDto,
-    myMemberId: String,
-    hasRoomKey: Boolean,
-    needsKeyRotation: Boolean,
-    serverTimeAnchor: DormServerTimeAnchor?,
-    isBusy: Boolean,
-    isLocalProfileDirty: Boolean,
-    isAccountMismatch: Boolean,
-    memberSyncStatuses: Map<String, DormMemberLocalSyncStatus>,
-    syncReport: DormSyncReport?,
-    facePhotos: List<ChaoxingFaceRecognitionImage>,
-    selectedFaceIds: Set<String>,
-    isAttachFacePhotos: Boolean,
-    faceImageModel: (String) -> Any?,
-    onAttachFaceChange: (Boolean) -> Unit,
-    onToggleFaceId: (String) -> Unit,
-    onRefreshSync: () -> Unit,
-    onSyncMyUpdatedAccount: () -> Unit,
-    onApproveJoinRequest: (DormPendingJoinRequestDto) -> Unit,
-    onRequestRejectJoinRequest: (DormPendingJoinRequestDto) -> Unit,
-    onVoteKickProposal: (DormPendingKickProposalDto, Boolean) -> Unit,
-    onOpenCreateInvite: () -> Unit,
-    onShowActiveInvite: (DormInviteDto) -> Unit,
-    onRevokeInvite: () -> Unit,
+    uiState: DormUiState,
+    remoteState: DormMeStateResponse,
+    onRefresh: () -> Unit,
+    onEditSettings: () -> Unit,
     onToggleLock: (Boolean) -> Unit,
-    onEditMaxMembers: () -> Unit,
-    onProposeKick: (DormMemberDto) -> Unit,
-    onLeaveDorm: () -> Unit
+    onOpenCreateInvite: () -> Unit,
+    onRevokeInvite: (String) -> Unit,
+    onApproveJoinRequest: (String) -> Unit,
+    onRejectJoinRequest: (String, String) -> Unit,
+    onApproveNomination: (String) -> Unit,
+    onRejectNomination: (String, String) -> Unit,
+    onOpenPreImport: () -> Unit,
+    onOpenNominate: () -> Unit,
+    onKickMember: (DormMemberDto) -> Unit,
+    onDeleteUnclaimedAccount: (DormAccountDto) -> Unit,
+    onUpdateFacePreference: (Boolean, List<String>) -> Unit,
+    onOpenTransferOwner: () -> Unit,
+    onRequestLeave: () -> Unit,
+    onRequestDissolve: () -> Unit
 ) {
-    val isOwner = dorm.ownerMemberId == myMemberId
-    val isFull = dorm.members.size >= dorm.maxMembers
-    val pendingKickTargetIds = dorm.pendingKickProposals.mapTo(HashSet()) { it.targetMemberId }
+    val dorm = remoteState.dorm ?: return
+    val isOwner = dorm.myRole == DormRules.ROLE_OWNER
+    val isBusy = uiState.isActionBusy
 
     Column(
         modifier = Modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+        verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         DormOverviewCard(
             dorm = dorm,
-            isBusy = isBusy,
-            onRefreshSync = onRefreshSync
-        )
-
-        DormStatusAlertsSection(
-            hasRoomKey = hasRoomKey,
-            needsKeyRotation = needsKeyRotation,
-            isAccountMismatch = isAccountMismatch,
-            isLocalProfileDirty = isLocalProfileDirty,
-            syncReport = syncReport,
-            isBusy = isBusy,
-            onRefreshSync = onRefreshSync,
-            onSyncMyUpdatedAccount = onSyncMyUpdatedAccount
-        )
-
-        if (dorm.pendingJoinRequests.isNotEmpty()) {
-            DormPendingJoinsCard(
-                requests = dorm.pendingJoinRequests,
-                isLocked = dorm.isLocked,
-                hasRoomKey = hasRoomKey,
-                needsKeyRotation = needsKeyRotation,
-                isBusy = isBusy,
-                onApprove = onApproveJoinRequest,
-                onRequestReject = onRequestRejectJoinRequest
-            )
-        }
-
-        if (dorm.pendingKickProposals.isNotEmpty()) {
-            DormPendingKicksCard(
-                proposals = dorm.pendingKickProposals,
-                isBusy = isBusy,
-                onVoteKickProposal = onVoteKickProposal
-            )
-        }
-
-        DormInviteAndLockCard(
-            dorm = dorm,
             isOwner = isOwner,
-            isFull = isFull,
-            serverTimeAnchor = serverTimeAnchor,
             isBusy = isBusy,
-            onOpenCreateInvite = onOpenCreateInvite,
-            onShowActiveInvite = onShowActiveInvite,
-            onRevokeInvite = onRevokeInvite,
-            onToggleLock = onToggleLock,
-            onEditMaxMembers = onEditMaxMembers
+            lastSyncTimestamp = uiState.localDormState.lastSyncTimestamp,
+            onEditSettings = onEditSettings,
+            onRefresh = onRefresh
         )
 
-        DormMySyncConfigCard(
-            isAccountMismatch = isAccountMismatch,
-            hasRoomKey = hasRoomKey,
-            isBusy = isBusy,
-            facePhotos = facePhotos,
-            selectedFaceIds = selectedFaceIds,
-            isAttachFacePhotos = isAttachFacePhotos,
-            faceImageModel = faceImageModel,
-            onAttachFaceChange = onAttachFaceChange,
-            onToggleFaceId = onToggleFaceId,
-            onSyncMyUpdatedAccount = onSyncMyUpdatedAccount
-        )
+        DormWarningBanners(uiState = uiState)
+
+        if (isOwner && (remoteState.pendingJoinRequests.isNotEmpty() || remoteState.pendingNominations.isNotEmpty())) {
+            DormOwnerTodoCard(
+                remoteState = remoteState,
+                isBusy = isBusy,
+                onApproveJoinRequest = onApproveJoinRequest,
+                onRejectJoinRequest = onRejectJoinRequest,
+                onApproveNomination = onApproveNomination,
+                onRejectNomination = onRejectNomination
+            )
+        }
 
         DormMembersCard(
             dorm = dorm,
-            myMemberId = myMemberId,
-            hasRoomKey = hasRoomKey,
-            memberSyncStatuses = memberSyncStatuses,
-            pendingKickTargetIds = pendingKickTargetIds,
+            uiState = uiState,
+            remoteState = remoteState,
+            isOwner = isOwner,
             isBusy = isBusy,
-            onProposeKick = onProposeKick
+            onOpenPreImport = onOpenPreImport,
+            onOpenNominate = onOpenNominate,
+            onKickMember = onKickMember,
+            onDeleteUnclaimedAccount = onDeleteUnclaimedAccount
         )
 
-        if (dorm.events.isNotEmpty()) {
-            DormEventsCard(events = dorm.events)
+        if (isOwner) {
+            DormOwnerInviteCard(
+                dorm = dorm,
+                remoteState = remoteState,
+                clockAnchor = uiState.serverClockAnchor,
+                hasRoomKey = uiState.hasRoomKey,
+                isBusy = isBusy,
+                onRefresh = onRefresh,
+                onOpenCreateInvite = onOpenCreateInvite,
+                onRevokeInvite = onRevokeInvite,
+                onToggleLock = onToggleLock
+            )
         }
 
-        OutlinedButton(
-            onClick = onLeaveDorm,
-            enabled = !isBusy,
-            modifier = Modifier.fillMaxWidth(),
-            colors = ButtonDefaults.outlinedButtonColors(
-                contentColor = MaterialTheme.colorScheme.error
-            )
-        ) {
-            Icon(painterResource(R.drawable.ic_log_out), null, Modifier.size(18.dp))
-            Spacer(Modifier.width(6.dp))
-            Text("退出寝室并清理全部寝室同步账号")
-        }
+        DormSelfFaceAndFooterCard(
+            uiState = uiState,
+            remoteState = remoteState,
+            isOwner = isOwner,
+            isBusy = isBusy,
+            onUpdateFacePreference = onUpdateFacePreference,
+            onOpenTransferOwner = onOpenTransferOwner,
+            onRequestLeave = onRequestLeave,
+            onRequestDissolve = onRequestDissolve
+        )
+
+        Text(
+            text = "数据经本地端到端加密同步",
+            fontSize = 11.sp,
+            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f),
+            modifier = Modifier.padding(horizontal = 4.dp)
+        )
     }
 }
 
 @Composable
 private fun DormOverviewCard(
-    dorm: DormSnapshotDto,
+    dorm: DormSummaryDto,
+    isOwner: Boolean,
     isBusy: Boolean,
-    onRefreshSync: () -> Unit
+    lastSyncTimestamp: Long,
+    onEditSettings: () -> Unit,
+    onRefresh: () -> Unit
 ) {
     Card(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.primaryContainer
-        )
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer)
     ) {
-        Column(modifier = Modifier.padding(16.dp)) {
+        Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Column(modifier = Modifier.weight(1f)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(
+                        painterResource(R.drawable.ic_dorm_house),
+                        contentDescription = null,
+                        modifier = Modifier.size(22.dp),
+                        tint = MaterialTheme.colorScheme.onPrimaryContainer
+                    )
+                    Spacer(Modifier.width(8.dp))
                     Text(
-                        text = dorm.dormName,
-                        fontSize = 20.sp,
+                        text = dorm.dormName.ifBlank { "我的寝室" },
+                        fontSize = 18.sp,
                         fontWeight = FontWeight.Bold,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
                         color = MaterialTheme.colorScheme.onPrimaryContainer
                     )
-                    Spacer(Modifier.height(4.dp))
-                    Text(
-                        text = "${dorm.members.size} / ${dorm.maxMembers} 人 · 端到端加密 v${dorm.keyVersion} · ${if (dorm.isLocked) "已锁定" else "可招新"}",
-                        fontSize = 12.sp,
-                        color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f)
-                    )
+                    Spacer(Modifier.width(6.dp))
+                    RoleBadge(text = if (isOwner) "群主" else "成员")
                 }
-                IconButton(onClick = onRefreshSync, enabled = !isBusy) {
-                    Icon(
-                        painterResource(R.drawable.ic_refresh_rounded),
-                        contentDescription = "刷新并同步",
-                        tint = MaterialTheme.colorScheme.onPrimaryContainer
-                    )
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun DormStatusAlertsSection(
-    hasRoomKey: Boolean,
-    needsKeyRotation: Boolean,
-    isAccountMismatch: Boolean,
-    isLocalProfileDirty: Boolean,
-    syncReport: DormSyncReport?,
-    isBusy: Boolean,
-    onRefreshSync: () -> Unit,
-    onSyncMyUpdatedAccount: () -> Unit
-) {
-    if (!hasRoomKey) {
-        Card(
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(14.dp),
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer)
-        ) {
-            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(
-                    text = "本机尚未获取到当前版本寝室密钥",
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.onErrorContainer
-                )
-                Text(
-                    text = "暂无法解密室友账号或审批新人入寝。请点击下方刷新重新拉取密钥信封；若此前卸载重装过应用，需退出后重新扫码加入。",
-                    fontSize = 12.sp,
-                    lineHeight = 17.sp,
-                    color = MaterialTheme.colorScheme.onErrorContainer.copy(alpha = 0.88f)
-                )
-                OutlinedButton(
-                    onClick = onRefreshSync,
-                    enabled = !isBusy,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Text("刷新并重新获取密钥")
-                }
-            }
-        }
-    } else if (needsKeyRotation) {
-        CommonCardTip(
-            icon = R.drawable.ic_triangle_alert,
-            containerColor = Orange,
-            contentColor = Color.Black,
-            text = "检测到寝室成员发生变动，需完成端到端加密密钥轮换后才可继续审批新人；点击右上角刷新按钮即可自动完成轮换。"
-        )
-    }
-
-    if (isAccountMismatch) {
-        CommonCardTip(
-            icon = R.drawable.ic_triangle_alert,
-            containerColor = Orange,
-            contentColor = Color.Black,
-            text = "检测到本机当前登录的学习通账号与当初加入寝室的账号不一致，已自动暂停上传与人脸共享修改以防误覆盖；如需更换账号请先退出寝室再重新加入。"
-        )
-    }
-
-    if (isLocalProfileDirty && !isAccountMismatch) {
-        Card(
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(14.dp),
-            colors = CardDefaults.cardColors(
-                containerColor = MaterialTheme.colorScheme.tertiaryContainer
-            )
-        ) {
-            Column(modifier = Modifier.padding(14.dp)) {
-                Text(
-                    text = "检测到你的学习通账号信息已变更",
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.onTertiaryContainer
-                )
-                Spacer(Modifier.height(4.dp))
-                Text(
-                    text = "密码、人脸共享选项或设备信息有变动。为保护隐私不会后台自动上传，请确认后点击下方按钮同步给室友。",
-                    fontSize = 12.sp,
-                    lineHeight = 17.sp,
-                    color = MaterialTheme.colorScheme.onTertiaryContainer.copy(alpha = 0.88f)
-                )
-                Spacer(Modifier.height(10.dp))
-                Button(
-                    onClick = onSyncMyUpdatedAccount,
-                    enabled = !isBusy && hasRoomKey,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Text("点击同步我的最新信息到寝室")
-                }
-            }
-        }
-    }
-
-    val failedMembers = syncReport?.failedMembers.orEmpty()
-    if (failedMembers.isNotEmpty()) {
-        Card(
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(14.dp),
-            colors = CardDefaults.cardColors(
-                containerColor = MaterialTheme.colorScheme.errorContainer
-            )
-        ) {
-            Column(modifier = Modifier.padding(14.dp)) {
-                Text(
-                    text = "有 ${failedMembers.size} 位室友账号暂未同步成功",
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = MaterialTheme.colorScheme.onErrorContainer
-                )
-                Spacer(Modifier.height(4.dp))
-                failedMembers.forEach { failure ->
-                    key(failure.memberId) {
-                        Text(
-                            text = "• ${failure.displayName}：${failure.message}",
-                            fontSize = 12.sp,
-                            color = MaterialTheme.colorScheme.onErrorContainer
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (isOwner) {
+                        IconButton(onClick = onEditSettings, enabled = !isBusy) {
+                            Icon(
+                                painterResource(R.drawable.ic_edit),
+                                contentDescription = "寝室设置",
+                                modifier = Modifier.size(20.dp),
+                                tint = MaterialTheme.colorScheme.onPrimaryContainer
+                            )
+                        }
+                    }
+                    IconButton(onClick = onRefresh, enabled = !isBusy) {
+                        Icon(
+                            painterResource(R.drawable.ic_refresh_rounded),
+                            contentDescription = "刷新",
+                            modifier = Modifier.size(20.dp),
+                            tint = MaterialTheme.colorScheme.onPrimaryContainer
                         )
                     }
                 }
-                Spacer(Modifier.height(4.dp))
-                Text(
-                    text = "可提醒对应室友重新登录学习通后在寝室页点一次“手动同步我的最新密码 / 人脸”。",
-                    fontSize = 12.sp,
-                    color = MaterialTheme.colorScheme.onErrorContainer.copy(alpha = 0.85f)
-                )
             }
+
+            val syncTimeText = formatDormTimestamp(lastSyncTimestamp)
+            val metaParts = buildList {
+                add("${dorm.activeAccountCount}/${dorm.maxMembers} 人")
+                if (dorm.isLocked) add("已锁定")
+                if (syncTimeText.isNotEmpty()) add("更新于 $syncTimeText")
+            }
+            Text(
+                text = metaParts.joinToString(" · "),
+                fontSize = 12.sp,
+                color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.82f)
+            )
         }
     }
 }
 
 @Composable
-private fun DormPendingJoinsCard(
-    requests: List<DormPendingJoinRequestDto>,
-    isLocked: Boolean,
-    hasRoomKey: Boolean,
-    needsKeyRotation: Boolean,
+private fun DormWarningBanners(uiState: DormUiState) {
+    if (uiState.isAccountMismatch) {
+        CommonCardTip(
+            icon = R.drawable.ic_triangle_alert,
+            containerColor = Orange,
+            contentColor = Color.Black,
+            text = "当前账号与入寝账号不一致，已暂停本人同步。"
+        )
+    }
+
+    if (!uiState.hasRoomKey) {
+        CommonCardTip(
+            icon = R.drawable.ic_triangle_alert,
+            containerColor = Orange,
+            contentColor = Color.Black,
+            text = "本机缺少寝室密钥，请让群主重发邀请或退寝重加。"
+        )
+    }
+
+    val failedCount = uiState.lastSyncReport?.failedAccounts?.size ?: 0
+    if (failedCount > 0) {
+        CommonCardTip(
+            icon = R.drawable.ic_triangle_alert,
+            containerColor = MaterialTheme.colorScheme.errorContainer,
+            contentColor = MaterialTheme.colorScheme.onErrorContainer,
+            text = "有 $failedCount 个室友账号同步失败，可点右上角重试。"
+        )
+    }
+}
+
+@Composable
+private fun DormOwnerTodoCard(
+    remoteState: DormMeStateResponse,
     isBusy: Boolean,
-    onApprove: (DormPendingJoinRequestDto) -> Unit,
-    onRequestReject: (DormPendingJoinRequestDto) -> Unit
+    onApproveJoinRequest: (String) -> Unit,
+    onRejectJoinRequest: (String, String) -> Unit,
+    onApproveNomination: (String) -> Unit,
+    onRejectNomination: (String, String) -> Unit
 ) {
-    val canApproveNow = !isLocked && hasRoomKey && !needsKeyRotation
     Card(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f)
-        )
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.tertiaryContainer)
     ) {
         Column(
-            modifier = Modifier.padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
+            val totalTodo = remoteState.pendingJoinRequests.size + remoteState.pendingNominations.size
             Text(
-                text = "待审核入寝申请（${requests.size}）",
-                fontSize = 16.sp,
-                fontWeight = FontWeight.Bold
+                text = "待审批（$totalTodo）",
+                fontSize = 15.sp,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.onTertiaryContainer
             )
-            if (!canApproveNow) {
-                Text(
-                    text = when {
-                        isLocked -> "当前寝室已锁定，请先解锁招新后再同意新人加入。"
-                        !hasRoomKey -> "本机尚未获取到寝室密钥，请先刷新同步后再审批。"
-                        else -> "寝室密钥正在等待轮换，请先刷新完成后再同意新人加入。"
-                    },
-                    fontSize = 12.sp,
-                    color = MaterialTheme.colorScheme.error
-                )
-            }
-            requests.forEach { req ->
+
+            remoteState.pendingJoinRequests.forEach { req ->
                 key(req.requestId) {
                     Surface(
                         shape = RoundedCornerShape(12.dp),
@@ -399,307 +291,57 @@ private fun DormPendingJoinsCard(
                     ) {
                         Column(modifier = Modifier.padding(12.dp)) {
                             Text(
-                                text = "${req.displayName}（${req.maskedPhone}）",
-                                fontSize = 15.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Spacer(Modifier.height(4.dp))
-                            Text(
-                                text = "已同意 ${req.approveCount} / ${req.requiredApprovals} 人" +
-                                    if (req.approverNames.isNotEmpty()) "（${req.approverNames.joinToString("、")}）" else "",
-                                fontSize = 12.sp,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                text = "${req.displayName}（${req.maskedPhone}）申请加入",
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Medium
                             )
                             Spacer(Modifier.height(8.dp))
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Button(
-                                    onClick = { onApprove(req) },
-                                    enabled = !isBusy && !req.hasMyVote && canApproveNow,
-                                    modifier = Modifier.weight(1f)
-                                ) {
-                                    Text(if (req.hasMyVote) "我已同意" else "同意加入")
-                                }
-                                OutlinedButton(
-                                    onClick = { onRequestReject(req) },
+                                    onClick = { onApproveJoinRequest(req.requestId) },
                                     enabled = !isBusy,
-                                    modifier = Modifier.weight(1f),
-                                    colors = ButtonDefaults.outlinedButtonColors(
-                                        contentColor = MaterialTheme.colorScheme.error
-                                    )
-                                ) {
-                                    Text("不认识 / 拦截")
-                                }
+                                    modifier = Modifier.weight(1f)
+                                ) { Text("同意") }
+                                OutlinedButton(
+                                    onClick = { onRejectJoinRequest(req.requestId, req.displayName) },
+                                    enabled = !isBusy,
+                                    modifier = Modifier.weight(1f)
+                                ) { Text("拒绝") }
                             }
                         }
                     }
                 }
             }
-        }
-    }
-}
 
-@Composable
-private fun DormPendingKicksCard(
-    proposals: List<DormPendingKickProposalDto>,
-    isBusy: Boolean,
-    onVoteKickProposal: (DormPendingKickProposalDto, Boolean) -> Unit
-) {
-    Card(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(16.dp)
-    ) {
-        Column(
-            modifier = Modifier.padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            Text(
-                text = "成员移出投票（${proposals.size}）",
-                fontSize = 16.sp,
-                fontWeight = FontWeight.Bold
-            )
-            proposals.forEach { prop ->
-                key(prop.proposalId) {
+            remoteState.pendingNominations.forEach { nom ->
+                key(nom.accountId) {
                     Surface(
                         shape = RoundedCornerShape(12.dp),
-                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                        color = MaterialTheme.colorScheme.surface,
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Column(modifier = Modifier.padding(12.dp)) {
                             Text(
-                                text = "移出：${prop.targetDisplayName}（${prop.targetMaskedPhone}）",
-                                fontSize = 15.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                                text = "${nom.uploadedByName} 推荐导入 ${nom.displayName}（${nom.maskedPhone}）",
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Medium
                             )
-                            Text(
-                                text = "发起人：${prop.initiatorDisplayName}" +
-                                    if (prop.reason.isNotBlank()) " · 原因：${prop.reason}" else "",
-                                fontSize = 12.sp,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            Text(
-                                text = "赞成 ${prop.approveCount} / ${prop.requiredApprovals} 人，反对 ${prop.rejectCount} 人",
-                                fontSize = 12.sp,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            if (prop.canVote) {
-                                Spacer(Modifier.height(8.dp))
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    Button(
-                                        onClick = { onVoteKickProposal(prop, true) },
-                                        enabled = !isBusy && prop.myDecision != DormRules.DECISION_APPROVE,
-                                        modifier = Modifier.weight(1f),
-                                        colors = ButtonDefaults.buttonColors(
-                                            containerColor = MaterialTheme.colorScheme.error
-                                        )
-                                    ) {
-                                        Text(if (prop.myDecision == DormRules.DECISION_APPROVE) "已赞成移出" else "同意移出")
-                                    }
-                                    OutlinedButton(
-                                        onClick = { onVoteKickProposal(prop, false) },
-                                        enabled = !isBusy && prop.myDecision != DormRules.DECISION_REJECT,
-                                        modifier = Modifier.weight(1f)
-                                    ) {
-                                        Text(if (prop.myDecision == DormRules.DECISION_REJECT) "已反对" else "反对移出")
-                                    }
-                                }
-                            } else {
-                                Spacer(Modifier.height(6.dp))
-                                Text(
-                                    text = "该移出投票针对本人，你无法参与表决。",
-                                    fontSize = 12.sp,
-                                    color = MaterialTheme.colorScheme.error
-                                )
+                            Spacer(Modifier.height(8.dp))
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Button(
+                                    onClick = { onApproveNomination(nom.accountId) },
+                                    enabled = !isBusy,
+                                    modifier = Modifier.weight(1f)
+                                ) { Text("同意") }
+                                OutlinedButton(
+                                    onClick = { onRejectNomination(nom.accountId, nom.displayName) },
+                                    enabled = !isBusy,
+                                    modifier = Modifier.weight(1f)
+                                ) { Text("拒绝") }
                             }
                         }
                     }
                 }
-            }
-        }
-    }
-}
-
-@Composable
-private fun DormInviteAndLockCard(
-    dorm: DormSnapshotDto,
-    isOwner: Boolean,
-    isFull: Boolean,
-    serverTimeAnchor: DormServerTimeAnchor?,
-    isBusy: Boolean,
-    onOpenCreateInvite: () -> Unit,
-    onShowActiveInvite: (DormInviteDto) -> Unit,
-    onRevokeInvite: () -> Unit,
-    onToggleLock: (Boolean) -> Unit,
-    onEditMaxMembers: () -> Unit
-) {
-    val activeInvite = dorm.activeInvite
-    Card(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(16.dp)
-    ) {
-        Column(
-            modifier = Modifier.padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            Text("补录室友与安全门禁", fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-            if (activeInvite != null) {
-                DormCountdownScope(
-                    expiresAtMs = activeInvite.expiresAtMs,
-                    serverTimeAnchor = serverTimeAnchor
-                ) { countdown, isExpired ->
-                    if (!isExpired) {
-                        Text(
-                            text = "当前有临时邀请码生效中，剩余 $countdown（由 ${activeInvite.createdByName.ifBlank { "室友" }} 创建）",
-                            fontSize = 12.sp,
-                            color = MaterialTheme.colorScheme.primary
-                        )
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Button(
-                                onClick = { onShowActiveInvite(activeInvite) },
-                                enabled = !isBusy,
-                                modifier = Modifier.weight(1f)
-                            ) {
-                                Text("查看邀请二维码")
-                            }
-                            OutlinedButton(
-                                onClick = onRevokeInvite,
-                                enabled = !isBusy,
-                                modifier = Modifier.weight(1f)
-                            ) {
-                                Text("立即关闭邀请")
-                            }
-                        }
-                    } else {
-                        CreateInvitePrimaryButton(
-                            dorm = dorm,
-                            isFull = isFull,
-                            isBusy = isBusy,
-                            onOpenCreateInvite = onOpenCreateInvite
-                        )
-                    }
-                }
-            } else {
-                CreateInvitePrimaryButton(
-                    dorm = dorm,
-                    isFull = isFull,
-                    isBusy = isBusy,
-                    onOpenCreateInvite = onOpenCreateInvite
-                )
-            }
-            if (isOwner) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    OutlinedButton(
-                        onClick = { onToggleLock(!dorm.isLocked) },
-                        enabled = !isBusy && (!dorm.isLocked || !isFull),
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Text(if (dorm.isLocked) "解锁招新" else "锁定寝室")
-                    }
-                    OutlinedButton(
-                        onClick = onEditMaxMembers,
-                        enabled = !isBusy,
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Text("人数上限（${dorm.maxMembers}）")
-                    }
-                }
-                if (dorm.isLocked && isFull) {
-                    Text(
-                        text = "当前已达人数上限，如需解锁招新请先点击右侧调高人数上限。",
-                        fontSize = 12.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun CreateInvitePrimaryButton(
-    dorm: DormSnapshotDto,
-    isFull: Boolean,
-    isBusy: Boolean,
-    onOpenCreateInvite: () -> Unit
-) {
-    Button(
-        onClick = onOpenCreateInvite,
-        enabled = !isBusy && !dorm.isLocked && !isFull,
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        Text(
-            when {
-                isFull -> "寝室人数已满（${dorm.members.size}/${dorm.maxMembers}）"
-                dorm.isLocked -> "寝室已锁定（请先由发起人解锁）"
-                else -> "生成短时效补录二维码"
-            }
-        )
-    }
-}
-
-@Composable
-private fun DormMySyncConfigCard(
-    isAccountMismatch: Boolean,
-    hasRoomKey: Boolean,
-    isBusy: Boolean,
-    facePhotos: List<ChaoxingFaceRecognitionImage>,
-    selectedFaceIds: Set<String>,
-    isAttachFacePhotos: Boolean,
-    faceImageModel: (String) -> Any?,
-    onAttachFaceChange: (Boolean) -> Unit,
-    onToggleFaceId: (String) -> Unit,
-    onSyncMyUpdatedAccount: () -> Unit
-) {
-    Card(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(16.dp)
-    ) {
-        Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp)) {
-            Text(
-                text = "我的同步配置（仅同步本人主账号）",
-                fontSize = 15.sp,
-                fontWeight = FontWeight.SemiBold,
-                modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
-            )
-            if (isAccountMismatch) {
-                Text(
-                    text = "当前主账号与加入寝室时的账号不一致，已锁定人脸照片共享配置。",
-                    fontSize = 12.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 6.dp)
-                )
-            } else {
-                OtherUserPhotoSection(
-                    facePhotos = facePhotos,
-                    selectedIds = selectedFaceIds,
-                    attachFacePhotos = isAttachFacePhotos,
-                    imageModel = faceImageModel,
-                    onAttachChange = onAttachFaceChange,
-                    onToggle = onToggleFaceId
-                )
-            }
-            Spacer(Modifier.height(6.dp))
-            OutlinedButton(
-                onClick = onSyncMyUpdatedAccount,
-                enabled = !isBusy && !isAccountMismatch && hasRoomKey,
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp)
-            ) {
-                Text("手动同步我的最新密码 / 人脸到寝室")
             }
         }
     }
@@ -707,77 +349,76 @@ private fun DormMySyncConfigCard(
 
 @Composable
 private fun DormMembersCard(
-    dorm: DormSnapshotDto,
-    myMemberId: String,
-    hasRoomKey: Boolean,
-    memberSyncStatuses: Map<String, DormMemberLocalSyncStatus>,
-    pendingKickTargetIds: Set<String>,
+    dorm: DormSummaryDto,
+    uiState: DormUiState,
+    remoteState: DormMeStateResponse,
+    isOwner: Boolean,
     isBusy: Boolean,
-    onProposeKick: (DormMemberDto) -> Unit
+    onOpenPreImport: () -> Unit,
+    onOpenNominate: () -> Unit,
+    onKickMember: (DormMemberDto) -> Unit,
+    onDeleteUnclaimedAccount: (DormAccountDto) -> Unit
 ) {
-    val canStartKickVote = dorm.members.size > 2
+    val accountsByOwner = remember(remoteState.accounts) {
+        remoteState.accounts.mapNotNull { acc -> acc.ownerMemberId?.let { it to acc } }.toMap()
+    }
+    val unclaimedAccounts = remember(remoteState.accounts) {
+        remoteState.accounts.filter { it.ownerMemberId == null }
+    }
+
     Card(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(16.dp)
     ) {
-        Column(modifier = Modifier.padding(16.dp)) {
-            Text(
-                text = "寝室成员（${dorm.members.size}）",
-                fontSize = 15.sp,
-                fontWeight = FontWeight.SemiBold
-            )
-            Spacer(Modifier.height(4.dp))
-            Text(
-                text = "同步后的室友账号已自动去重并归入“代签”页，签到选人时可直接按寝室标签一键勾选。",
-                fontSize = 12.sp,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-            if (dorm.members.size == 2) {
-                Spacer(Modifier.height(4.dp))
-                Text(
-                    text = "当前寝室仅剩 2 人，不支持发起投票移出；如需解除互助请直接点击页面底部的“退出寝室”。",
-                    fontSize = 12.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+        Column(modifier = Modifier.padding(14.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(painterResource(R.drawable.ic_users_round), null, Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = "成员（${dorm.activeAccountCount}/${dorm.maxMembers}）",
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                TextButton(
+                    onClick = if (isOwner) onOpenPreImport else onOpenNominate,
+                    enabled = !isBusy && uiState.hasRoomKey
+                ) {
+                    Icon(painterResource(R.drawable.ic_user_round_plus), null, Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text(if (isOwner) "导入室友" else "推荐室友", fontSize = 13.sp)
+                }
             }
-            HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
-            dorm.members.forEachIndexed { index, member ->
+
+            Spacer(Modifier.height(4.dp))
+
+            remoteState.members.forEachIndexed { index, member ->
                 key(member.memberId) {
-                    if (index > 0) {
-                        HorizontalDivider(
-                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)
-                        )
-                    }
-                    val status = memberSyncStatuses[member.memberId]
-                        ?: when {
-                            member.memberId == myMemberId -> DormMemberLocalSyncStatus.SELF
-                            member.payload == null -> DormMemberLocalSyncStatus.WAITING_UPLOAD
-                            !hasRoomKey -> DormMemberLocalSyncStatus.KEY_UNAVAILABLE
-                            else -> DormMemberLocalSyncStatus.WAITING_UPLOAD
-                        }
-                    val statusLabel = when (status) {
-                        DormMemberLocalSyncStatus.SELF -> "本机主账号"
-                        DormMemberLocalSyncStatus.SYNCED -> if (member.payload?.hasFacePhotos == true) "已同步 · 含人脸" else "已同步"
-                        DormMemberLocalSyncStatus.WAITING_UPLOAD -> "等待该室友上线同步"
-                        DormMemberLocalSyncStatus.KEY_UNAVAILABLE -> "密钥未就绪，待同步"
-                        DormMemberLocalSyncStatus.DECRYPT_FAILED -> "密文解密失败，请等待室友刷新"
-                        DormMemberLocalSyncStatus.LOGIN_FAILED -> "登录失效，需室友刷新"
-                    }
-                    val statusColor = when (status) {
-                        DormMemberLocalSyncStatus.DECRYPT_FAILED,
-                        DormMemberLocalSyncStatus.LOGIN_FAILED -> MaterialTheme.colorScheme.error
-                        DormMemberLocalSyncStatus.WAITING_UPLOAD,
-                        DormMemberLocalSyncStatus.KEY_UNAVAILABLE -> Orange
-                        else -> MaterialTheme.colorScheme.primary
-                    }
-                    val hasPendingKick = member.memberId in pendingKickTargetIds
+                    if (index > 0) HorizontalDivider(modifier = Modifier.padding(vertical = 6.dp))
+                    val account = accountsByOwner[member.memberId]
+                    val syncStatus = account?.let { uiState.accountSyncStatuses[it.accountId] }
+                    val isSelf = member.memberId == uiState.myMemberId
+                    val errorLabel = formatAbnormalSyncStatus(syncStatus, isSelf)
                     Row(
-                        modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
+                        modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
                                 Text(
                                     text = member.displayName,
                                     fontSize = 15.sp,
@@ -786,31 +427,331 @@ private fun DormMembersCard(
                                     overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.weight(1f, fill = false)
                                 )
-                                if (member.role == DormRules.ROLE_OWNER) {
-                                    Spacer(Modifier.width(6.dp))
-                                    Text(
-                                        text = "发起人",
-                                        fontSize = 11.sp,
-                                        color = MaterialTheme.colorScheme.primary,
-                                        fontWeight = FontWeight.SemiBold
-                                    )
-                                }
+                                if (member.role == DormRules.ROLE_OWNER) RoleBadge("群主")
+                                if (isSelf) RoleBadge("本人")
                             }
+                            val detailText = buildList {
+                                add(member.maskedPhone)
+                                if (account?.hasFacePhotos == true) add("含人脸")
+                                if (errorLabel != null) add(errorLabel)
+                            }.joinToString(" · ")
                             Text(
-                                text = "${member.maskedPhone} · $statusLabel",
+                                text = detailText,
                                 fontSize = 12.sp,
-                                color = statusColor
+                                color = if (errorLabel != null) {
+                                    MaterialTheme.colorScheme.error
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                }
                             )
                         }
-                        if (member.memberId != myMemberId && canStartKickVote) {
+                        if (isOwner && !isSelf) {
                             TextButton(
-                                onClick = { onProposeKick(member) },
-                                enabled = !isBusy && !hasPendingKick
+                                onClick = { onKickMember(member) },
+                                enabled = !isBusy
                             ) {
-                                Text(if (hasPendingKick) "投票中" else "投票移出", fontSize = 12.sp)
+                                Text("移出", color = MaterialTheme.colorScheme.error, fontSize = 13.sp)
                             }
                         }
                     }
+                }
+            }
+
+            unclaimedAccounts.forEachIndexed { index, account ->
+                key(account.accountId) {
+                    if (remoteState.members.isNotEmpty() || index > 0) {
+                        HorizontalDivider(modifier = Modifier.padding(vertical = 6.dp))
+                    }
+                    val syncStatus = uiState.accountSyncStatuses[account.accountId]
+                    val errorLabel = formatAbnormalSyncStatus(syncStatus, isSelf = false)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    text = account.displayName,
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false)
+                                )
+                                RoleBadge("未加入")
+                            }
+                            val detailText = buildList {
+                                add(account.maskedPhone)
+                                if (account.hasFacePhotos) add("含人脸")
+                                if (errorLabel != null) add(errorLabel)
+                            }.joinToString(" · ")
+                            Text(
+                                text = detailText,
+                                fontSize = 12.sp,
+                                color = if (errorLabel != null) {
+                                    MaterialTheme.colorScheme.error
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                }
+                            )
+                        }
+                        if (isOwner) {
+                            TextButton(
+                                onClick = { onDeleteUnclaimedAccount(account) },
+                                enabled = !isBusy
+                            ) {
+                                Text("移除", color = MaterialTheme.colorScheme.error, fontSize = 13.sp)
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (!isOwner && remoteState.pendingNominations.isNotEmpty()) {
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    text = "已推荐 ${remoteState.pendingNominations.size} 位室友，等待群主确认",
+                    fontSize = 12.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun DormOwnerInviteCard(
+    dorm: DormSummaryDto,
+    remoteState: DormMeStateResponse,
+    clockAnchor: DormServerClockAnchor?,
+    hasRoomKey: Boolean,
+    isBusy: Boolean,
+    onRefresh: () -> Unit,
+    onOpenCreateInvite: () -> Unit,
+    onRevokeInvite: (String) -> Unit,
+    onToggleLock: (Boolean) -> Unit
+) {
+    val activeInvite = remoteState.activeInvite
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(16.dp)
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            if (activeInvite != null) {
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceVariant,
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        DormCountdownText(
+                            expiresAtMs = activeInvite.expiresAtMs,
+                            clockAnchor = clockAnchor,
+                            onExpired = onRefresh
+                        ) { remain, _ ->
+                            Text(
+                                text = "邀请有效 · ${activeInvite.usedCount}/${activeInvite.maxUses} 次 · 剩余 $remain",
+                                fontSize = 12.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                        TextButton(
+                            onClick = { onRevokeInvite(activeInvite.inviteId) },
+                            enabled = !isBusy
+                        ) {
+                            Text("作废", fontSize = 12.sp)
+                        }
+                    }
+                }
+            }
+
+            Button(
+                onClick = onOpenCreateInvite,
+                enabled = !isBusy && !dorm.isLocked && hasRoomKey,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Icon(painterResource(R.drawable.ic_share), null, Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
+                Text(if (activeInvite == null) "邀请室友" else "重新生成邀请")
+            }
+
+            HorizontalDivider()
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text("锁定加入", fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                Switch(
+                    checked = dorm.isLocked,
+                    onCheckedChange = { onToggleLock(it) },
+                    enabled = !isBusy
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun DormSelfFaceAndFooterCard(
+    uiState: DormUiState,
+    remoteState: DormMeStateResponse,
+    isOwner: Boolean,
+    isBusy: Boolean,
+    onUpdateFacePreference: (Boolean, List<String>) -> Unit,
+    onOpenTransferOwner: () -> Unit,
+    onRequestLeave: () -> Unit,
+    onRequestDissolve: () -> Unit
+) {
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(16.dp)
+    ) {
+        Column(modifier = Modifier.padding(14.dp)) {
+            val isAttach = if (uiState.localDormState.isFacePreferenceInitialized) {
+                uiState.localDormState.isAttachFacePhotos
+            } else {
+                true
+            }
+            val validFaceIdSet = remember(uiState.availableSelfFaces) {
+                uiState.availableSelfFaces.mapTo(HashSet()) { it.objectId }
+            }
+            val selectedSet = remember(
+                uiState.localDormState.isFacePreferenceInitialized,
+                uiState.localDormState.selectedFaceObjectIdsList,
+                validFaceIdSet,
+                uiState.availableSelfFaces
+            ) {
+                if (uiState.localDormState.isFacePreferenceInitialized) {
+                    uiState.localDormState.selectedFaceObjectIdsList
+                        .filter { it in validFaceIdSet }
+                        .take(ChaoxingFaceHelper.MAX_FACE_IMAGES)
+                        .toSet()
+                } else {
+                    uiState.availableSelfFaces.take(ChaoxingFaceHelper.MAX_FACE_IMAGES).map { it.objectId }.toSet()
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text("共享我的人脸", fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                Switch(
+                    checked = isAttach,
+                    onCheckedChange = { checked ->
+                        val currentIds = selectedSet.toList().ifEmpty {
+                            if (checked) {
+                                uiState.availableSelfFaces.take(ChaoxingFaceHelper.MAX_FACE_IMAGES).map { it.objectId }
+                            } else {
+                                emptyList()
+                            }
+                        }
+                        onUpdateFacePreference(checked, currentIds)
+                    },
+                    enabled = !isBusy && !uiState.isAccountMismatch
+                )
+            }
+
+            if (isAttach) {
+                if (uiState.availableSelfFaces.isEmpty()) {
+                    Text(
+                        text = "本机暂无人脸照片",
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                } else {
+                    Spacer(Modifier.height(4.dp))
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        uiState.availableSelfFaces.forEach { face ->
+                            key(face.objectId) {
+                                val isSelected = face.objectId in selectedSet
+                                FilterChip(
+                                    selected = isSelected,
+                                    enabled = !isBusy && !uiState.isAccountMismatch,
+                                    onClick = {
+                                        val next = if (isSelected) {
+                                            selectedSet - face.objectId
+                                        } else {
+                                            (selectedSet + face.objectId).take(ChaoxingFaceHelper.MAX_FACE_IMAGES).toSet()
+                                        }
+                                        onUpdateFacePreference(true, next.toList())
+                                    },
+                                    label = { Text(face.label, fontSize = 12.sp) }
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(10.dp))
+            HorizontalDivider()
+            Spacer(Modifier.height(10.dp))
+
+            if (isOwner) {
+                val hasOtherMembers = remoteState.members.size > 1
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    if (hasOtherMembers) {
+                        OutlinedButton(
+                            onClick = onOpenTransferOwner,
+                            enabled = !isBusy,
+                            modifier = Modifier.weight(1f)
+                        ) { Text("转让群主", fontSize = 13.sp) }
+                    }
+                    OutlinedButton(
+                        onClick = onRequestLeave,
+                        enabled = !isBusy,
+                        modifier = Modifier.weight(1f)
+                    ) { Text("退出寝室", fontSize = 13.sp) }
+                    if (!hasOtherMembers) {
+                        OutlinedButton(
+                            onClick = onRequestDissolve,
+                            enabled = !isBusy,
+                            modifier = Modifier.weight(1f)
+                        ) { Text("解散寝室", fontSize = 13.sp, color = MaterialTheme.colorScheme.error) }
+                    }
+                }
+                if (hasOtherMembers) {
+                    Spacer(Modifier.height(4.dp))
+                    TextButton(
+                        onClick = onRequestDissolve,
+                        enabled = !isBusy,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("解散寝室", color = MaterialTheme.colorScheme.error, fontSize = 13.sp)
+                    }
+                }
+            } else {
+                OutlinedButton(
+                    onClick = onRequestLeave,
+                    enabled = !isBusy,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("退出寝室", color = MaterialTheme.colorScheme.error, fontSize = 13.sp)
                 }
             }
         }
@@ -818,37 +759,32 @@ private fun DormMembersCard(
 }
 
 @Composable
-private fun DormEventsCard(events: List<io.starsign.app.data.dorm.DormEventDto>) {
-    Card(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(16.dp)
+private fun RoleBadge(text: String) {
+    Surface(
+        color = MaterialTheme.colorScheme.secondaryContainer,
+        shape = RoundedCornerShape(6.dp)
     ) {
-        Column(modifier = Modifier.padding(16.dp)) {
-            Text("寝室安全动态", fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-            Spacer(Modifier.height(8.dp))
-            events.take(15).forEachIndexed { idx, event ->
-                key(event.eventId) {
-                    if (idx > 0) Spacer(Modifier.height(6.dp))
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Text(
-                            text = "• ${event.summary}",
-                            fontSize = 12.sp,
-                            lineHeight = 16.sp,
-                            modifier = Modifier.weight(1f),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        Spacer(Modifier.width(8.dp))
-                        Text(
-                            text = formatDormTimestamp(event.createdAtMs),
-                            fontSize = 11.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f)
-                        )
-                    }
-                }
-            }
-        }
+        Text(
+            text = text,
+            fontSize = 11.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = MaterialTheme.colorScheme.onSecondaryContainer,
+            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+        )
+    }
+}
+
+private fun formatAbnormalSyncStatus(
+    status: DormAccountLocalSyncStatus?,
+    isSelf: Boolean
+): String? {
+    if (isSelf || status == DormAccountLocalSyncStatus.SELF || status == DormAccountLocalSyncStatus.SYNCED || status == null) {
+        return null
+    }
+    return when (status) {
+        DormAccountLocalSyncStatus.KEY_UNAVAILABLE -> "缺少密钥"
+        DormAccountLocalSyncStatus.DECRYPT_FAILED -> "解密失败"
+        DormAccountLocalSyncStatus.LOGIN_FAILED -> "同步失败"
+        DormAccountLocalSyncStatus.SELF, DormAccountLocalSyncStatus.SYNCED -> null
     }
 }

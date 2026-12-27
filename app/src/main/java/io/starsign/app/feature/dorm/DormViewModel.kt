@@ -2,24 +2,26 @@ package io.starsign.app.feature.dorm
 
 import android.content.Context
 import android.os.SystemClock
+import androidx.datastore.core.DataStore
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import io.starsign.app.api.ChaoxingFaceHelper
-import io.starsign.app.data.dorm.DormApiException
+import io.starsign.app.data.dorm.DormAutoSyncCoordinator
+import io.starsign.app.data.dorm.DormCrypto
 import io.starsign.app.data.dorm.DormDiagnosticLog
-import io.starsign.app.data.dorm.DormMemberDto
-import io.starsign.app.data.dorm.DormPendingJoinRequestDto
-import io.starsign.app.data.dorm.DormPendingKickProposalDto
+import io.starsign.app.data.dorm.DormMeStateResponse
 import io.starsign.app.data.dorm.DormRefreshOutcome
 import io.starsign.app.data.dorm.DormRepository
 import io.starsign.app.data.dorm.DormRepositoryProvider
 import io.starsign.app.data.dorm.DormRules
-import io.starsign.app.datastore.ChaoxingFaceRecognitionImage
+import io.starsign.app.data.dorm.DormSuperLink
+import io.starsign.app.data.dorm.filterCandidateLocalOtherUsers
+import io.starsign.app.data.dorm.isMainAccountMismatched
+import io.starsign.app.datastore.ChaoxingSignFakerDataStore
 import io.starsign.app.utilities.ChaoxingPredictableException
 import io.starsign.app.utilities.chaoxingDataStore
 import io.starsign.app.utilities.getThisOrCauseNetworkExceptionMessage
-import io.starsign.app.utilities.logUnexpectedError
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
@@ -28,688 +30,697 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import java.util.concurrent.atomic.AtomicLong
-
-private data class DormAccountAndFaceProjection(
-    val loginPhone: String,
-    val loginPassword: String,
-    val facePhotos: List<ChaoxingFaceRecognitionImage>,
-    val isInitialized: Boolean,
-    val isAttachFacePhotos: Boolean,
-    val selectedFaceIds: List<String>
-)
 
 /**
- * 寝室页面状态与业务调度 ViewModel：
- * - 绑定 DormGraphDestination 作用域，切换或重按底部 Tab 均不销毁状态、不闪现落地页、不中断退寝清理；
- * - 用户写操作使用 actionMutex 串行化，后台轮询独立调度且不阻塞用户点击，配合 pollGeneration 丢弃过期轮询响应；
- * - 使用缓冲 Channel 派发一次性脱敏提示事件，避免切 Tab / 旋转丢事件与异常文案泄露 IP/端口；
- * - 维护服务端单调时钟偏移锚点，抵御本机时间偏差。
+ * 寝室同步 v2 页面 ViewModel：
+ * - 统一调度建寝预导入、SuperLink 邀请/加入、成员推荐导入审批、群主治理与静默自动同步；
+ * - 监听应用级 `DormAutoSyncCoordinator.syncEvents`，页面进入/回前台自动刷新无重复请求。
  */
 internal class DormViewModel(
-    private val appContext: Context,
-    private val repository: DormRepository
+    private val dataStore: DataStore<ChaoxingSignFakerDataStore>,
+    private val repository: DormRepository,
+    private val autoSyncCoordinator: DormAutoSyncCoordinator
 ) : ViewModel() {
-
-    private val actionMutex = Mutex()
-    private val facePreferenceMutex = Mutex()
-    private val pollGeneration = AtomicLong(0L)
-
-    @Volatile
-    private var activePollJob: Job? = null
 
     private val _uiState = MutableStateFlow(
         DormUiState(
-            serverConfigStatus = repository.serverConfigStatus,
-            isServerConfigured = repository.isServerConfigured,
-            isLoading = repository.isServerConfigured
+            isLoading = repository.isServerConfigured,
+            serverConfigStatus = repository.serverConfigStatus
         )
     )
     val uiState: StateFlow<DormUiState> = _uiState.asStateFlow()
 
-    private val _events = Channel<DormUiEvent>(capacity = Channel.BUFFERED)
+    // 使用缓冲 Channel 承接一次性 Snackbar/通知事件，避免切 Tab 重建期间被 replay=0 的 SharedFlow 丢弃
+    private val _events = Channel<DormUiEvent>(Channel.BUFFERED)
     val events: Flow<DormUiEvent> = _events.receiveAsFlow()
 
+    private val actionMutex = Mutex()
+    private var dismissedClipboardKey: String? = null
+    private var queuedIncomingInviteUrl: String? = null
+    private var pickerLoadJob: Job? = null
+
     init {
-        observeAccountAndFacePreferences()
-        loadInitialState()
+        autoSyncCoordinator.ensureStarted()
+        autoSyncCoordinator.consumePendingNotice()?.let { emitSnackbar(it) }
+        observeLocalDataStore()
+        observeAutoSyncEvents()
+        refresh(isForceFull = true, isInitial = true)
     }
 
-    private fun observeAccountAndFacePreferences() {
+    private fun observeLocalDataStore() {
         viewModelScope.launch {
-            var lastObservedPhone: String? = null
-            var lastObservedPassword: String? = null
-            var lastObservedFaceIds: List<String>? = null
-
-            appContext.chaoxingDataStore.data
-                .map { ds ->
-                    val phone = ds.loginSession.phoneNumber
-                    val faces = ds.faceRecognitionConfiguresMap[phone]
+            dataStore.data.collect { snapshot ->
+                val loginPhone = snapshot.loginSession.phoneNumber.trim()
+                val faces = if (loginPhone.isBlank()) {
+                    emptyList()
+                } else {
+                    snapshot.faceRecognitionConfiguresMap[loginPhone]
                         ?.imagesList
                         .orEmpty()
-                        .take(ChaoxingFaceHelper.MAX_FACE_IMAGES)
-                    DormAccountAndFaceProjection(
-                        loginPhone = phone,
-                        loginPassword = ds.loginSession.password,
-                        facePhotos = faces,
-                        isInitialized = ds.dormState.isFacePreferenceInitialized,
-                        isAttachFacePhotos = ds.dormState.isAttachFacePhotos,
-                        selectedFaceIds = ds.dormState.selectedFaceObjectIdsList
-                    )
-                }
-                .distinctUntilChanged()
-                .collect { projection ->
-                    val availableIds = projection.facePhotos.map { it.objectId }.toSet()
-                    val (resolvedAttach, resolvedSelected) = if (projection.isInitialized) {
-                        val validSelected = projection.selectedFaceIds.filter { it in availableIds }
-                        (projection.isAttachFacePhotos && validSelected.isNotEmpty()) to validSelected.toSet()
-                    } else {
-                        projection.facePhotos.isNotEmpty() to availableIds
-                    }
-                    _uiState.update { state ->
-                        state.copy(
-                            facePhotos = projection.facePhotos,
-                            isAttachFacePhotos = resolvedAttach,
-                            selectedFaceIds = resolvedSelected
-                        )
-                    }
-
-                    val currentFaceIds = projection.facePhotos.map { it.objectId }
-                    val isPhoneChanged = lastObservedPhone != null && lastObservedPhone != projection.loginPhone
-                    val isAccountCredentialOrFaceChanged = lastObservedPhone != null && (
-                        lastObservedPassword != projection.loginPassword ||
-                            lastObservedFaceIds != currentFaceIds
-                        )
-                    lastObservedPhone = projection.loginPhone
-                    lastObservedPassword = projection.loginPassword
-                    lastObservedFaceIds = currentFaceIds
-
-                    if (isPhoneChanged && repository.isServerConfigured) {
-                        // 登出或切换主账号后自动刷新，避免恢复后台栈时显示旧账号的失配/脏标状态
-                        refreshQuietlyOnAccountChange()
-                    } else if (isAccountCredentialOrFaceChanged &&
-                        _uiState.value.remoteState?.status == DormRules.STATUS_ACTIVE
-                    ) {
-                        runCatching { repository.computeLocalProfileDirty() }
-                            .onSuccess { isDirty ->
-                                _uiState.update { it.copy(isLocalProfileDirty = isDirty) }
-                            }
-                            .onFailure { err ->
-                                if (err is CancellationException) throw err
-                            }
-                    }
-                }
-        }
-    }
-
-    private fun refreshQuietlyOnAccountChange() {
-        viewModelScope.launch {
-            runCatching { repository.ensureLocalIdentity() }
-                .onFailure { err -> if (err is CancellationException) throw err }
-            if (!actionMutex.tryLock()) return@launch
-            cancelInFlightPollAndAdvanceGeneration()
-            try {
-                runCatching { repository.refreshAndSync() }
-                    .onSuccess { outcome -> applyOutcomeLocked(outcome) }
-                    .onFailure { err ->
-                        if (err is CancellationException) throw err
-                        syncServerConfigStatus()
-                    }
-            } finally {
-                actionMutex.unlock()
-            }
-        }
-    }
-
-    private fun loadInitialState() {
-        viewModelScope.launch {
-            val identityResult = runCatching { repository.ensureLocalIdentity() }
-            identityResult.exceptionOrNull()?.let { throwable ->
-                if (throwable is CancellationException) throw throwable
-                throwable.logUnexpectedError()
-            }
-            identityResult.getOrNull()?.let { identity ->
-                _uiState.update { it.copy(myMemberId = identity.memberId) }
-            }
-
-            if (!repository.isServerConfigured) {
-                DormDiagnosticLog.logConfigIssue(
-                    repository.serverConfigStatus,
-                    "进入寝室页时服务端未就绪"
-                )
-                _uiState.update {
-                    it.copy(
-                        serverConfigStatus = repository.serverConfigStatus,
-                        isServerConfigured = false,
-                        isLoading = false
-                    )
-                }
-                return@launch
-            }
-
-            actionMutex.withLock {
-                cancelInFlightPollAndAdvanceGeneration()
-                _uiState.update { it.copy(isLoading = true, lastErrorMessage = null) }
-                try {
-                    runCatching { repository.refreshAndSync() }
-                        .onSuccess { outcome -> applyOutcomeLocked(outcome) }
-                        .onFailure { err ->
-                            if (err is CancellationException) throw err
-                            DormDiagnosticLog.logActionFailure("初始化寝室状态失败", err)
-                            if (err !is ChaoxingPredictableException && err.getThisOrCauseNetworkExceptionMessage() == null) {
-                                err.logUnexpectedError()
-                            }
-                            _uiState.update {
-                                it.copy(
-                                    serverConfigStatus = repository.serverConfigStatus,
-                                    isServerConfigured = repository.isServerConfigured,
-                                    isLoading = false,
-                                    lastErrorMessage = err.toDormDisplayMessage("连接寝室同步服务失败")
-                                )
-                            }
+                        .mapIndexed { idx, img ->
+                            val suffix = img.objectId.takeLast(4).takeIf { it.isNotBlank() }?.let { " · $it" }.orEmpty()
+                            DormSelfFaceOption(objectId = img.objectId, label = "人脸 ${idx + 1}$suffix")
                         }
-                } finally {
-                    _uiState.update { it.copy(isLoading = false) }
                 }
-            }
-        }
-    }
-
-    /**
-     * 供前台生命周期轮询调用，返回本次轮询是否成功（用于指数退避计算）：
-     * - 不再占用 actionMutex，彻底消除轮询网络阻塞期间吞掉用户按钮点击的问题；
-     * - 实际拉取跑在 viewModelScope 上，任何用户写操作会立即递增 pollGeneration 并取消在途轮询。
-     */
-    suspend fun pollOnce(): Boolean {
-        if (!repository.isServerConfigured) {
-            syncServerConfigStatus()
-            return false
-        }
-        val state = _uiState.value
-        if (state.dialog != null || state.isActionBusy || state.isLoading || actionMutex.isLocked) {
-            return true
-        }
-        val existingPoll = activePollJob
-        if (existingPoll != null && existingPoll.isActive) {
-            return true
-        }
-
-        val startGen = pollGeneration.get()
-        val deferred = viewModelScope.async {
-            val result = runCatching { repository.refreshAndSync() }
-            val failure = result.exceptionOrNull()
-            if (failure != null) {
-                if (failure is CancellationException) throw failure
-                syncServerConfigStatus()
-                return@async false
-            }
-            val outcome = result.getOrNull() ?: return@async false
-            if (pollGeneration.get() == startGen && !actionMutex.isLocked && _uiState.value.dialog == null) {
-                applyOutcomeLocked(outcome)
-            }
-            true
-        }
-        activePollJob = deferred
-        return try {
-            runCatching { deferred.await() }.fold(
-                onSuccess = { it },
-                onFailure = { throwable ->
-                    if (throwable is CancellationException) {
-                        // 若是用户写操作取消了 deferred，返回 true 不触发退避；若是调用方退出生命周期则继续传播取消
-                        if (pollGeneration.get() != startGen) true else throw throwable
-                    } else {
-                        false
-                    }
-                }
-            )
-        } finally {
-            if (activePollJob === deferred) {
-                activePollJob = null
-            }
-        }
-    }
-
-    private fun cancelInFlightPollAndAdvanceGeneration() {
-        pollGeneration.incrementAndGet()
-        activePollJob?.cancel()
-        activePollJob = null
-    }
-
-    private fun syncServerConfigStatus() {
-        _uiState.update {
-            it.copy(
-                serverConfigStatus = repository.serverConfigStatus,
-                isServerConfigured = repository.isServerConfigured
-            )
-        }
-    }
-
-    private fun reportActionFailure(err: Throwable, prefixTitle: String) {
-        DormDiagnosticLog.logActionFailure(prefixTitle, err)
-        if (err !is ChaoxingPredictableException && err.getThisOrCauseNetworkExceptionMessage() == null) {
-            err.logUnexpectedError()
-        }
-        _events.trySend(DormUiEvent.ShowSnackbar(err.toDormDisplayMessage(prefixTitle), isError = true))
-    }
-
-    fun openDialog(dialog: DormDialogState) {
-        _uiState.update { it.copy(dialog = dialog) }
-    }
-
-    fun dismissDialog() {
-        _uiState.update { it.copy(dialog = null) }
-    }
-
-    fun emitSnackbar(message: String, isError: Boolean = false) {
-        _events.trySend(DormUiEvent.ShowSnackbar(message, isError))
-    }
-
-    fun onAttachFaceChange(isChecked: Boolean) {
-        if (_uiState.value.isAccountMismatch) return
-        val allIds = _uiState.value.facePhotos.map { it.objectId }
-        val (nextAttach, nextSelected) = resolveNextFaceSelection(
-            isCurrentAttach = _uiState.value.isAttachFacePhotos,
-            currentSelectedIds = _uiState.value.selectedFaceIds,
-            allFaceIds = allIds,
-            isMasterAttachTarget = isChecked
-        )
-        persistFacePreference(nextAttach, nextSelected)
-    }
-
-    fun onToggleFaceId(faceId: String) {
-        if (_uiState.value.isAccountMismatch) return
-        val allIds = _uiState.value.facePhotos.map { it.objectId }
-        val (nextAttach, nextSelected) = resolveNextFaceSelection(
-            isCurrentAttach = _uiState.value.isAttachFacePhotos,
-            currentSelectedIds = _uiState.value.selectedFaceIds,
-            allFaceIds = allIds,
-            toggledFaceId = faceId
-        )
-        persistFacePreference(nextAttach, nextSelected)
-    }
-
-    private fun persistFacePreference(isAttach: Boolean, selected: List<String>) {
-        val previousAttach = _uiState.value.isAttachFacePhotos
-        val previousSelected = _uiState.value.selectedFaceIds
-        _uiState.update {
-            it.copy(
-                isAttachFacePhotos = isAttach,
-                selectedFaceIds = selected.toSet()
-            )
-        }
-        viewModelScope.launch {
-            facePreferenceMutex.withLock {
-                runCatching {
-                    repository.updateFacePreference(isAttach, selected)
-                    val isDirty = repository.computeLocalProfileDirty()
-                    _uiState.update { it.copy(isLocalProfileDirty = isDirty) }
-                }.onFailure { throwable ->
-                    if (throwable is CancellationException) throw throwable
-                    throwable.logUnexpectedError()
-                    _uiState.update {
-                        it.copy(
-                            isAttachFacePhotos = previousAttach,
-                            selectedFaceIds = previousSelected
-                        )
-                    }
-                    _events.trySend(DormUiEvent.ShowSnackbar("保存人脸共享偏好失败，请重试", isError = true))
-                }
-            }
-        }
-    }
-
-    fun refreshManual(successToast: String? = "已完成寝室状态与账号池同步", errorTitle: String = "刷新寝室同步失败") {
-        launchSerializedAction(errorTitle = errorTitle, successToastProvider = { successToast }) {
-            repository.refreshAndSync()
-        }
-    }
-
-    fun createLobby(dormName: String, maxMembers: Int, ttlMinutes: Int) {
-        launchSerializedAction(
-            errorTitle = "创建建寝大厅失败",
-            shouldDismissDialogOnSuccess = true
-        ) {
-            repository.createLobby(dormName, maxMembers, ttlMinutes)
-        }
-    }
-
-    fun joinLobby(code: String) {
-        launchSerializedAction(
-            errorTitle = "进入建寝大厅失败",
-            shouldDismissDialogOnSuccess = true
-        ) {
-            repository.joinLobby(code)
-        }
-    }
-
-    fun kickLobbyMember(dormId: String, member: DormMemberDto) {
-        launchSerializedAction(
-            errorTitle = "移除成员失败",
-            successToastProvider = { "已将 ${member.displayName} 移出大厅" }
-        ) {
-            repository.kickLobbyMember(dormId, member.memberId)
-        }
-    }
-
-    fun leaveOrCancelLobby(dormId: String, isOwner: Boolean) {
-        launchSerializedAction(
-            errorTitle = if (isOwner) "取消建寝失败" else "退出大厅失败",
-            // 若与房主封口并发返回 ACTIVE，不再误弹“已退出大厅”
-            successToastProvider = { outcome ->
-                if (outcome.remoteState.status == DormRules.STATUS_NONE) {
-                    if (isOwner) "已取消本次建寝大厅" else "已退出面对面建寝大厅"
+                val dormState = snapshot.dormState
+                val roomKey = if (dormState.roomKeyB64.isNotBlank()) {
+                    runCatching { DormCrypto.decodeRoomKey(dormState.roomKeyB64) }.getOrNull()
                 } else {
                     null
                 }
-            },
-            shouldDismissDialogOnSuccess = true
-        ) {
-            repository.leaveOrCancelLobby(dormId)
-        }
-    }
-
-    fun sealLobby(dormId: String, expectedMembers: List<DormMemberDto>) {
-        val state = _uiState.value
-        launchSerializedAction(
-            errorTitle = "确认建寝失败",
-            successToastProvider = { "建寝成功，已启用端到端加密账号池" }
-        ) {
-            repository.sealLobby(
-                dormId = dormId,
-                expectedMembers = expectedMembers,
-                isAttachFacePhotos = state.isAttachFacePhotos,
-                selectedFaceObjectIds = state.selectedFaceIds.toList()
-            )
-        }
-    }
-
-    fun previewInviteFromParsed(dormId: String, inviteToken: String) {
-        if (!actionMutex.tryLock()) return
-        cancelInFlightPollAndAdvanceGeneration()
-        _uiState.update { it.copy(isActionBusy = true, lastErrorMessage = null) }
-        viewModelScope.launch {
-            try {
-                runCatching { repository.previewInvite(dormId, inviteToken) }
-                    .onSuccess { preview ->
-                        _uiState.update {
-                            it.copy(
-                                isActionBusy = false,
-                                dialog = DormDialogState.PreviewInvite(dormId, inviteToken, preview)
-                            )
-                        }
-                    }
-                    .onFailure { err ->
-                        if (err is CancellationException) throw err
-                        syncServerConfigStatus()
-                        reportActionFailure(err, "解析寝室邀请失败")
-                    }
-            } finally {
-                _uiState.update { it.copy(isActionBusy = false) }
-                actionMutex.unlock()
+                val isMismatch = isMainAccountMismatched(
+                    dormOwnerPhone = dormState.ownerPhoneNumber,
+                    currentPhone = loginPhone
+                )
+                val existingHashes = _uiState.value.remoteState?.accounts
+                    .orEmpty()
+                    .mapTo(HashSet()) { it.phoneHash.lowercase() }
+                val candidates = filterCandidateLocalOtherUsers(
+                    snapshot = snapshot,
+                    dormId = dormState.dormId,
+                    roomKey = roomKey,
+                    existingPhoneHashes = existingHashes
+                )
+                _uiState.update { prev ->
+                    prev.copy(
+                        localDormState = dormState,
+                        hasRoomKey = roomKey != null,
+                        isAccountMismatch = isMismatch,
+                        availableSelfFaces = faces,
+                        candidateLocalUsers = candidates
+                    )
+                }
             }
         }
     }
 
-    fun applyInvite(dormId: String, inviteToken: String) {
+    private fun observeAutoSyncEvents() {
+        viewModelScope.launch {
+            autoSyncCoordinator.syncEvents.collect { outcome ->
+                applyRefreshOutcome(outcome, isSilent = true, isFromAutoSync = true)
+            }
+        }
+    }
+
+    fun onScreenVisible() {
+        autoSyncCoordinator.consumePendingNotice()?.let { emitSnackbar(it) }
+        if (!repository.isServerConfigured) return
+        val currentRemote = _uiState.value.remoteState
+        if (currentRemote == null) {
+            refresh(isForceFull = true, isInitial = true)
+        } else {
+            autoSyncCoordinator.onDormScreenVisible()
+        }
+    }
+
+    fun refresh(isForceFull: Boolean = true, isInitial: Boolean = false) {
+        if (!repository.isServerConfigured) {
+            _uiState.update {
+                it.copy(
+                    isLoading = false,
+                    serverConfigStatus = repository.serverConfigStatus
+                )
+            }
+            drainQueuedIncomingInvite()
+            return
+        }
+        viewModelScope.launch {
+            if (!actionMutex.tryLock()) return@launch
+            try {
+                _uiState.update {
+                    it.copy(
+                        isLoading = isInitial || it.remoteState == null,
+                        isActionBusy = !isInitial && it.remoteState != null,
+                        errorMessage = null
+                    )
+                }
+                runCatching {
+                    val outcome = repository.refreshAndSync(forceFull = isForceFull)
+                    autoSyncCoordinator.markPullCompletedNow()
+                    applyRefreshOutcome(outcome, isSilent = isInitial, isFromAutoSync = false)
+                }.onFailure { err ->
+                    if (err is CancellationException) throw err
+                    DormDiagnosticLog.logActionFailure("刷新寝室状态失败", err)
+                    val msg = formatErrorMessage(err, "获取寝室状态失败")
+                    _uiState.update {
+                        it.copy(
+                            isLoading = false,
+                            isActionBusy = false,
+                            serverConfigStatus = repository.serverConfigStatus,
+                            errorMessage = msg
+                        )
+                    }
+                    if (!isInitial) {
+                        emitSnackbar(msg, isError = true)
+                    }
+                }
+            } finally {
+                actionMutex.unlock()
+                drainQueuedIncomingInvite()
+            }
+        }
+    }
+
+    /** PENDING 状态下由 DormScreen 生命周期轻频轮询；实际网络与同步运行在 viewModelScope，避免切 Tab 半途截断同步。 */
+    suspend fun pollOnce(): Boolean {
+        if (!repository.isServerConfigured) return false
+        val job = viewModelScope.async {
+            if (!actionMutex.tryLock()) return@async true
+            try {
+                runCatching {
+                    val outcome = repository.refreshAndSync(forceFull = true)
+                    autoSyncCoordinator.markPullCompletedNow()
+                    applyRefreshOutcome(outcome, isSilent = true, isFromAutoSync = false)
+                }.onFailure { err ->
+                    if (err is CancellationException) throw err
+                    DormDiagnosticLog.logActionFailure("寝室状态轮询失败", err)
+                }.isSuccess
+            } finally {
+                actionMutex.unlock()
+            }
+        }
+        return job.await()
+    }
+
+    /** 消费系统 Deep Link / SuperLink 传入的邀请链接；若首屏刷新尚未结束则入队等待，绝不静默丢弃。 */
+    fun handleIncomingInviteUrl(rawInviteUrl: String) {
+        if (!repository.isServerConfigured) {
+            emitSnackbar("寝室同步服务未配置，无法处理邀请链接", isError = true)
+            return
+        }
+        val parsed = DormSuperLink.parseInviteInput(rawInviteUrl)
+        if (parsed == null) {
+            emitSnackbar("邀请链接格式无效或缺少加密密钥片段", isError = true)
+            return
+        }
         val state = _uiState.value
-        launchSerializedAction(
-            errorTitle = "提交入寝申请失败",
-            successToastProvider = { "已提交入寝申请，请提醒室友打开寝室页同意" },
-            shouldDismissDialogOnSuccess = true
-        ) {
-            repository.applyInvite(
-                dormId = dormId,
-                inviteToken = inviteToken,
-                isAttachFacePhotos = state.isAttachFacePhotos,
-                selectedFaceObjectIds = state.selectedFaceIds.toList()
+        if (state.isLoading && state.remoteState == null) {
+            queuedIncomingInviteUrl = rawInviteUrl
+            return
+        }
+        val currentStatus = state.remoteState?.status ?: state.localDormState.membershipStatus
+        if (currentStatus == DormRules.STATUS_ACTIVE) {
+            emitSnackbar("你已在寝室中；如需加入新寝室，请先退出当前寝室", isError = true)
+            return
+        }
+        if (currentStatus == DormRules.STATUS_PENDING) {
+            emitSnackbar("你已有待审批的入寝申请，请先等待结果或取消原申请", isError = true)
+            return
+        }
+        previewInvite(parsed, isWaitForLock = true)
+    }
+
+    private fun drainQueuedIncomingInvite() {
+        val pendingUrl = queuedIncomingInviteUrl ?: return
+        queuedIncomingInviteUrl = null
+        handleIncomingInviteUrl(pendingUrl)
+    }
+
+    fun inspectClipboardText(rawClipboard: String?) {
+        val status = _uiState.value.remoteState?.status ?: _uiState.value.localDormState.membershipStatus
+        if (status != DormRules.STATUS_NONE && status.isNotBlank()) {
+            _uiState.update { it.copy(clipboardInvite = null) }
+            return
+        }
+        val parsed = rawClipboard?.let(DormSuperLink::parseInviteInput)
+        if (parsed == null) {
+            _uiState.update { it.copy(clipboardInvite = null) }
+            return
+        }
+        val key = "${parsed.dormId}:${parsed.inviteCode}"
+        if (key == dismissedClipboardKey) return
+        val hint = "检测到剪贴板中的寝室邀请"
+        _uiState.update {
+            it.copy(clipboardInvite = DormClipboardInviteBanner(parsed = parsed, sourceHint = hint))
+        }
+    }
+
+    fun dismissClipboardInvite() {
+        val current = _uiState.value.clipboardInvite ?: return
+        dismissedClipboardKey = "${current.parsed.dormId}:${current.parsed.inviteCode}"
+        _uiState.update { it.copy(clipboardInvite = null) }
+    }
+
+    fun openDialog(dialog: DormDialogState) {
+        pickerLoadJob?.cancel()
+        _uiState.update { it.copy(dialog = dialog, dialogError = null) }
+    }
+
+    fun dismissDialog() {
+        pickerLoadJob?.cancel()
+        _uiState.update { it.copy(dialog = null, dialogError = null) }
+    }
+
+    fun openCreateDormDialog() {
+        if (_uiState.value.isActionBusy) return
+        pickerLoadJob?.cancel()
+        pickerLoadJob = viewModelScope.launch {
+            val candidates = runCatching {
+                repository.listCandidateOtherUsersForDorm(existingAccounts = emptyList(), dormIdOverride = "")
+            }.onFailure { err ->
+                if (err is CancellationException) throw err
+            }.getOrDefault(emptyList())
+            _uiState.update {
+                it.copy(
+                    candidateLocalUsers = candidates,
+                    dialog = DormDialogState.CreateDorm,
+                    dialogError = null
+                )
+            }
+        }
+    }
+
+    fun openLocalRoommatePicker(dormId: String, mode: LocalRoommatePickerMode) {
+        if (_uiState.value.isActionBusy) return
+        pickerLoadJob?.cancel()
+        pickerLoadJob = viewModelScope.launch {
+            val remote = _uiState.value.remoteState
+            val existing = remote?.accounts.orEmpty()
+            val remainingSlots = remote?.dorm?.let { (it.maxMembers - it.activeAccountCount).coerceAtLeast(0) }
+                ?: DormRules.MAX_MAX_MEMBERS
+            val candidates = runCatching {
+                repository.listCandidateOtherUsersForDorm(existingAccounts = existing, dormIdOverride = dormId)
+            }.onFailure { err ->
+                if (err is CancellationException) throw err
+            }.getOrDefault(emptyList())
+            _uiState.update {
+                it.copy(
+                    candidateLocalUsers = candidates,
+                    dialog = DormDialogState.SelectLocalRoommates(
+                        dormId = dormId,
+                        mode = mode,
+                        remainingSlots = remainingSlots
+                    ),
+                    dialogError = null
+                )
+            }
+        }
+    }
+
+    fun createDorm(dormName: String, maxMembers: Int, preImportPhones: List<String>) {
+        launchSerializedAction("创建寝室") {
+            val outcome = repository.createDormWithPreImports(
+                dormName = dormName,
+                maxMembers = maxMembers,
+                preImportPhones = preImportPhones
             )
+            dismissDialog()
+            applyRefreshOutcome(outcome, isSilent = true)
+            val preTip = if (preImportPhones.isNotEmpty()) "，已预导入 ${preImportPhones.size} 位室友" else ""
+            emitSnackbar("寝室已创建$preTip，可立即生成邀请链接分享给室友")
+        }
+    }
+
+    fun preImportLocalRoommates(dormId: String, phones: List<String>) {
+        launchSerializedAction("预导入本地室友") {
+            val res = repository.preImportOtherUsers(dormId, phones)
+            dismissDialog()
+            applyRefreshOutcome(res.outcome, isSilent = true)
+            val msg = buildString {
+                append("预导入完成：新增 ${res.primaryCount} 位")
+                if (res.updatedCount > 0) append("，刷新 ${res.updatedCount} 位")
+                if (res.skippedCount > 0) append("，跳过 ${res.skippedCount} 位")
+            }
+            emitSnackbar(msg)
+        }
+    }
+
+    fun nominateLocalRoommates(dormId: String, phones: List<String>) {
+        launchSerializedAction("提交推荐室友") {
+            val res = repository.nominateOtherUsers(dormId, phones)
+            dismissDialog()
+            applyRefreshOutcome(res.outcome, isSilent = true)
+            val msg = if (res.primaryCount > 0) {
+                "已提交 ${res.primaryCount} 位室友给群主审批"
+            } else {
+                "所选室友已在寝室成员或待审批列表中"
+            }
+            emitSnackbar(msg)
+        }
+    }
+
+    fun decideNomination(dormId: String, accountId: String, isApprove: Boolean) {
+        launchSerializedAction(if (isApprove) "同意推荐导入" else "拒绝推荐导入") {
+            val outcome = repository.decideNomination(dormId, accountId, isApprove)
+            dismissDialog()
+            applyRefreshOutcome(outcome, isSilent = true)
+            emitSnackbar(if (isApprove) "已同意导入，成员将自动同步该室友账号" else "已拒绝该推荐导入申请")
+        }
+    }
+
+    fun deleteUnclaimedAccount(dormId: String, accountId: String) {
+        launchSerializedAction("移除托管账号") {
+            val outcome = repository.deleteUnclaimedAccount(dormId, accountId)
+            dismissDialog()
+            applyRefreshOutcome(outcome, isSilent = true)
+            emitSnackbar("已移除该成员")
+        }
+    }
+
+    fun createInvite(dormId: String, ttlMinutes: Int, maxUses: Int?, requiresApproval: Boolean) {
+        launchSerializedAction("生成邀请链接") {
+            val created = repository.createInvite(
+                dormId = dormId,
+                ttlMinutes = ttlMinutes,
+                maxUses = maxUses,
+                requiresApproval = requiresApproval
+            )
+            applyRefreshOutcome(created.outcome, isSilent = true)
+            _uiState.update { it.copy(dialog = DormDialogState.ShowInviteQr(created)) }
+        }
+    }
+
+    fun revokeInvite(dormId: String, inviteId: String, shouldDismissDialog: Boolean = false) {
+        launchSerializedAction("作废邀请链接") {
+            val outcome = repository.revokeInvite(dormId, inviteId)
+            if (shouldDismissDialog) dismissDialog()
+            applyRefreshOutcome(outcome, isSilent = true)
+            emitSnackbar("当前邀请链接已作废")
+        }
+    }
+
+    fun previewInvite(
+        parsed: DormSuperLink.ParsedDormInvite,
+        isWaitForLock: Boolean = false
+    ) {
+        launchSerializedAction("校验邀请链接", isWaitForLock = isWaitForLock) {
+            val currentStatus = _uiState.value.remoteState?.status ?: _uiState.value.localDormState.membershipStatus
+            if (currentStatus == DormRules.STATUS_ACTIVE) {
+                emitSnackbar("你已在寝室中；如需加入新寝室，请先退出当前寝室", isError = true)
+                return@launchSerializedAction
+            }
+            if (currentStatus == DormRules.STATUS_PENDING) {
+                emitSnackbar("你已有待审批的入寝申请，请先等待结果或取消原申请", isError = true)
+                return@launchSerializedAction
+            }
+            val preview = repository.previewInvite(parsed)
+            _uiState.update {
+                it.copy(
+                    clipboardInvite = null,
+                    dialog = DormDialogState.PreviewInvite(parsed = parsed, preview = preview),
+                    dialogError = null
+                )
+            }
+        }
+    }
+
+    fun joinByInvite(parsed: DormSuperLink.ParsedDormInvite) {
+        launchSerializedAction("加入寝室") {
+            val outcome = repository.joinByInvite(parsed)
+            dismissDialog()
+            applyRefreshOutcome(outcome, isSilent = true)
+            val status = outcome.remoteState?.status
+            val msg = when (status) {
+                DormRules.STATUS_ACTIVE -> {
+                    val synced = outcome.syncReport?.syncedCount ?: 0
+                    if (synced > 0) "已加入寝室并自动同步 $synced 位室友账号" else "已成功加入寝室"
+                }
+
+                DormRules.STATUS_PENDING -> "已提交入寝申请（加密账号已一并提交），等待群主同意即可自动连通"
+                else -> "操作已完成"
+            }
+            emitSnackbar(msg)
+        }
+    }
+
+    fun decideJoinRequest(dormId: String, requestId: String, isApprove: Boolean) {
+        launchSerializedAction(if (isApprove) "同意入寝申请" else "拒绝入寝申请") {
+            val outcome = repository.decideJoinRequest(dormId, requestId, isApprove)
+            dismissDialog()
+            applyRefreshOutcome(outcome, isSilent = true)
+            emitSnackbar(if (isApprove) "已同意入寝，对方无需重新上线即可自动连通" else "已拒绝该入寝申请")
         }
     }
 
     fun cancelJoinRequest(requestId: String) {
-        launchSerializedAction(
-            errorTitle = "撤回申请失败",
-            successToastProvider = { "已撤回入寝申请" }
-        ) {
-            repository.cancelJoinRequest(requestId)
+        launchSerializedAction("取消入寝申请") {
+            val outcome = repository.cancelJoinRequest(requestId)
+            dismissDialog()
+            applyRefreshOutcome(outcome, isSilent = true)
+            emitSnackbar("已取消入寝申请")
         }
     }
 
-    fun createInvite(dormId: String, ttlMinutes: Int) {
-        if (!actionMutex.tryLock()) return
-        cancelInFlightPollAndAdvanceGeneration()
-        _uiState.update { it.copy(isActionBusy = true, lastErrorMessage = null) }
-        viewModelScope.launch {
-            try {
-                runCatching { repository.createInvite(dormId, ttlMinutes) }
-                    .onSuccess { invite ->
-                        // 乐观回填当前有效邀请并立即解锁弹窗按钮，不让二维码分享/复制卡在整轮室友同步上
-                        _uiState.update { current ->
-                            val patchedRemote = current.remoteState?.let { remote ->
-                                val patchedDorm = remote.dorm?.takeIf { it.dormId == dormId }?.copy(
-                                    activeInvite = invite
-                                )
-                                if (patchedDorm != null) remote.copy(dorm = patchedDorm) else remote
-                            }
-                            current.copy(
-                                remoteState = patchedRemote,
-                                dialog = DormDialogState.ShowInviteQr(invite)
-                            )
-                        }
-                    }
-                    .onFailure { err ->
-                        if (err is CancellationException) throw err
-                        syncServerConfigStatus()
-                        reportActionFailure(err, "生成邀请二维码失败")
-                        refreshOnConflictIfNeededLocked(err)
-                    }
-            } finally {
-                _uiState.update { it.copy(isActionBusy = false) }
-                actionMutex.unlock()
-            }
+    fun updateSettings(dormId: String, dormName: String? = null, maxMembers: Int? = null, isLocked: Boolean? = null) {
+        launchSerializedAction("更新寝室设置") {
+            val outcome = repository.updateSettings(dormId, dormName, maxMembers, isLocked)
+            dismissDialog()
+            applyRefreshOutcome(outcome, isSilent = true)
+            emitSnackbar("寝室设置已更新")
         }
     }
 
-    fun revokeInvites(dormId: String, shouldDismissDialog: Boolean = false) {
-        launchSerializedAction(
-            errorTitle = "关闭邀请码失败",
-            successToastProvider = { "已作废当前临时邀请二维码" },
-            shouldDismissDialogOnSuccess = shouldDismissDialog
-        ) {
-            repository.revokeInvites(dormId)
+    fun transferOwner(dormId: String, targetMemberId: String) {
+        launchSerializedAction("转让群主") {
+            val outcome = repository.transferOwner(dormId, targetMemberId)
+            dismissDialog()
+            applyRefreshOutcome(outcome, isSilent = true)
+            emitSnackbar("已转让群主身份")
         }
     }
 
-    fun voteJoinRequest(
-        dormId: String,
-        request: DormPendingJoinRequestDto,
-        isApprove: Boolean,
-        shouldDismissDialog: Boolean = false
-    ) {
-        launchSerializedAction(
-            errorTitle = if (isApprove) "提交同意失败" else "拦截申请失败",
-            successToastProvider = {
-                if (isApprove) "已同意 ${request.displayName} 加入寝室" else "已拦截 ${request.displayName} 的入寝申请"
-            },
-            shouldDismissDialogOnSuccess = shouldDismissDialog
-        ) {
-            repository.voteJoinRequest(dormId, request, isApprove)
-        }
-    }
-
-    fun voteKickProposal(dormId: String, proposal: DormPendingKickProposalDto, isApprove: Boolean) {
-        launchSerializedAction(
-            errorTitle = "提交移出投票失败",
-            successToastProvider = { if (isApprove) "已投赞成移出票" else "已投反对票" }
-        ) {
-            repository.voteKickProposal(dormId, proposal.proposalId, isApprove)
-        }
-    }
-
-    fun syncMyUpdatedAccount() {
-        val state = _uiState.value
-        launchSerializedAction(
-            errorTitle = "同步我的最新信息失败",
-            successToastProvider = { "已将你的最新账号信息加密同步给寝室" }
-        ) {
-            repository.syncMyUpdatedAccount(
-                isAttachFacePhotos = state.isAttachFacePhotos,
-                selectedFaceObjectIds = state.selectedFaceIds.toList()
-            )
-        }
-    }
-
-    fun toggleLock(dormId: String, isTargetLocked: Boolean) {
-        launchSerializedAction(
-            errorTitle = "修改锁定状态失败",
-            successToastProvider = { if (isTargetLocked) "寝室已锁定" else "寝室已解锁招新" }
-        ) {
-            repository.updateDormSettings(dormId, isLocked = isTargetLocked)
-        }
-    }
-
-    fun updateMaxMembers(dormId: String, newMax: Int) {
-        launchSerializedAction(
-            errorTitle = "修改人数上限失败",
-            successToastProvider = { "已调整寝室人数上限为 $newMax 人" },
-            shouldDismissDialogOnSuccess = true
-        ) {
-            repository.updateDormSettings(dormId, maxMembers = newMax)
-        }
-    }
-
-    fun createKickProposal(dormId: String, targetMemberId: String, reason: String) {
-        launchSerializedAction(
-            errorTitle = "发起移出投票失败",
-            successToastProvider = { "已发起移出投票，等待超过半数室友表决" },
-            shouldDismissDialogOnSuccess = true
-        ) {
-            repository.createKickProposal(dormId, targetMemberId, reason)
+    fun kickMember(dormId: String, targetMemberId: String) {
+        launchSerializedAction("移出成员") {
+            val outcome = repository.kickMember(dormId, targetMemberId)
+            dismissDialog()
+            applyRefreshOutcome(outcome, isSilent = true)
+            emitSnackbar("已将该成员移出寝室并吊销访问权限")
         }
     }
 
     fun leaveDorm(dormId: String) {
-        if (!actionMutex.tryLock()) return
-        cancelInFlightPollAndAdvanceGeneration()
-        _uiState.update { it.copy(isActionBusy = true, lastErrorMessage = null) }
+        launchSerializedAction("退出寝室") {
+            val res = repository.leaveDorm(dormId)
+            dismissDialog()
+            applyRefreshOutcome(res.outcome, isSilent = true)
+            val tip = if (res.removedDormAccountsCount > 0) {
+                "已退出寝室，清理 ${res.removedDormAccountsCount} 个寝室导入账号（原手动账号已保留）"
+            } else {
+                "已退出寝室（原手动添加的室友账号已完整保留）"
+            }
+            emitSnackbar(tip)
+        }
+    }
+
+    fun dissolveDorm(dormId: String) {
+        launchSerializedAction("解散寝室") {
+            val res = repository.dissolveDorm(dormId)
+            dismissDialog()
+            applyRefreshOutcome(res.outcome, isSilent = true)
+            val tip = if (res.removedDormAccountsCount > 0) {
+                "寝室已解散，已清理 ${res.removedDormAccountsCount} 个寝室导入账号（原手动账号已保留）"
+            } else {
+                "寝室已解散（原手动添加的室友账号已完整保留）"
+            }
+            emitSnackbar(tip)
+        }
+    }
+
+    fun executeConfirmAction(action: DormPendingConfirmAction) {
+        when (action) {
+            is DormPendingConfirmAction.KickMember -> kickMember(action.dormId, action.memberId)
+            is DormPendingConfirmAction.DeleteUnclaimedAccount -> deleteUnclaimedAccount(action.dormId, action.accountId)
+            is DormPendingConfirmAction.RejectJoinRequest -> decideJoinRequest(action.dormId, action.requestId, false)
+            is DormPendingConfirmAction.RejectNomination -> decideNomination(action.dormId, action.accountId, false)
+            is DormPendingConfirmAction.LeaveDorm -> leaveDorm(action.dormId)
+            is DormPendingConfirmAction.DissolveDorm -> dissolveDorm(action.dormId)
+            is DormPendingConfirmAction.CancelPendingRequest -> cancelJoinRequest(action.requestId)
+        }
+    }
+
+    fun updateFacePreference(isAttachFacePhotos: Boolean, selectedFaceObjectIds: List<String>) {
+        if (_uiState.value.isAccountMismatch) return
         viewModelScope.launch {
-            try {
-                runCatching { repository.leaveDorm(dormId) }
-                    .onSuccess { (outcome, removedCount) ->
-                        _uiState.update {
-                            it.copy(dialog = DormDialogState.PostLeaveSecurityTip(removedCount))
-                        }
-                        applyOutcomeLocked(outcome)
-                    }
-                    .onFailure { err ->
-                        if (err is CancellationException) throw err
-                        syncServerConfigStatus()
-                        reportActionFailure(err, "退出寝室失败")
-                        refreshOnConflictIfNeededLocked(err)
-                    }
-            } finally {
-                _uiState.update { it.copy(isActionBusy = false) }
-                actionMutex.unlock()
+            runCatching {
+                repository.updateFacePreference(
+                    isAttachFacePhotos = isAttachFacePhotos,
+                    selectedFaceObjectIds = selectedFaceObjectIds.take(ChaoxingFaceHelper.MAX_FACE_IMAGES)
+                )
+            }.onSuccess {
+                emitSnackbar("人脸共享偏好已保存，将自动加密同步至寝室")
+            }.onFailure { err ->
+                if (err is CancellationException) throw err
+                DormDiagnosticLog.logActionFailure("保存人脸同步偏好失败", err)
+                emitSnackbar(formatErrorMessage(err, "保存人脸同步偏好失败"), isError = true)
             }
         }
+    }
+
+    fun notifyInvalidScanQr() {
+        emitSnackbar("未识别到有效的 StarSign 寝室邀请链接", isError = true)
     }
 
     private fun launchSerializedAction(
-        errorTitle: String,
-        successToastProvider: ((DormRefreshOutcome) -> String?)? = null,
-        shouldDismissDialogOnSuccess: Boolean = false,
-        action: suspend () -> DormRefreshOutcome
+        actionName: String,
+        isWaitForLock: Boolean = false,
+        block: suspend () -> Unit
     ) {
-        if (!actionMutex.tryLock()) return
-        cancelInFlightPollAndAdvanceGeneration()
-        _uiState.update { it.copy(isActionBusy = true, lastErrorMessage = null) }
+        if (!repository.isServerConfigured) {
+            emitSnackbar("寝室同步服务未配置", isError = true)
+            return
+        }
         viewModelScope.launch {
-            try {
-                runCatching { action() }
-                    .onSuccess { outcome ->
-                        if (shouldDismissDialogOnSuccess) {
-                            _uiState.update { it.copy(dialog = null) }
+            val runBody: suspend () -> Unit = {
+                try {
+                    _uiState.update { it.copy(isActionBusy = true, errorMessage = null, dialogError = null) }
+                    runCatching {
+                        block()
+                        autoSyncCoordinator.markPullCompletedNow()
+                    }.onFailure { err ->
+                        if (err is CancellationException) throw err
+                        DormDiagnosticLog.logActionFailure("${actionName}失败", err)
+                        val msg = formatErrorMessage(err, "${actionName}失败")
+                        val activeDialog = _uiState.value.dialog
+                        // 弹窗处于打开状态时优先内联展示错误，避免被 AlertDialog 窗口遮挡在底层 Snackbar 中
+                        if (activeDialog != null && activeDialog != DormDialogState.ScanInviteQr) {
+                            _uiState.update { it.copy(dialogError = msg) }
+                        } else {
+                            emitSnackbar(msg, isError = true)
                         }
-                        applyOutcomeLocked(outcome, successToastProvider?.invoke(outcome))
                     }
-                    .onFailure { failure ->
-                        if (failure is CancellationException) throw failure
-                        reportActionFailure(failure, errorTitle)
-                        _uiState.update {
-                            it.copy(
-                                serverConfigStatus = repository.serverConfigStatus,
-                                isServerConfigured = repository.isServerConfigured,
-                                lastErrorMessage = failure.toDormDisplayMessage(errorTitle)
-                            )
-                        }
-                        refreshOnConflictIfNeededLocked(failure)
-                    }
-            } finally {
-                _uiState.update { it.copy(isActionBusy = false, isLoading = false) }
-                actionMutex.unlock()
+                } finally {
+                    _uiState.update { it.copy(isActionBusy = false, isLoading = false) }
+                }
+            }
+            if (isWaitForLock) {
+                actionMutex.withLock { runBody() }
+            } else {
+                if (!actionMutex.tryLock()) return@launch
+                try {
+                    runBody()
+                } finally {
+                    actionMutex.unlock()
+                }
             }
         }
     }
 
-    private suspend fun refreshOnConflictIfNeededLocked(failure: Throwable) {
-        val isConflict = failure is DormApiException && failure.errorCode in DormRules.CONFLICT_AUTO_REFRESH_ERRORS
-        if (!isConflict) return
-        runCatching { repository.refreshAndSync() }
-            .onSuccess { outcome -> applyOutcomeLocked(outcome) }
-            .onFailure { err ->
-                if (err is CancellationException) throw err
-            }
-    }
-
-    private fun applyOutcomeLocked(outcome: DormRefreshOutcome, fallbackToast: String? = null) {
-        val serverTimeAnchor = outcome.remoteState.serverTimeMs
-            .takeIf { it > 0L }
-            ?.let { serverMs ->
-                DormServerTimeAnchor(
-                    serverTimeMs = serverMs,
-                    elapsedRealtimeMs = SystemClock.elapsedRealtime()
+    private fun applyRefreshOutcome(
+        outcome: DormRefreshOutcome,
+        isSilent: Boolean,
+        isFromAutoSync: Boolean = false
+    ) {
+        if (outcome.isNotModified) {
+            _uiState.update { prev ->
+                prev.copy(
+                    isLoading = false,
+                    isActionBusy = if (isFromAutoSync) prev.isActionBusy else false,
+                    isAccountMismatch = outcome.isAccountMismatch
                 )
             }
-        _uiState.update { current ->
-            val reconciledDialog = current.dialog?.takeIf { it.isValidFor(outcome.remoteState) }
-            current.copy(
-                serverConfigStatus = repository.serverConfigStatus,
-                isServerConfigured = repository.isServerConfigured,
+            return
+        }
+        val remote = outcome.remoteState
+        val anchor = remote?.serverTimeMs?.takeIf { it > 0L }?.let { ts ->
+            DormServerClockAnchor(serverTimeMs = ts, elapsedRealtimeMs = SystemClock.elapsedRealtime())
+        }
+        _uiState.update { prev ->
+            // 防御后台旧回包覆盖更新后的同寝室状态
+            val prevDorm = prev.remoteState?.dorm
+            val nextDorm = remote?.dorm
+            val isStaleEpochRegression = isFromAutoSync &&
+                prev.remoteState?.status == DormRules.STATUS_ACTIVE &&
+                remote?.status == DormRules.STATUS_ACTIVE &&
+                prevDorm != null && nextDorm != null &&
+                prevDorm.dormId == nextDorm.dormId &&
+                nextDorm.membershipEpoch < prevDorm.membershipEpoch
+            if (isStaleEpochRegression) {
+                return@update prev
+            }
+
+            val effectiveRemote = remote ?: prev.remoteState
+            val shouldCloseDialog = shouldDismissDialogForRemoteState(prev.dialog, effectiveRemote)
+            val nextLastSyncReport = when {
+                effectiveRemote?.status != DormRules.STATUS_ACTIVE -> null
+                outcome.syncReport != null -> outcome.syncReport
+                else -> prev.lastSyncReport
+            }
+            prev.copy(
                 isLoading = false,
-                myMemberId = outcome.myMemberId.ifBlank { current.myMemberId },
-                remoteState = outcome.remoteState,
+                isActionBusy = if (isFromAutoSync) prev.isActionBusy else false,
+                errorMessage = null,
+                myMemberId = outcome.myMemberId.ifBlank { prev.myMemberId },
                 hasRoomKey = outcome.hasRoomKey,
-                needsKeyRotation = outcome.needsKeyRotation,
-                syncReport = outcome.syncReport,
-                isLocalProfileDirty = outcome.isLocalProfileDirty,
                 isAccountMismatch = outcome.isAccountMismatch,
-                memberSyncStatuses = outcome.memberSyncStatuses,
-                lastErrorMessage = null,
-                dialog = reconciledDialog,
-                serverTimeAnchor = serverTimeAnchor ?: current.serverTimeAnchor
+                remoteState = effectiveRemote,
+                serverClockAnchor = anchor ?: prev.serverClockAnchor,
+                accountSyncStatuses = outcome.accountSyncStatuses,
+                lastSyncReport = nextLastSyncReport,
+                clipboardInvite = if (effectiveRemote?.status == DormRules.STATUS_NONE) prev.clipboardInvite else null,
+                dialog = if (shouldCloseDialog) null else prev.dialog,
+                dialogError = if (shouldCloseDialog) null else prev.dialogError
             )
         }
-        val banner = resolveDormNoticeBanner(outcome, fallbackToast)
-        if (!banner.isNullOrBlank()) {
-            _events.trySend(DormUiEvent.ShowSnackbar(banner))
+        outcome.noticeMessage?.takeIf { it.isNotBlank() }?.let { msg ->
+            emitSnackbar(msg)
+        }
+        if (!isSilent && outcome.syncReport != null) {
+            val report = outcome.syncReport
+            val msg = buildString {
+                append("同步完成")
+                if (report.newlyImportedCount > 0) append("，新增 ${report.newlyImportedCount} 位")
+                if (report.removedCount > 0) append("，清理 ${report.removedCount} 位")
+                if (report.failedAccounts.isNotEmpty()) append("，${report.failedAccounts.size} 位同步异常")
+            }
+            emitSnackbar(msg, isError = report.failedAccounts.isNotEmpty())
         }
     }
 
+    private fun shouldDismissDialogForRemoteState(
+        dialog: DormDialogState?,
+        remote: DormMeStateResponse?
+    ): Boolean {
+        if (dialog == null || remote == null) return false
+        val status = remote.status
+        val isOwner = remote.dorm?.myRole == DormRules.ROLE_OWNER
+        return when (dialog) {
+            DormDialogState.CreateDorm,
+            DormDialogState.PasteInviteLink,
+            DormDialogState.ScanInviteQr,
+            is DormDialogState.PreviewInvite -> status != DormRules.STATUS_NONE
+
+            is DormDialogState.CreateInvite,
+            is DormDialogState.ShowInviteQr,
+            is DormDialogState.EditDormSettings,
+            is DormDialogState.TransferOwner -> status != DormRules.STATUS_ACTIVE || !isOwner
+
+            is DormDialogState.SelectLocalRoommates -> status != DormRules.STATUS_ACTIVE ||
+                (dialog.mode == LocalRoommatePickerMode.PRE_IMPORT && !isOwner)
+
+            is DormDialogState.ConfirmAction -> when (dialog.action) {
+                is DormPendingConfirmAction.CancelPendingRequest -> status != DormRules.STATUS_PENDING
+                else -> status != DormRules.STATUS_ACTIVE
+            }
+        }
+    }
+
+    private fun emitSnackbar(message: String, isError: Boolean = false) {
+        _events.trySend(DormUiEvent.ShowSnackbar(message = message, isError = isError))
+    }
+
+    private fun formatErrorMessage(err: Throwable, fallback: String): String =
+        when (err) {
+            is ChaoxingPredictableException -> err.message?.takeIf { it.isNotBlank() } ?: fallback
+            else -> err.getThisOrCauseNetworkExceptionMessage()
+                ?: DormDiagnosticLog.sanitizeDormErrorReason(err).ifBlank { fallback }
+        }
+
     companion object {
-        fun factory(appContext: Context): ViewModelProvider.Factory =
+        fun factory(applicationContext: Context): ViewModelProvider.Factory =
             object : ViewModelProvider.Factory {
                 @Suppress("UNCHECKED_CAST")
                 override fun <T : ViewModel> create(modelClass: Class<T>): T {
+                    val repo = DormRepositoryProvider.get(applicationContext)
+                    val coordinator = DormRepositoryProvider.getAutoSyncCoordinator(applicationContext)
                     return DormViewModel(
-                        appContext = appContext.applicationContext,
-                        repository = DormRepositoryProvider.get(appContext.applicationContext)
+                        dataStore = applicationContext.chaoxingDataStore,
+                        repository = repo,
+                        autoSyncCoordinator = coordinator
                     ) as T
                 }
             }

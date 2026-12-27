@@ -51,6 +51,7 @@
         <activity
             android:name=".MainActivity"
             android:exported="true"
+            android:launchMode="singleTop"
             android:theme="@style/Theme.StarSign.Splash">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
@@ -67,6 +68,27 @@
                 <action android:name="${applicationId}.action.OPEN_SETTING_TO_ALLOW_EXTERNAL_QUERY_PERMISSION" />
 
                 <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+
+                <data
+                    android:host="dorm-join"
+                    android:scheme="starsign" />
+            </intent-filter>
+            <intent-filter android:autoVerify="true">
+                <action android:name="android.intent.action.VIEW" />
+
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+
+                <data
+                    android:host="${DORM_SUPERLINK_HOST}"
+                    android:pathPrefix="${DORM_SUPERLINK_PATH_PREFIX}"
+                    android:scheme="${DORM_SUPERLINK_SCHEME}" />
             </intent-filter>
         </activity>
         <activity

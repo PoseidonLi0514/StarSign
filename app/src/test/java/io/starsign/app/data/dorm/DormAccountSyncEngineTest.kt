@@ -1,6 +1,5 @@
 package io.starsign.app.data.dorm
 
-import io.starsign.app.api.ChaoxingFaceHelper
 import io.starsign.app.datastore.ChaoxingFaceRecognitionConfigure
 import io.starsign.app.datastore.ChaoxingFaceRecognitionImage
 import io.starsign.app.datastore.ChaoxingLoginSession
@@ -15,290 +14,371 @@ import org.junit.Test
 
 class DormAccountSyncEngineTest {
 
-    @Test
-    fun `ensureDormTagInStore creates and renames managed dorm tag`() {
-        val base = ChaoxingSignFakerDataStore.getDefaultInstance()
-        val (withTag, tagId) = ensureDormTagInStore(base, "5栋302") { 777 }
-        assertEquals(777, tagId)
-        assertEquals(777, withTag.dormState.managedTagId)
-        assertEquals("寝室·5栋302", withTag.tagsLibraryList.single().name)
+    private val dormId = "dorm_0123456789abcdef01234567"
+    private val roomKey = DormCrypto.generateRoomKey()
 
-        val (renamed, sameId) = ensureDormTagInStore(withTag, "6栋101") { 888 }
-        assertEquals(777, sameId)
-        assertEquals("寝室·6栋101", renamed.tagsLibraryList.single().name)
+    private fun buildAccount(
+        accountId: String,
+        phone: String,
+        name: String = "室友",
+        overrideMasked: String? = null,
+        overridePhoneHash: String? = null
+    ): DormDecryptedAccount {
+        val masked = overrideMasked ?: DormCrypto.maskPhoneNumber(phone)
+        val hash = overridePhoneHash ?: DormCrypto.computePhoneHash(roomKey, dormId, phone)
+        return DormDecryptedAccount(
+            accountId = accountId,
+            ownerMemberId = null,
+            sourceType = DormRules.SOURCE_PREIMPORTED,
+            displayName = name,
+            expectedMaskedPhone = masked,
+            expectedPhoneHash = hash,
+            payloadVersion = 1L,
+            payload = DormAccountPayload(
+                phoneNumber = phone,
+                encryptedPassword = "enc",
+                userName = name
+            )
+        )
     }
 
     @Test
-    fun `markUserAsDormSynced preserves manual tags trims faces and clears obsolete flag`() {
-        val existingUser = ChaoxingOtherUserSession.newBuilder()
-            .setPhoneNumber("13800001111")
-            .setName("旧名")
-            .setIsObsoleteSession(true)
+    fun `partitionVerifiedAccounts enforces maskedPhone and phoneHash integrity`() {
+        val valid = buildAccount("acc_1", "13800000002", "正常室友")
+        val selfConflict = buildAccount("acc_2", "13800000001", "冒充本人")
+        val badMask = buildAccount("acc_3", "13800000003", "伪造尾号", overrideMasked = "139****9999")
+        val badHash = buildAccount(
+            "acc_4",
+            "13800000004",
+            "伪造盲哈希",
+            overridePhoneHash = DormCrypto.computePhoneHash(roomKey, dormId, "13900009999")
+        )
+
+        val (verified, failures) = partitionVerifiedAccounts(
+            accounts = listOf(valid, selfConflict, badMask, badHash),
+            roomKey = roomKey,
+            dormId = dormId,
+            myPhoneNumber = "13800000001"
+        )
+        assertEquals(listOf("acc_1"), verified.map { it.accountId })
+        assertEquals(setOf("acc_2", "acc_3", "acc_4"), failures.map { it.accountId }.toSet())
+    }
+
+    @Test
+    fun `markUserAsDormSynced preserves isFromDorm=false for pre-existing manual users`() {
+        val manualUser = ChaoxingOtherUserSession.newBuilder()
+            .setPhoneNumber("13800000002")
+            .setName("老室友")
+            .setIsFromDorm(false)
             .addTags(10)
             .build()
-        val faces = ChaoxingFaceRecognitionConfigure.newBuilder()
-            .addImages(ChaoxingFaceRecognitionImage.newBuilder().setObjectId("face_1"))
-            .addImages(ChaoxingFaceRecognitionImage.newBuilder().setObjectId("face_2"))
+        val importedUser = ChaoxingOtherUserSession.newBuilder()
+            .setPhoneNumber("13800000003")
+            .setName("新室友")
+            .setIsFromDorm(false)
             .build()
-        val store = ChaoxingSignFakerDataStore.newBuilder()
-            .addOtherUsers(existingUser)
-            .putFaceRecognitionConfigures("13800001111", faces)
+        val faceCfgManual = ChaoxingFaceRecognitionConfigure.newBuilder()
+            .addImages(ChaoxingFaceRecognitionImage.newBuilder().setObjectId("local_manual_face").build())
+            .build()
+        val faceCfgImported = ChaoxingFaceRecognitionConfigure.newBuilder()
+            .addImages(ChaoxingFaceRecognitionImage.newBuilder().setObjectId("stale_dorm_face").build())
+            .build()
+
+        val initial = ChaoxingSignFakerDataStore.newBuilder()
+            .setLoginSession(ChaoxingLoginSession.newBuilder().setPhoneNumber("13800000001").build())
+            .addOtherUsers(manualUser)
+            .addOtherUsers(importedUser)
+            .putFaceRecognitionConfigures("13800000002", faceCfgManual)
+            .putFaceRecognitionConfigures("13800000003", faceCfgImported)
+            .build()
+
+        // 1) 已有手动账号：isNewlyImported=false -> 绝不覆写 isFromDorm=true，且保留手动人脸
+        val afterManual = markUserAsDormSynced(
+            data = initial,
+            phoneNumber = "13800000002",
+            dormId = dormId,
+            managedTagId = 999,
+            displayName = "老室友新版",
+            allowedFaceObjectIds = emptyList(),
+            isNewlyImported = false
+        )
+        val updatedManual = afterManual.otherUsersList.first { it.phoneNumber == "13800000002" }
+        assertFalse(updatedManual.isFromDorm)
+        assertEquals(dormId, updatedManual.dormId)
+        assertTrue(999 in updatedManual.tagsList)
+        assertTrue(10 in updatedManual.tagsList)
+        assertEquals(1, afterManual.faceRecognitionConfiguresMap["13800000002"]?.imagesCount)
+
+        // 2) 寝室首次导入账号：isNewlyImported=true -> 标记 isFromDorm=true 并裁剪未共享人脸
+        val afterImported = markUserAsDormSynced(
+            data = afterManual,
+            phoneNumber = "13800000003",
+            dormId = dormId,
+            managedTagId = 999,
+            displayName = "新室友",
+            allowedFaceObjectIds = emptyList(),
+            isNewlyImported = true
+        )
+        val updatedImported = afterImported.otherUsersList.first { it.phoneNumber == "13800000003" }
+        assertTrue(updatedImported.isFromDorm)
+        assertEquals(dormId, updatedImported.dormId)
+        assertFalse(afterImported.faceRecognitionConfiguresMap.containsKey("13800000003"))
+    }
+
+    @Test
+    fun `removeDepartedDormAccounts deletes isFromDorm=true and keeps isFromDorm=false`() {
+        val manualMate = ChaoxingOtherUserSession.newBuilder()
+            .setPhoneNumber("13800000002")
+            .setName("原手动室友")
+            .setIsFromDorm(false)
+            .setDormId(dormId)
+            .addTags(10)
+            .addTags(999)
+            .build()
+        val dormMate = ChaoxingOtherUserSession.newBuilder()
+            .setPhoneNumber("13800000003")
+            .setName("寝室新导入室友")
+            .setIsFromDorm(true)
+            .setDormId(dormId)
+            .addTags(999)
+            .build()
+        val stayingMate = ChaoxingOtherUserSession.newBuilder()
+            .setPhoneNumber("13800000004")
+            .setName("在寝室友")
+            .setIsFromDorm(true)
+            .setDormId(dormId)
+            .addTags(999)
+            .build()
+
+        val initial = ChaoxingSignFakerDataStore.newBuilder()
+            .setLoginSession(ChaoxingLoginSession.newBuilder().setPhoneNumber("13800000001").build())
+            .addOtherUsers(manualMate)
+            .addOtherUsers(dormMate)
+            .addOtherUsers(stayingMate)
+            .putFaceRecognitionConfigures(
+                "13800000002",
+                ChaoxingFaceRecognitionConfigure.newBuilder()
+                    .addImages(ChaoxingFaceRecognitionImage.newBuilder().setObjectId("f_manual").build())
+                    .build()
+            )
+            .putFaceRecognitionConfigures(
+                "13800000003",
+                ChaoxingFaceRecognitionConfigure.newBuilder()
+                    .addImages(ChaoxingFaceRecognitionImage.newBuilder().setObjectId("f_dorm").build())
+                    .build()
+            )
+            .setDormState(
+                DormLocalState.newBuilder()
+                    .setDormId(dormId)
+                    .setManagedTagId(999)
+                    .putSyncedAccountPhones("acc_manual", "13800000002")
+                    .putSyncedAccountPhones("acc_dorm", "13800000003")
+                    .putSyncedAccountPhones("acc_stay", "13800000004")
+                    .build()
+            )
+            .build()
+
+        val (updated, removedPhones) = removeDepartedDormAccounts(
+            data = initial,
+            dormId = dormId,
+            activeAccountIds = setOf("acc_stay"),
+            currentDecryptedPhones = setOf("13800000004"),
+            hasUnresolvedActiveAccounts = false
+        )
+
+        // 仅寝室新导入的 13800000003 被彻底删除
+        assertEquals(setOf("13800000003"), removedPhones)
+        assertEquals(listOf("13800000002", "13800000004"), updated.otherUsersList.map { it.phoneNumber })
+        assertFalse(updated.faceRecognitionConfiguresMap.containsKey("13800000003"))
+
+        // 原手动室友 13800000002 保留账号与人脸，仅摘除寝室标签和 dormId
+        val keptManual = updated.otherUsersList.first { it.phoneNumber == "13800000002" }
+        assertEquals("", keptManual.dormId)
+        assertEquals(listOf(10), keptManual.tagsList)
+        assertTrue(updated.faceRecognitionConfiguresMap.containsKey("13800000002"))
+    }
+
+    @Test
+    fun `applyDormExitCleanup keeps manual roommates and removes dorm-imported accounts and tag`() {
+        val manualMate = ChaoxingOtherUserSession.newBuilder()
+            .setPhoneNumber("13800000002")
+            .setName("原手动室友")
+            .setIsFromDorm(false)
+            .setDormId(dormId)
+            .addTags(10)
+            .addTags(999)
+            .build()
+        val dormMate = ChaoxingOtherUserSession.newBuilder()
+            .setPhoneNumber("13800000003")
+            .setName("寝室新导入室友")
+            .setIsFromDorm(true)
+            .setDormId(dormId)
+            .addTags(999)
+            .build()
+        val outsider = ChaoxingOtherUserSession.newBuilder()
+            .setPhoneNumber("13800000009")
+            .setName("班长")
+            .setIsFromDorm(false)
+            .addTags(10)
+            .build()
+
+        val initial = ChaoxingSignFakerDataStore.newBuilder()
+            .setLoginSession(ChaoxingLoginSession.newBuilder().setPhoneNumber("13800000001").build())
+            .addOtherUsers(manualMate)
+            .addOtherUsers(dormMate)
+            .addOtherUsers(outsider)
+            .addTagsLibrary(OtherUserTagType.newBuilder().setId(10).setName("同学").build())
+            .addTagsLibrary(OtherUserTagType.newBuilder().setId(999).setName("寝室·302").build())
+            .putFaceRecognitionConfigures(
+                "13800000002",
+                ChaoxingFaceRecognitionConfigure.newBuilder()
+                    .addImages(ChaoxingFaceRecognitionImage.newBuilder().setObjectId("f_manual").build())
+                    .build()
+            )
+            .putFaceRecognitionConfigures(
+                "13800000003",
+                ChaoxingFaceRecognitionConfigure.newBuilder()
+                    .addImages(ChaoxingFaceRecognitionImage.newBuilder().setObjectId("f_dorm").build())
+                    .build()
+            )
+            .setDormState(
+                DormLocalState.newBuilder()
+                    .setDormId(dormId)
+                    .setDormName("302")
+                    .setMembershipStatus(DormRules.STATUS_ACTIVE)
+                    .setRoomKeyB64(DormCrypto.encodeRoomKey(roomKey))
+                    .setManagedTagId(999)
+                    .setMembershipEpoch(8L)
+                    .putSyncedAccountPhones("acc_manual", "13800000002")
+                    .putSyncedAccountPhones("acc_dorm", "13800000003")
+                    .build()
+            )
+            .build()
+
+        val (cleaned, removedPhones) = applyDormExitCleanup(initial, dormId)
+
+        assertEquals(setOf("13800000003"), removedPhones)
+        assertEquals(listOf("13800000002", "13800000009"), cleaned.otherUsersList.map { it.phoneNumber })
+        assertEquals(listOf(10), cleaned.tagsLibraryList.map { it.id })
+        assertFalse(cleaned.faceRecognitionConfiguresMap.containsKey("13800000003"))
+        assertTrue(cleaned.faceRecognitionConfiguresMap.containsKey("13800000002"))
+
+        val keptManual = cleaned.otherUsersList.first { it.phoneNumber == "13800000002" }
+        assertEquals("", keptManual.dormId)
+        assertEquals(listOf(10), keptManual.tagsList)
+
+        assertEquals(DormRules.STATUS_NONE, cleaned.dormState.membershipStatus)
+        assertEquals("", cleaned.dormState.dormId)
+        assertEquals("", cleaned.dormState.roomKeyB64)
+        assertEquals(0, cleaned.dormState.managedTagId)
+        assertEquals(0L, cleaned.dormState.membershipEpoch)
+        assertTrue(cleaned.dormState.syncedAccountPhonesMap.isEmpty())
+    }
+
+    @Test
+    fun `ensureDormTagInStore creates and updates managed dorm tag`() {
+        val base = ChaoxingSignFakerDataStore.getDefaultInstance()
+        val (created, tagId) = ensureDormTagInStore(base, "302") { 500_001 }
+        assertEquals(500_001, tagId)
+        assertEquals("寝室·302", created.tagsLibraryList.first().name)
+
+        val (renamed, sameId) = ensureDormTagInStore(created, "302旗舰")
+        assertEquals(500_001, sameId)
+        assertEquals("寝室·302旗舰", renamed.tagsLibraryList.first().name)
+    }
+
+    @Test
+    fun `partitionVerifiedAccounts fails closed when maskedPhone or phoneHash is blank`() {
+        val roomKey = DormCrypto.generateRoomKey()
+        val dormId = "dorm_0123456789abcdef01234567"
+        val phone = "13800001111"
+        val phoneHash = DormCrypto.computePhoneHash(roomKey, dormId, phone)
+        val payload = DormAccountPayload(
+            phoneNumber = phone,
+            encryptedPassword = "enc",
+            userName = "张三"
+        )
+
+        val blankMask = DormDecryptedAccount(
+            accountId = "acc_blank_mask",
+            ownerMemberId = null,
+            sourceType = DormRules.SOURCE_PREIMPORTED,
+            displayName = "张三",
+            expectedMaskedPhone = "",
+            expectedPhoneHash = phoneHash,
+            payloadVersion = 1L,
+            payload = payload
+        )
+        val blankHash = DormDecryptedAccount(
+            accountId = "acc_blank_hash",
+            ownerMemberId = null,
+            sourceType = DormRules.SOURCE_PREIMPORTED,
+            displayName = "张三",
+            expectedMaskedPhone = DormCrypto.maskPhoneNumber(phone),
+            expectedPhoneHash = "   ",
+            payloadVersion = 1L,
+            payload = payload
+        )
+
+        val (verified, failures) = partitionVerifiedAccounts(
+            roomKey = roomKey,
+            dormId = dormId,
+            myPhoneNumber = "13800009999",
+            accounts = listOf(blankMask, blankHash)
+        )
+        assertTrue(verified.isEmpty())
+        assertEquals(setOf("acc_blank_mask", "acc_blank_hash"), failures.map { it.accountId }.toSet())
+    }
+
+    @Test
+    fun `markUserAsDormSynced preserves custom nickname of pre-existing manual roommate`() {
+        val manualUser = ChaoxingOtherUserSession.newBuilder()
+            .setPhoneNumber("13800002222")
+            .setName("我的自定义备注")
+            .setIsFromDorm(false)
+            .build()
+        val base = ChaoxingSignFakerDataStore.newBuilder()
+            .addOtherUsers(manualUser)
             .build()
 
         val updated = markUserAsDormSynced(
-            data = store,
-            phoneNumber = "13800001111",
-            dormId = "dorm_1",
-            managedTagId = 99,
-            displayName = "小明",
-            allowedFaceObjectIds = listOf("face_1"),
-            isClearObsoleteSession = true
+            data = base,
+            phoneNumber = "13800002222",
+            dormId = "dorm_0123456789abcdef01234567",
+            managedTagId = 777,
+            displayName = "远端覆盖名",
+            allowedFaceObjectIds = emptyList(),
+            isNewlyImported = false
         )
-        val user = updated.otherUsersList.single()
-        assertTrue(user.isFromDorm)
-        assertFalse(user.isObsoleteSession)
-        assertEquals("dorm_1", user.dormId)
-        assertEquals("小明", user.name)
-        assertEquals(listOf(10, 99), user.tagsList)
-        assertEquals(
-            listOf("face_1"),
-            updated.faceRecognitionConfiguresMap["13800001111"]?.imagesList?.map { it.objectId }
-        )
+        val resultUser = updated.otherUsersList.single()
+        assertFalse(resultUser.isFromDorm)
+        assertEquals("我的自定义备注", resultUser.name)
+        assertEquals(listOf(777), resultUser.tagsList)
     }
 
     @Test
-    fun `trimUnsharedFaceImagesInStore frees quota before replacement download and protects login user`() {
-        val oldFaces = ChaoxingFaceRecognitionConfigure.newBuilder()
-            .addImages(ChaoxingFaceRecognitionImage.newBuilder().setObjectId("old_1"))
-            .addImages(ChaoxingFaceRecognitionImage.newBuilder().setObjectId("old_2"))
-            .addImages(ChaoxingFaceRecognitionImage.newBuilder().setObjectId("old_3"))
-            .build()
-        val store = ChaoxingSignFakerDataStore.newBuilder()
-            .setLoginSession(ChaoxingLoginSession.newBuilder().setPhoneNumber("13700000000"))
-            .putFaceRecognitionConfigures("13800001111", oldFaces)
-            .putFaceRecognitionConfigures("13700000000", oldFaces)
-            .build()
-
-        // 室友将 3 张旧人脸全部替换为 3 张新人脸：先裁剪后旧配额归零，saveOtherUser 才能正常下载新图
-        val trimmed = trimUnsharedFaceImagesInStore(store, "13800001111", listOf("new_1", "new_2", "new_3"))
-        assertFalse(trimmed.faceRecognitionConfiguresMap.containsKey("13800001111"))
-
-        // 绝不误删当前主账号自身的人脸配置
-        val untouchedMain = trimUnsharedFaceImagesInStore(store, "13700000000", emptyList())
-        assertEquals(3, untouchedMain.faceRecognitionConfiguresMap["13700000000"]?.imagesCount)
-    }
-
-    @Test
-    fun `applyDormExitCleanup removes all dorm members including previously manual ones and keeps outsiders`() {
-        val customTag = OtherUserTagType.newBuilder().setId(10).setName("班委").build()
-        val dormTag = OtherUserTagType.newBuilder().setId(99).setName("寝室·5栋302").build()
-        val xiaoming = ChaoxingOtherUserSession.newBuilder()
-            .setPhoneNumber("13800001111")
-            .setName("小明")
-            .addTags(10)
-            .addTags(99)
-            .setIsFromDorm(true)
-            .setDormId("dorm_1")
-            .build()
-        val outsider = ChaoxingOtherUserSession.newBuilder()
-            .setPhoneNumber("13900002222")
-            .setName("外班同学")
-            .addTags(10)
-            .setIsFromDorm(false)
-            .build()
-        val store = ChaoxingSignFakerDataStore.newBuilder()
-            .setLoginSession(ChaoxingLoginSession.newBuilder().setPhoneNumber("13700000000"))
-            .addTagsLibrary(customTag)
-            .addTagsLibrary(dormTag)
-            .addOtherUsers(xiaoming)
-            .addOtherUsers(outsider)
-            .putFaceRecognitionConfigures(
-                "13800001111",
-                ChaoxingFaceRecognitionConfigure.newBuilder()
-                    .addImages(ChaoxingFaceRecognitionImage.newBuilder().setObjectId("f1"))
-                    .build()
-            )
-            .putFaceRecognitionConfigures(
-                "13900002222",
-                ChaoxingFaceRecognitionConfigure.newBuilder()
-                    .addImages(ChaoxingFaceRecognitionImage.newBuilder().setObjectId("f2"))
-                    .build()
-            )
-            .setDormState(
-                DormLocalState.newBuilder()
-                    .setMemberId("mem_self")
-                    .setAuthSecret("sec_self")
-                    .setEcPublicKeyB64("pub_self")
-                    .setEcPrivateKeyB64("priv_self")
-                    .setDormId("dorm_1")
-                    .setDormName("5栋302")
-                    .setMembershipStatus("ACTIVE")
-                    .setManagedTagId(99)
-                    .addSyncedPhoneNumbers("13800001111")
-                    .putSyncedMemberPhones("mem_1", "13800001111")
-                    .setRoomKeyB64("secret_room_key")
-            )
-            .build()
-
-        val (cleaned, removedPhones) = applyDormExitCleanup(store, "dorm_1")
-        assertEquals(setOf("13800001111"), removedPhones)
-        assertEquals(listOf("13900002222"), cleaned.otherUsersList.map { it.phoneNumber })
-        assertEquals(listOf(10), cleaned.tagsLibraryList.map { it.id })
-        assertFalse(cleaned.faceRecognitionConfiguresMap.containsKey("13800001111"))
-        assertTrue(cleaned.faceRecognitionConfiguresMap.containsKey("13900002222"))
-        assertEquals("NONE", cleaned.dormState.membershipStatus)
-        assertEquals("", cleaned.dormState.roomKeyB64)
-        assertTrue(cleaned.dormState.syncedMemberPhonesMap.isEmpty())
-        assertEquals("mem_self", cleaned.dormState.memberId)
-        assertEquals("priv_self", cleaned.dormState.ecPrivateKeyB64)
-    }
-
-    @Test
-    fun `removeDepartedDormMembers deletes departed member only and keeps undecrypted active roommate`() {
-        val m1 = ChaoxingOtherUserSession.newBuilder()
-            .setPhoneNumber("13800001111")
-            .setIsFromDorm(true)
-            .setDormId("dorm_1")
-            .build()
-        val m2Undecrypted = ChaoxingOtherUserSession.newBuilder()
-            .setPhoneNumber("13800002222")
-            .setIsFromDorm(true)
-            .setDormId("dorm_1")
-            .build()
-        val m3Departed = ChaoxingOtherUserSession.newBuilder()
+    fun `removing isFromDorm user resets membershipEpoch for auto recovery`() {
+        val dormMate = ChaoxingOtherUserSession.newBuilder()
             .setPhoneNumber("13800003333")
+            .setName("寝室室友")
             .setIsFromDorm(true)
-            .setDormId("dorm_1")
+            .setDormId("dorm_0123456789abcdef01234567")
             .build()
-        val outsider = ChaoxingOtherUserSession.newBuilder()
-            .setPhoneNumber("13900009999")
+        val manualMate = ChaoxingOtherUserSession.newBuilder()
+            .setPhoneNumber("13800004444")
+            .setName("手动室友")
             .setIsFromDorm(false)
             .build()
-        val store = ChaoxingSignFakerDataStore.newBuilder()
-            .addOtherUsers(m1)
-            .addOtherUsers(m2Undecrypted)
-            .addOtherUsers(m3Departed)
-            .addOtherUsers(outsider)
-            .setDormState(
-                DormLocalState.newBuilder()
-                    .setDormId("dorm_1")
-                    .addSyncedPhoneNumbers("13800001111")
-                    .addSyncedPhoneNumbers("13800002222")
-                    .addSyncedPhoneNumbers("13800003333")
-                    .putSyncedMemberPhones("mem_1", "13800001111")
-                    .putSyncedMemberPhones("mem_2", "13800002222")
-                    .putSyncedMemberPhones("mem_3", "13800003333")
-            )
+        val base = ChaoxingSignFakerDataStore.newBuilder()
+            .addOtherUsers(dormMate)
+            .addOtherUsers(manualMate)
+            .setDormState(DormLocalState.newBuilder().setMembershipEpoch(12L).build())
             .build()
 
-        // 模拟密钥轮换后 mem_2 暂未重传（不在 currentDecryptedPhones 中但仍在 activeMemberIds 中），仅 mem_3 真离寝
-        val (updated, removed) = removeDepartedDormMembers(
-            data = store,
-            dormId = "dorm_1",
-            activeMemberIds = setOf("mem_1", "mem_2"),
-            currentDecryptedPhones = setOf("13800001111"),
-            hasUnresolvedActiveMembers = true
-        )
-        assertEquals(setOf("13800003333"), removed)
-        assertEquals(
-            listOf("13800001111", "13800002222", "13900009999"),
-            updated.otherUsersList.map { it.phoneNumber }
-        )
-        assertEquals(
-            mapOf("mem_1" to "13800001111", "mem_2" to "13800002222"),
-            updated.dormState.syncedMemberPhonesMap
-        )
-    }
+        val afterRemoveManual = io.starsign.app.data.otheruser.removeUser(base, "13800004444")
+        assertEquals(12L, afterRemoveManual.dormState.membershipEpoch)
 
-    @Test
-    fun `removeDepartedDormMembers legacy fallback skips deletion when active members are unresolved`() {
-        val m1 = ChaoxingOtherUserSession.newBuilder()
-            .setPhoneNumber("13800001111")
-            .setIsFromDorm(true)
-            .setDormId("dorm_1")
-            .build()
-        val store = ChaoxingSignFakerDataStore.newBuilder()
-            .addOtherUsers(m1)
-            .setDormState(
-                DormLocalState.newBuilder()
-                    .setDormId("dorm_1")
-                    .addSyncedPhoneNumbers("13800001111")
-            )
-            .build()
-
-        val (updated, removed) = removeDepartedDormMembers(
-            data = store,
-            dormId = "dorm_1",
-            activeMemberIds = setOf("mem_1"),
-            currentDecryptedPhones = emptySet(),
-            hasUnresolvedActiveMembers = true
-        )
-        assertTrue(removed.isEmpty())
-        assertEquals(listOf("13800001111"), updated.otherUsersList.map { it.phoneNumber })
-    }
-
-    @Test
-    fun `partitionVerifiedRoommates blocks spoofed phone before departure cleanup and sanitizes face ids`() {
-        val validRoommate = DormDecryptedRoommate(
-            memberId = "mem_1",
-            displayName = "正常室友",
-            expectedMaskedPhone = "138****1111",
-            payloadVersion = 1L,
-            payload = DormAccountPayload("13800001111", "pwd1", "正常室友")
-        )
-        val spoofedDeparted = DormDecryptedRoommate(
-            memberId = "mem_2",
-            displayName = "恶意室友",
-            expectedMaskedPhone = "138****2222",
-            payloadVersion = 1L,
-            // 恶意室友试图填报已离寝 mem_3 的手机号以阻断其清理
-            payload = DormAccountPayload("13800003333", "pwd2", "冒充")
-        )
-        val conflictSelf = DormDecryptedRoommate(
-            memberId = "mem_4",
-            displayName = "同号冲突",
-            expectedMaskedPhone = "137****0000",
-            payloadVersion = 1L,
-            payload = DormAccountPayload("13700000000", "pwd4", "冲突")
-        )
-
-        val (verified, failures) = partitionVerifiedRoommates(
-            roommates = listOf(validRoommate, spoofedDeparted, conflictSelf),
-            myPhoneNumber = "13700000000"
-        )
-        assertEquals(listOf("mem_1"), verified.map { it.memberId })
-        assertEquals(setOf("mem_2", "mem_4"), failures.map { it.memberId }.toSet())
-
-        // 验证离寝 mem_3 不会被恶意室友 mem_2 填报的 13800003333 阻断清理
-        val store = ChaoxingSignFakerDataStore.newBuilder()
-            .addOtherUsers(
-                ChaoxingOtherUserSession.newBuilder().setPhoneNumber("13800001111").setIsFromDorm(true).setDormId("dorm_1")
-            )
-            .addOtherUsers(
-                ChaoxingOtherUserSession.newBuilder().setPhoneNumber("13800003333").setIsFromDorm(true).setDormId("dorm_1")
-            )
-            .setDormState(
-                DormLocalState.newBuilder()
-                    .setDormId("dorm_1")
-                    .putSyncedMemberPhones("mem_1", "13800001111")
-                    .putSyncedMemberPhones("mem_3", "13800003333")
-            )
-            .build()
-        val verifiedPhones = verified.mapTo(HashSet()) { it.payload.phoneNumber }
-        val (cleaned, removed) = removeDepartedDormMembers(
-            data = store,
-            dormId = "dorm_1",
-            activeMemberIds = setOf("mem_1", "mem_2"),
-            currentDecryptedPhones = verifiedPhones,
-            hasUnresolvedActiveMembers = true
-        )
-        assertEquals(setOf("13800003333"), removed)
-        assertEquals(listOf("13800001111"), cleaned.otherUsersList.map { it.phoneNumber })
-
-        // 人脸照片 ID 清洗：拦截空串、路径穿越、URL 注入并按 MAX_FACE_IMAGES 去重截断
-        val sanitized = ChaoxingFaceHelper.sanitizeFaceObjectIds(
-            listOf("", "  ", "../evil", "a/b", "id?x=1", "f1", "f2", "f1", "f3", "f4", "f5", "f6")
-        )
-        assertEquals(listOf("f1", "f2", "f3", "f4", "f5"), sanitized)
+        val afterRemoveDorm = io.starsign.app.data.otheruser.removeUser(base, "13800003333")
+        assertEquals(0L, afterRemoveDorm.dormState.membershipEpoch)
     }
 }

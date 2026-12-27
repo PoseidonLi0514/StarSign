@@ -45,32 +45,31 @@ message ChaoxingSignFakerDataStore{
 }
 
 message DormLocalState{
+  // v1 非对称密钥、建寝大厅与废弃映射字段编号保留，避免反序列化旧 DataStore 冲突
+  reserved 3, 4, 8, 11, 18, 19, 24, 25, 26, 29;
+  reserved "ecPublicKeyB64", "ecPrivateKeyB64", "keyVersion", "syncedPhoneNumbers",
+           "lobbyCode", "lobbyExpiresAtMs", "syncedMemberPayloadVersions",
+           "lastKeyVersionSynced", "syncedMemberPhones", "syncedAccountVersions";
+
   string memberId = 1;
   string authSecret = 2;
-  string ecPublicKeyB64 = 3;
-  string ecPrivateKeyB64 = 4;
   string dormId = 5;
   string dormName = 6;
   string membershipStatus = 7;
-  uint32 keyVersion = 8;
   string roomKeyB64 = 9;
   uint32 managedTagId = 10;
-  repeated string syncedPhoneNumbers = 11;
   repeated string selectedFaceObjectIds = 12;
   bool isAttachFacePhotos = 13;
   bool isFacePreferenceInitialized = 14;
   string lastSyncedPayloadHash = 15;
   uint64 lastSyncTimestamp = 16;
   string pendingRequestId = 17;
-  string lobbyCode = 18;
-  uint64 lobbyExpiresAtMs = 19;
   uint32 maxMembers = 20;
   bool isLocked = 21;
   string role = 22;
   string ownerPhoneNumber = 23;
-  map<string, uint64> syncedMemberPayloadVersions = 24;
-  uint32 lastKeyVersionSynced = 25;
-  map<string, string> syncedMemberPhones = 26;
+  uint64 membershipEpoch = 27;
+  map<string, string> syncedAccountPhones = 28;
 }
 
 message ChaoxingIMGroupClass{

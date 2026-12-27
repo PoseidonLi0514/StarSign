@@ -3,35 +3,41 @@ package io.starsign.app.feature.dorm
 import android.content.ClipData
 import android.content.ClipDescription
 import android.content.ClipboardManager
-import android.content.Intent
+import android.content.Context
 import android.graphics.Bitmap
 import android.os.Build
 import android.os.PersistableBundle
-import androidx.compose.foundation.BorderStroke
+import android.widget.Toast
 import androidx.compose.foundation.Image
-import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.aspectRatio
-import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RadioButton
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -41,99 +47,188 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import io.starsign.app.data.dorm.DormInviteDto
+import io.starsign.app.data.dorm.CreatedDormInvite
+import io.starsign.app.data.dorm.DormCandidateOtherUser
 import io.starsign.app.data.dorm.DormInvitePreviewResponse
 import io.starsign.app.data.dorm.DormMemberDto
-import io.starsign.app.data.dorm.DormPendingJoinRequestDto
 import io.starsign.app.data.dorm.DormRules
-import io.starsign.app.datastore.ChaoxingFaceRecognitionImage
-import io.starsign.app.feature.otheruser.OtherUserPhotoSection
+import io.starsign.app.data.dorm.DormSuperLink
 import kotlinx.coroutines.CancellationException
 
-private const val MAX_PASTE_INVITE_LEN = 512
-
-@OptIn(ExperimentalLayoutApi::class)
+/** 弹窗内联错误提示：避免弹窗打开时错误 Snackbar 渲染在 AlertDialog 窗口背后不可见。 */
 @Composable
-internal fun CreateDormLobbyDialog(
+private fun DialogInlineErrorBanner(errorMessage: String?) {
+    if (errorMessage.isNullOrBlank()) return
+    Surface(
+        shape = RoundedCornerShape(10.dp),
+        color = MaterialTheme.colorScheme.errorContainer,
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Text(
+            text = errorMessage,
+            fontSize = 12.sp,
+            lineHeight = 16.sp,
+            color = MaterialTheme.colorScheme.onErrorContainer,
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
+        )
+    }
+}
+
+/** 复用的整数步进器行（人数上限 / 邀请次数上限）。 */
+@Composable
+private fun DormIntStepperRow(
+    label: String,
+    value: Int,
+    minValue: Int,
+    maxValue: Int,
     isBusy: Boolean,
-    onDismiss: () -> Unit,
-    onConfirm: (dormName: String, maxMembers: Int, ttlMinutes: Int) -> Unit
+    onValueChange: (Int) -> Unit
 ) {
-    var dormName by rememberSaveable { mutableStateOf("") }
-    var maxMembers by rememberSaveable { mutableIntStateOf(DormRules.DEFAULT_MAX_MEMBERS) }
-    var ttlMinutes by rememberSaveable { mutableIntStateOf(DormRules.DEFAULT_LOBBY_TTL_MINUTES) }
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Text(label, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            OutlinedButton(
+                onClick = { if (value > minValue) onValueChange(value - 1) },
+                enabled = !isBusy && value > minValue
+            ) { Text("-") }
+            OutlinedButton(
+                onClick = { if (value < maxValue) onValueChange(value + 1) },
+                enabled = !isBusy && value < maxValue
+            ) { Text("+") }
+        }
+    }
+}
+
+/** 复用的本地候选室友多选行（带无障碍 Checkbox 语义与过期凭据提示）。 */
+@Composable
+private fun CandidateRoommateCheckRow(
+    candidate: DormCandidateOtherUser,
+    isChecked: Boolean,
+    isEnabled: Boolean,
+    onToggle: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(enabled = isEnabled, role = Role.Checkbox, onClick = onToggle)
+            .padding(vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Checkbox(checked = isChecked, onCheckedChange = null, enabled = isEnabled)
+        Spacer(Modifier.width(6.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(candidate.displayName, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+            val obsoleteTip = if (candidate.isObsoleteSession) " · 凭据可能已过期" else ""
+            Text(
+                text = "${candidate.maskedPhone} · ${if (candidate.faceCount > 0) "${candidate.faceCount}张人脸" else "无人脸"}$obsoleteTip",
+                fontSize = 11.sp,
+                color = if (candidate.isObsoleteSession) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+    }
+}
+
+/** 弹窗 1：创建寝室（支持顺手多选预导入本地已有室友）。 */
+@Composable
+internal fun CreateDormDialog(
+    candidates: List<DormCandidateOtherUser>,
+    isBusy: Boolean,
+    errorMessage: String? = null,
+    onDismiss: () -> Unit,
+    onConfirm: (dormName: String, maxMembers: Int, selectedPhones: List<String>) -> Unit
+) {
+    var dormName by remember { mutableStateOf("") }
+    var maxMembers by remember { mutableIntStateOf(DormRules.DEFAULT_MAX_MEMBERS) }
+    var selectedPhones by remember { mutableStateOf(emptySet<String>()) }
+    val validPhones = remember(candidates) { candidates.mapTo(HashSet()) { it.phoneNumber } }
+    LaunchedEffect(validPhones) {
+        val pruned = selectedPhones.filterTo(HashSet()) { it in validPhones }
+        if (pruned.size != selectedPhones.size) selectedPhones = pruned
+    }
+
+    val maxSelectable = (maxMembers - 1).coerceAtLeast(0)
+    val isNameValid = dormName.trim().isNotEmpty() && dormName.trim().length <= 32
 
     AlertDialog(
         onDismissRequest = { if (!isBusy) onDismiss() },
-        title = { Text("面对面创建寝室") },
+        title = { Text("创建寝室") },
         text = {
             Column(
-                modifier = Modifier.verticalScroll(rememberScrollState()),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 420.dp)
+                    .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
+                DialogInlineErrorBanner(errorMessage)
                 OutlinedTextField(
                     value = dormName,
-                    onValueChange = { if (it.length <= 24) dormName = it },
-                    label = { Text("寝室名称（如：5栋302）") },
+                    onValueChange = { dormName = it.take(32) },
+                    label = { Text("寝室名称（如 302 寝室）") },
                     singleLine = true,
                     enabled = !isBusy,
                     modifier = Modifier.fillMaxWidth()
                 )
-                Text("人数上限（满员后自动锁定）", fontSize = 13.sp, fontWeight = FontWeight.Medium)
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    DormRules.MEMBER_PRESETS.forEach { preset ->
-                        FilterChip(
-                            selected = maxMembers == preset,
-                            onClick = { maxMembers = preset },
-                            enabled = !isBusy,
-                            label = { Text("${preset}人") }
-                        )
+
+                DormIntStepperRow(
+                    label = "人数上限：$maxMembers 人",
+                    value = maxMembers,
+                    minValue = DormRules.MIN_MAX_MEMBERS,
+                    maxValue = DormRules.MAX_MAX_MEMBERS,
+                    isBusy = isBusy,
+                    onValueChange = { next ->
+                        maxMembers = next
+                        if (selectedPhones.size > next - 1) {
+                            selectedPhones = selectedPhones.take(next - 1).toSet()
+                        }
                     }
-                }
-                Text("建寝码有效时长", fontSize = 13.sp, fontWeight = FontWeight.Medium)
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    DormRules.LOBBY_TTL_OPTIONS.forEach { ttl ->
-                        FilterChip(
-                            selected = ttlMinutes == ttl,
-                            onClick = { ttlMinutes = ttl },
-                            enabled = !isBusy,
-                            label = { Text("${ttl}分钟") }
-                        )
-                    }
-                }
-                Text(
-                    "系统将生成随机 6 位建寝码；在场室友输入同一建寝码进入大厅，由你核对名单后确认发车。",
-                    fontSize = 12.sp,
-                    lineHeight = 16.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+
+                if (candidates.isNotEmpty()) {
+                    Text(
+                        text = "同时导入本地室友（${selectedPhones.size}/$maxSelectable）",
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium
+                    )
+                    candidates.forEach { candidate ->
+                        key(candidate.phoneNumber) {
+                            val isChecked = candidate.phoneNumber in selectedPhones
+                            val canCheck = isChecked || selectedPhones.size < maxSelectable
+                            CandidateRoommateCheckRow(
+                                candidate = candidate,
+                                isChecked = isChecked,
+                                isEnabled = !isBusy && canCheck,
+                                onToggle = {
+                                    selectedPhones = if (isChecked) {
+                                        selectedPhones - candidate.phoneNumber
+                                    } else {
+                                        selectedPhones + candidate.phoneNumber
+                                    }
+                                }
+                            )
+                        }
+                    }
+                }
             }
         },
         confirmButton = {
             Button(
-                onClick = { onConfirm(dormName.trim(), maxMembers, ttlMinutes) },
-                enabled = !isBusy && dormName.isNotBlank()
-            ) {
-                Text("生成建寝码")
-            }
+                onClick = { onConfirm(dormName.trim(), maxMembers, selectedPhones.toList()) },
+                enabled = !isBusy && isNameValid
+            ) { Text(if (isBusy) "创建中…" else "创建") }
         },
         dismissButton = {
             TextButton(onClick = onDismiss, enabled = !isBusy) { Text("取消") }
@@ -141,48 +236,73 @@ internal fun CreateDormLobbyDialog(
     )
 }
 
+/** 弹窗 2：配置并生成 SuperLink 邀请码（有效期、次数、是否需审批）。 */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-internal fun JoinLobbyByCodeDialog(
+internal fun CreateInviteOptionsDialog(
+    defaultMaxUses: Int,
     isBusy: Boolean,
+    errorMessage: String? = null,
     onDismiss: () -> Unit,
-    onConfirm: (String) -> Unit
+    onConfirm: (ttlMinutes: Int, maxUses: Int, requiresApproval: Boolean) -> Unit
 ) {
-    var code by rememberSaveable { mutableStateOf("") }
+    val ttlPresets = remember { listOf(15 to "15分钟", 60 to "1小时", 1440 to "24小时", 10080 to "7天") }
+    var selectedTtl by remember { mutableIntStateOf(60) }
+    var maxUses by remember(defaultMaxUses) { mutableIntStateOf(defaultMaxUses.coerceIn(1, 20)) }
+    var isRequiresApproval by remember { mutableStateOf(false) }
+
     AlertDialog(
         onDismissRequest = { if (!isBusy) onDismiss() },
-        title = { Text("输入 6 位建寝码") },
+        title = { Text("邀请室友") },
         text = {
             Column(
-                modifier = Modifier.verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 400.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                OutlinedTextField(
-                    value = code,
-                    onValueChange = { input ->
-                        // 仅接收 ASCII 数字，避免全角或非拉丁数字触发服务端格式校验失败
-                        code = input.filter { it in '0'..'9' }.take(6)
-                    },
-                    label = { Text("6 位数字建寝码") },
-                    singleLine = true,
-                    enabled = !isBusy,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                    modifier = Modifier.fillMaxWidth()
+                DialogInlineErrorBanner(errorMessage)
+                Text("有效期", fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ttlPresets.forEach { (minutes, label) ->
+                        FilterChip(
+                            selected = selectedTtl == minutes,
+                            enabled = !isBusy,
+                            onClick = { selectedTtl = minutes },
+                            label = { Text(label, fontSize = 12.sp) }
+                        )
+                    }
+                }
+
+                DormIntStepperRow(
+                    label = "可用次数：$maxUses 次",
+                    value = maxUses,
+                    minValue = 1,
+                    maxValue = 20,
+                    isBusy = isBusy,
+                    onValueChange = { maxUses = it }
                 )
-                Text(
-                    "进入大厅后仅展示你的姓名与脱敏手机号，等待发起人核对全部室友并确认建寝后才会端到端同步账号。",
-                    fontSize = 12.sp,
-                    lineHeight = 16.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text("需要群主同意", fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                    Switch(
+                        checked = isRequiresApproval,
+                        onCheckedChange = { isRequiresApproval = it },
+                        enabled = !isBusy
+                    )
+                }
             }
         },
         confirmButton = {
             Button(
-                onClick = { onConfirm(code) },
-                enabled = !isBusy && code.length == 6
-            ) {
-                Text("进入大厅")
-            }
+                onClick = { onConfirm(selectedTtl, maxUses, isRequiresApproval) },
+                enabled = !isBusy
+            ) { Text(if (isBusy) "生成中…" else "生成") }
         },
         dismissButton = {
             TextButton(onClick = onDismiss, enabled = !isBusy) { Text("取消") }
@@ -190,84 +310,163 @@ internal fun JoinLobbyByCodeDialog(
     )
 }
 
+/** 弹窗 3：展示生成的 SuperLink 二维码与一键复制分享。 */
+@Composable
+internal fun ShowDormInviteQrDialog(
+    created: CreatedDormInvite,
+    dormName: String,
+    clockAnchor: DormServerClockAnchor?,
+    isBusy: Boolean,
+    errorMessage: String? = null,
+    onDismiss: () -> Unit,
+    onRevoke: (inviteId: String) -> Unit
+) {
+    val context = LocalContext.current
+    var qrBitmap by remember(created.inviteUrl) { mutableStateOf<Bitmap?>(null) }
+    var isQrFailed by remember(created.inviteUrl) { mutableStateOf(false) }
+
+    LaunchedEffect(created.inviteUrl) {
+        isQrFailed = false
+        qrBitmap = runCatching { generateDormQrBitmap(created.inviteUrl) }
+            .onFailure { err ->
+                if (err is CancellationException) throw err
+                isQrFailed = true
+            }
+            .getOrNull()
+    }
+    val imageBitmap = remember(qrBitmap) { qrBitmap?.asImageBitmap() }
+
+    AlertDialog(
+        onDismissRequest = { if (!isBusy) onDismiss() },
+        title = { Text("分享寝室邀请") },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 460.dp)
+                    .verticalScroll(rememberScrollState()),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                DialogInlineErrorBanner(errorMessage)
+                val modeLabel = if (created.invite.requiresApproval) "需审批" else "免审批"
+                Text(
+                    text = "「${dormName.ifBlank { "我的寝室" }}」· $modeLabel · 限 ${created.invite.maxUses} 次",
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Medium
+                )
+
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant,
+                    modifier = Modifier.size(220.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        when {
+                            isQrFailed -> Text("二维码生成失败，请复制链接分享", fontSize = 12.sp)
+                            imageBitmap == null -> CircularProgressIndicator(modifier = Modifier.size(28.dp))
+                            else -> Image(
+                                bitmap = imageBitmap,
+                                contentDescription = "寝室邀请二维码",
+                                modifier = Modifier.size(204.dp)
+                            )
+                        }
+                    }
+                }
+
+                DormCountdownText(
+                    expiresAtMs = created.invite.expiresAtMs,
+                    clockAnchor = clockAnchor
+                ) { remain, isExpired ->
+                    Text(
+                        text = if (isExpired) "邀请已过期" else "剩余有效：$remain",
+                        fontSize = 12.sp,
+                        color = if (isExpired) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+
+                    Button(
+                        onClick = {
+                            copySensitiveToClipboard(context, "StarSign 寝室邀请", created.shareMessage)
+                            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+                                Toast.makeText(context, "已复制分享文案", Toast.LENGTH_SHORT).show()
+                            }
+                        },
+                        enabled = !isExpired && !isBusy,
+                        modifier = Modifier.fillMaxWidth()
+                    ) { Text("复制分享文案") }
+
+                    OutlinedButton(
+                        onClick = {
+                            copySensitiveToClipboard(context, "StarSign 邀请链接", created.inviteUrl)
+                            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+                                Toast.makeText(context, "已复制邀请链接", Toast.LENGTH_SHORT).show()
+                            }
+                        },
+                        enabled = !isExpired && !isBusy,
+                        modifier = Modifier.fillMaxWidth()
+                    ) { Text("复制链接") }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss, enabled = !isBusy) { Text("完成") }
+        },
+        dismissButton = {
+            TextButton(
+                onClick = { onRevoke(created.invite.inviteId) },
+                enabled = !isBusy
+            ) { Text("作废", color = MaterialTheme.colorScheme.error) }
+        }
+    )
+}
+
+/** 弹窗 4：粘贴 SuperLink / 分享文案加入寝室。 */
 @Composable
 internal fun PasteDormInviteDialog(
     isBusy: Boolean,
+    errorMessage: String? = null,
     onDismiss: () -> Unit,
-    onSubmitParsedInvite: (DormRules.ParsedDormInvite) -> Unit
+    onParsedInvite: (DormSuperLink.ParsedDormInvite) -> Unit
 ) {
-    val context = LocalContext.current
-    var rawText by rememberSaveable { mutableStateOf("") }
-    var inlineError by rememberSaveable { mutableStateOf<String?>(null) }
+    var inputText by remember { mutableStateOf("") }
+    var parseError by remember { mutableStateOf<String?>(null) }
 
     AlertDialog(
         onDismissRequest = { if (!isBusy) onDismiss() },
-        title = { Text("粘贴寝室邀请链接") },
+        title = { Text("粘贴邀请链接") },
         text = {
-            Column(
-                modifier = Modifier.verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                DialogInlineErrorBanner(errorMessage)
                 OutlinedTextField(
-                    value = rawText,
-                    onValueChange = { input ->
-                        rawText = input.take(MAX_PASTE_INVITE_LEN)
-                        inlineError = null
+                    value = inputText,
+                    onValueChange = {
+                        inputText = it
+                        parseError = null
                     },
-                    label = { Text("starsign://dorm-join?...") },
-                    isError = inlineError != null,
-                    supportingText = inlineError?.let { msg -> { Text(msg) } },
+                    label = { Text("邀请链接或分享文案") },
+                    minLines = 3,
+                    maxLines = 5,
+                    isError = parseError != null,
                     enabled = !isBusy,
-                    minLines = 2,
-                    maxLines = 4,
                     modifier = Modifier.fillMaxWidth()
                 )
-                OutlinedButton(
-                    onClick = {
-                        val pastedResult = runCatching {
-                            val cm = context.getSystemService(ClipboardManager::class.java)
-                            val clip = cm?.primaryClip
-                            clip?.takeIf { it.itemCount > 0 }
-                                ?.getItemAt(0)
-                                ?.coerceToText(context)
-                                ?.toString()
-                                .orEmpty()
-                                .take(MAX_PASTE_INVITE_LEN)
-                        }
-                        if (pastedResult.isFailure) {
-                            inlineError = "无法读取剪贴板内容，请手动粘贴邀请链接"
-                        } else {
-                            val pasted = pastedResult.getOrDefault("")
-                            if (pasted.isNotBlank()) {
-                                rawText = pasted
-                                inlineError = null
-                            } else {
-                                inlineError = "剪贴板为空，请先复制室友分享的邀请链接"
-                            }
-                        }
-                    },
-                    enabled = !isBusy,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Text("从剪贴板粘贴")
+                parseError?.let { errText ->
+                    Text(errText, color = MaterialTheme.colorScheme.error, fontSize = 12.sp)
                 }
             }
         },
         confirmButton = {
             Button(
                 onClick = {
-                    val parsed = DormRules.parseInviteInput(rawText)
+                    val parsed = DormSuperLink.parseInviteInput(inputText)
                     if (parsed == null) {
-                        inlineError = "未识别到有效的 StarSign 寝室邀请链接，请检查是否完整复制"
+                        parseError = "未识别到有效邀请链接"
                     } else {
-                        inlineError = null
-                        onSubmitParsedInvite(parsed)
+                        onParsedInvite(parsed)
                     }
                 },
-                enabled = !isBusy && rawText.isNotBlank()
-            ) {
-                Text("预览寝室成员")
-            }
+                enabled = !isBusy && inputText.isNotBlank()
+            ) { Text(if (isBusy) "校验中…" else "下一步") }
         },
         dismissButton = {
             TextButton(onClick = onDismiss, enabled = !isBusy) { Text("取消") }
@@ -275,67 +474,68 @@ internal fun PasteDormInviteDialog(
     )
 }
 
+/** 弹窗 5：入寝预览确认（一步直进或提交审批）。 */
 @Composable
 internal fun PreviewDormInviteDialog(
     preview: DormInvitePreviewResponse,
+    clockAnchor: DormServerClockAnchor?,
     isBusy: Boolean,
-    facePhotos: List<ChaoxingFaceRecognitionImage>,
-    selectedFaceIds: Set<String>,
-    isAttachFacePhotos: Boolean,
-    faceImageModel: (String) -> Any?,
-    onAttachFaceChange: (Boolean) -> Unit,
-    onToggleFaceId: (String) -> Unit,
+    errorMessage: String? = null,
     onDismiss: () -> Unit,
-    onConfirmApply: () -> Unit
+    onConfirmJoin: () -> Unit
 ) {
+    val joinButtonText = if (preview.requiresApproval) "申请加入" else "加入"
+    var isInviteExpired by remember(preview.expiresAtMs) { mutableStateOf(false) }
+    val canJoin = !preview.isLocked && !preview.isFull && preview.remainingUses > 0 && !isInviteExpired
+
     AlertDialog(
         onDismissRequest = { if (!isBusy) onDismiss() },
-        title = {
-            Text(
-                text = "确认申请加入「${preview.dormName}」",
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis
-            )
-        },
+        title = { Text("加入「${preview.dormName}」") },
         text = {
-            Column(
-                modifier = Modifier.verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                DialogInlineErrorBanner(errorMessage)
                 Text(
-                    "当前成员 ${preview.memberCount} / ${preview.maxMembers} 人（需至少 ${preview.requiredApprovals} 位现有室友同意方可入寝）：",
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.Medium
+                    text = "群主：${preview.ownerName} · 成员 ${preview.activeAccountCount}/${preview.maxMembers}",
+                    fontSize = 14.sp
                 )
-                preview.members.forEach { member ->
-                    key(member.memberId) {
+                if (preview.requiresApproval) {
+                    Text(
+                        text = "需群主同意后加入",
+                        fontSize = 13.sp,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
+                if (preview.expiresAtMs > 0L) {
+                    DormCountdownText(
+                        expiresAtMs = preview.expiresAtMs,
+                        clockAnchor = clockAnchor,
+                        onExpired = { isInviteExpired = true }
+                    ) { remain, isExpired ->
+                        isInviteExpired = isExpired
                         Text(
-                            text = "• ${member.displayName}（${member.maskedPhone}）${if (member.role == DormRules.ROLE_OWNER) " [发起人]" else ""}",
-                            fontSize = 13.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            text = if (isExpired) "邀请已过期" else "剩余有效：$remain · 剩余 ${preview.remainingUses} 次",
+                            fontSize = 12.sp,
+                            color = if (isExpired) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                 }
-                Text(
-                    "安全提示：审批通过后，你的学习通主账号将端到端加密同步给寝室成员用于代签；请确认以上成员均为你的室友。",
-                    fontSize = 12.sp,
-                    lineHeight = 16.sp,
-                    color = MaterialTheme.colorScheme.primary
-                )
-                OtherUserPhotoSection(
-                    facePhotos = facePhotos,
-                    selectedIds = selectedFaceIds,
-                    attachFacePhotos = isAttachFacePhotos,
-                    imageModel = faceImageModel,
-                    onAttachChange = onAttachFaceChange,
-                    onToggle = onToggleFaceId
-                )
+                when {
+                    preview.isLocked -> Text("该寝室已锁定", color = MaterialTheme.colorScheme.error, fontSize = 12.sp)
+                    preview.isFull -> Text("寝室人数已满", color = MaterialTheme.colorScheme.error, fontSize = 12.sp)
+                    preview.remainingUses <= 0 -> Text("邀请次数已用完", color = MaterialTheme.colorScheme.error, fontSize = 12.sp)
+                    preview.canClaimOnly -> Text(
+                        text = "名额已满，仅已导入的室友可直接加入",
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
             }
         },
         confirmButton = {
-            Button(onClick = onConfirmApply, enabled = !isBusy) {
-                Text("确认提交申请")
-            }
+            Button(
+                onClick = onConfirmJoin,
+                enabled = !isBusy && canJoin
+            ) { Text(if (isBusy) "提交中…" else joinButtonText) }
         },
         dismissButton = {
             TextButton(onClick = onDismiss, enabled = !isBusy) { Text("取消") }
@@ -343,269 +543,203 @@ internal fun PreviewDormInviteDialog(
     )
 }
 
-@OptIn(ExperimentalLayoutApi::class)
+/** 弹窗 6：复用的本地手动室友多选框（群主预导入 & 成员推荐导入共用）。 */
 @Composable
-internal fun CreateInviteOptionsDialog(
+internal fun SelectLocalRoommatesDialog(
+    mode: LocalRoommatePickerMode,
+    candidates: List<DormCandidateOtherUser>,
+    remainingSlots: Int,
     isBusy: Boolean,
+    errorMessage: String? = null,
     onDismiss: () -> Unit,
-    onConfirm: (Int) -> Unit
+    onConfirm: (selectedPhones: List<String>) -> Unit
 ) {
-    var ttlMinutes by rememberSaveable { mutableIntStateOf(DormRules.DEFAULT_INVITE_TTL_MINUTES) }
-    AlertDialog(
-        onDismissRequest = { if (!isBusy) onDismiss() },
-        title = { Text("生成临时邀请二维码") },
-        text = {
-            Column(
-                modifier = Modifier.verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Text("选择邀请二维码有效时长：", fontSize = 13.sp)
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    DormRules.INVITE_TTL_OPTIONS.forEach { ttl ->
-                        FilterChip(
-                            selected = ttlMinutes == ttl,
-                            onClick = { ttlMinutes = ttl },
-                            enabled = !isBusy,
-                            label = { Text("${ttl}分") }
-                        )
-                    }
-                }
-                Text(
-                    "新室友扫码后仍须经过超过 50% 现有成员同意（且无人标记“不认识”）才能正式入寝并获得账号池密钥。",
-                    fontSize = 12.sp,
-                    lineHeight = 16.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-        },
-        confirmButton = {
-            Button(onClick = { onConfirm(ttlMinutes) }, enabled = !isBusy) {
-                Text("生成二维码")
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss, enabled = !isBusy) { Text("取消") }
-        }
-    )
-}
-
-@Composable
-internal fun ShowDormInviteQrDialog(
-    invite: DormInviteDto,
-    dormName: String,
-    serverTimeAnchor: DormServerTimeAnchor?,
-    isBusy: Boolean,
-    onFeedback: (String) -> Unit,
-    onRevoke: () -> Unit,
-    onDismiss: () -> Unit
-) {
-    val context = LocalContext.current
-    var qrBitmap by remember(invite.inviteUrl) { mutableStateOf<Bitmap?>(null) }
-    var isQrLoading by remember(invite.inviteUrl) { mutableStateOf(true) }
-    var isQrFailed by remember(invite.inviteUrl) { mutableStateOf(false) }
-
-    LaunchedEffect(invite.inviteUrl) {
-        isQrLoading = true
-        isQrFailed = false
-        val result = runCatching { generateDormQrBitmap(invite.inviteUrl) }
-        result.exceptionOrNull()?.let { throwable ->
-            if (throwable is CancellationException) throw throwable
-        }
-        qrBitmap = result.getOrNull()
-        isQrFailed = result.isFailure
-        isQrLoading = false
+    val maxSelectable = remainingSlots.coerceIn(0, DormRules.MAX_MAX_MEMBERS)
+    var selectedPhones by remember { mutableStateOf(emptySet<String>()) }
+    val validPhones = remember(candidates) { candidates.mapTo(HashSet()) { it.phoneNumber } }
+    LaunchedEffect(validPhones, maxSelectable) {
+        val pruned = selectedPhones.filter { it in validPhones }.take(maxSelectable).toSet()
+        if (pruned != selectedPhones) selectedPhones = pruned
     }
 
-    val cachedImageBitmap = remember(qrBitmap) { qrBitmap?.asImageBitmap() }
-    val shareText = "邀请你加入 StarSign 寝室「$dormName」，复制本链接并在“寝室”页粘贴或扫码申请（需过半室友同意）：${invite.inviteUrl}"
+    val title = if (mode == LocalRoommatePickerMode.PRE_IMPORT) "导入本地室友" else "推荐本地室友"
+    val confirmLabel = if (mode == LocalRoommatePickerMode.PRE_IMPORT) "导入" else "推荐"
 
     AlertDialog(
         onDismissRequest = { if (!isBusy) onDismiss() },
-        title = { Text("寝室补录邀请二维码") },
+        title = { Text(title) },
         text = {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .heightIn(max = 380.dp)
                     .verticalScroll(rememberScrollState()),
-                horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                DormCountdownScope(
-                    expiresAtMs = invite.expiresAtMs,
-                    serverTimeAnchor = serverTimeAnchor
-                ) { countdown, isExpired ->
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth(0.85f)
-                            .aspectRatio(1f)
-                            .border(
-                                BorderStroke(
-                                    2.dp,
-                                    if (isExpired) MaterialTheme.colorScheme.outline else MaterialTheme.colorScheme.primary
-                                ),
-                                RoundedCornerShape(10.dp)
-                            )
-                            .padding(10.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        when {
-                            isExpired -> Text(
-                                text = "当前邀请二维码已过期\n请关闭后重新生成",
-                                fontSize = 13.sp,
-                                textAlign = TextAlign.Center,
-                                color = MaterialTheme.colorScheme.error
-                            )
-
-                            isQrLoading -> CircularProgressIndicator()
-
-                            isQrFailed || cachedImageBitmap == null -> Text(
-                                text = "二维码生成失败，请使用下方复制链接功能",
-                                fontSize = 13.sp,
-                                textAlign = TextAlign.Center,
-                                color = MaterialTheme.colorScheme.error
-                            )
-
-                            else -> Image(
-                                bitmap = cachedImageBitmap,
-                                contentDescription = "寝室邀请二维码",
-                                modifier = Modifier.fillMaxSize()
-                            )
-                        }
-                    }
+                DialogInlineErrorBanner(errorMessage)
+                if (maxSelectable == 0) {
                     Text(
-                        text = if (isExpired) "该邀请已失效" else "剩余有效期：$countdown",
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = if (isExpired) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
-                    )
-                    Text(
-                        text = "可面对面扫码，或把邀请链接发到寝室群；申请提交后须超半数室友同意。",
+                        text = "寝室人数已满",
                         fontSize = 12.sp,
-                        lineHeight = 16.sp,
-                        textAlign = TextAlign.Center,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = MaterialTheme.colorScheme.error
                     )
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        OutlinedButton(
-                            onClick = {
-                                val cm = context.getSystemService(ClipboardManager::class.java)
-                                if (cm == null) {
-                                    onFeedback("无法访问系统剪贴板")
-                                    return@OutlinedButton
-                                }
-                                runCatching {
-                                    val clip = ClipData.newPlainText("StarSign 寝室邀请", shareText).apply {
-                                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                                            description.extras = PersistableBundle().apply {
-                                                putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true)
-                                            }
-                                        }
+                } else {
+                    Text(
+                        text = "已选 ${selectedPhones.size}/$maxSelectable",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
+                if (candidates.isEmpty()) {
+                    Text(
+                        text = "暂无可导入的本地室友",
+                        fontSize = 13.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(vertical = 8.dp)
+                    )
+                } else {
+                    candidates.forEach { candidate ->
+                        key(candidate.phoneNumber) {
+                            val isChecked = candidate.phoneNumber in selectedPhones
+                            val canCheck = isChecked || selectedPhones.size < maxSelectable
+                            CandidateRoommateCheckRow(
+                                candidate = candidate,
+                                isChecked = isChecked,
+                                isEnabled = !isBusy && canCheck,
+                                onToggle = {
+                                    selectedPhones = if (isChecked) {
+                                        selectedPhones - candidate.phoneNumber
+                                    } else {
+                                        selectedPhones + candidate.phoneNumber
                                     }
-                                    cm.setPrimaryClip(clip)
-                                }.onSuccess {
-                                    onFeedback("已复制邀请链接")
-                                }.onFailure {
-                                    onFeedback("复制邀请链接失败")
                                 }
-                            },
-                            enabled = !isBusy && !isExpired,
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Text("复制链接")
-                        }
-                        Button(
-                            onClick = {
-                                runCatching {
-                                    context.startActivity(
-                                        Intent.createChooser(
-                                            Intent(Intent.ACTION_SEND).apply {
-                                                type = "text/plain"
-                                                putExtra(Intent.EXTRA_TEXT, shareText)
-                                            },
-                                            "分享寝室邀请链接"
-                                        )
-                                    )
-                                }.onFailure {
-                                    onFeedback("未找到可用的分享应用，请改用复制链接")
-                                }
-                            },
-                            enabled = !isBusy && !isExpired,
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Text("发到群里")
+                            )
                         }
                     }
                 }
             }
         },
         confirmButton = {
-            TextButton(onClick = onDismiss, enabled = !isBusy) { Text("关闭") }
+            Button(
+                onClick = { onConfirm(selectedPhones.toList()) },
+                enabled = !isBusy && maxSelectable > 0 && selectedPhones.isNotEmpty()
+            ) { Text(if (isBusy) "提交中…" else "$confirmLabel（${selectedPhones.size}）") }
         },
         dismissButton = {
-            TextButton(
-                onClick = onRevoke,
-                enabled = !isBusy,
-                colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)
-            ) {
-                Text("作废此二维码")
-            }
+            TextButton(onClick = onDismiss, enabled = !isBusy) { Text("取消") }
         }
     )
 }
 
-@OptIn(ExperimentalLayoutApi::class)
+/** 弹窗 7：编辑寝室名与人数上限。 */
 @Composable
-internal fun EditMaxMembersDialog(
-    currentCount: Int,
-    currentMax: Int,
+internal fun EditDormSettingsDialog(
+    currentName: String,
+    currentMaxMembers: Int,
+    minAllowedMembers: Int,
     isBusy: Boolean,
+    errorMessage: String? = null,
     onDismiss: () -> Unit,
-    onConfirm: (Int) -> Unit
+    onConfirm: (newName: String, newMaxMembers: Int) -> Unit
 ) {
-    val presets = DormRules.MEMBER_PRESETS.filter { it >= currentCount }
-    var selected by rememberSaveable(currentMax, currentCount) {
-        mutableIntStateOf(if (currentMax in presets) currentMax else (presets.firstOrNull() ?: currentMax))
+    var dormName by remember(currentName) { mutableStateOf(currentName) }
+    val minBound = minAllowedMembers.coerceIn(DormRules.MIN_MAX_MEMBERS, DormRules.MAX_MAX_MEMBERS)
+    var maxMembers by remember(currentMaxMembers, minBound) {
+        mutableIntStateOf(currentMaxMembers.coerceIn(minBound, DormRules.MAX_MAX_MEMBERS))
     }
+    val hasChanged = dormName.trim() != currentName.trim() || maxMembers != currentMaxMembers
+
     AlertDialog(
         onDismissRequest = { if (!isBusy) onDismiss() },
-        title = { Text("调整寝室人数上限") },
+        title = { Text("寝室设置") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                DialogInlineErrorBanner(errorMessage)
+                OutlinedTextField(
+                    value = dormName,
+                    onValueChange = { dormName = it.take(32) },
+                    label = { Text("寝室名称") },
+                    singleLine = true,
+                    enabled = !isBusy,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                DormIntStepperRow(
+                    label = "人数上限：$maxMembers 人",
+                    value = maxMembers,
+                    minValue = minBound,
+                    maxValue = DormRules.MAX_MAX_MEMBERS,
+                    isBusy = isBusy,
+                    onValueChange = { maxMembers = it }
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onConfirm(dormName.trim(), maxMembers) },
+                enabled = !isBusy && dormName.trim().isNotEmpty() && hasChanged
+            ) { Text(if (isBusy) "保存中…" else "保存") }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss, enabled = !isBusy) { Text("取消") }
+        }
+    )
+}
+
+/** 弹窗 8：群主转让。 */
+@Composable
+internal fun TransferOwnerDialog(
+    candidates: List<DormMemberDto>,
+    isBusy: Boolean,
+    errorMessage: String? = null,
+    onDismiss: () -> Unit,
+    onConfirm: (targetMemberId: String) -> Unit
+) {
+    var selectedId by remember(candidates) { mutableStateOf(candidates.firstOrNull()?.memberId.orEmpty()) }
+
+    AlertDialog(
+        onDismissRequest = { if (!isBusy) onDismiss() },
+        title = { Text("转让群主") },
         text = {
             Column(
-                modifier = Modifier.verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 380.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
+                DialogInlineErrorBanner(errorMessage)
                 Text(
-                    "当前已有 $currentCount 人，最高支持 ${DormRules.MAX_MAX_MEMBERS} 人（若调至与当前人数相等将自动锁定招新）：",
-                    fontSize = 13.sp
+                    text = "转让后你将变为普通成员",
+                    fontSize = 12.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    presets.forEach { preset ->
-                        FilterChip(
-                            selected = selected == preset,
-                            onClick = { selected = preset },
-                            enabled = !isBusy,
-                            label = { Text("${preset}人") }
-                        )
+                candidates.forEach { member ->
+                    key(member.memberId) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable(enabled = !isBusy, role = Role.RadioButton) { selectedId = member.memberId }
+                                .padding(vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            RadioButton(
+                                selected = selectedId == member.memberId,
+                                onClick = null,
+                                enabled = !isBusy
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text("${member.displayName}（${member.maskedPhone}）", fontSize = 14.sp)
+                        }
                     }
                 }
             }
         },
         confirmButton = {
             Button(
-                onClick = { onConfirm(selected) },
-                enabled = !isBusy && selected >= currentCount
-            ) {
-                Text("保存")
-            }
+                onClick = { onConfirm(selectedId) },
+                enabled = !isBusy && selectedId.isNotBlank()
+            ) { Text(if (isBusy) "转让中…" else "确认转让") }
         },
         dismissButton = {
             TextButton(onClick = onDismiss, enabled = !isBusy) { Text("取消") }
@@ -613,118 +747,37 @@ internal fun EditMaxMembersDialog(
     )
 }
 
+/** 弹窗 9：通用二次确认框（复用于移出成员、删除托管账号、退寝、解散、拒绝审批）。 */
 @Composable
-internal fun ConfirmRejectJoinRequestDialog(
-    request: DormPendingJoinRequestDto,
+internal fun DormGenericConfirmDialog(
+    dialog: DormDialogState.ConfirmAction,
     isBusy: Boolean,
-    onDismiss: () -> Unit,
-    onConfirmReject: () -> Unit
-) {
-    AlertDialog(
-        onDismissRequest = { if (!isBusy) onDismiss() },
-        title = { Text("确认拦截该入寝申请？") },
-        text = {
-            Text(
-                "确认将「${request.displayName}（${request.maskedPhone}）」标记为不认识并立刻拦截吗？一票否决后该申请将立即终止，且对方无法使用当前邀请码重新申请。",
-                fontSize = 13.sp,
-                lineHeight = 19.sp
-            )
-        },
-        confirmButton = {
-            Button(
-                onClick = onConfirmReject,
-                enabled = !isBusy,
-                colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
-            ) {
-                Text("确认拦截")
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss, enabled = !isBusy) { Text("取消") }
-        }
-    )
-}
-
-@Composable
-internal fun ConfirmCancelLobbyDialog(
-    dormName: String,
-    isOwner: Boolean,
-    isBusy: Boolean,
+    errorMessage: String? = null,
     onDismiss: () -> Unit,
     onConfirm: () -> Unit
 ) {
     AlertDialog(
         onDismissRequest = { if (!isBusy) onDismiss() },
-        title = { Text(if (isOwner) "确认取消本次建寝？" else "确认退出建寝大厅？") },
+        title = { Text(dialog.title) },
         text = {
-            Text(
-                if (isOwner) {
-                    "取消后「$dormName」面对面建寝大厅将立即解散，已进入大厅的室友需要重新输入新建寝码。"
-                } else {
-                    "确定要退出「$dormName」面对面建寝大厅吗？"
-                },
-                fontSize = 13.sp,
-                lineHeight = 19.sp
-            )
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                DialogInlineErrorBanner(errorMessage)
+                Text(dialog.message, fontSize = 14.sp, lineHeight = 20.sp)
+            }
         },
         confirmButton = {
             Button(
                 onClick = onConfirm,
                 enabled = !isBusy,
-                colors = if (isOwner) {
-                    ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
+                colors = if (dialog.isDestructive) {
+                    ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError
+                    )
                 } else {
                     ButtonDefaults.buttonColors()
                 }
-            ) {
-                Text(if (isOwner) "确认取消建寝" else "确认退出")
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss, enabled = !isBusy) { Text("再想想") }
-        }
-    )
-}
-
-@Composable
-internal fun ConfirmKickProposalDialog(
-    member: DormMemberDto,
-    isBusy: Boolean,
-    onDismiss: () -> Unit,
-    onConfirm: (String) -> Unit
-) {
-    var reason by rememberSaveable(member.memberId) { mutableStateOf("") }
-    AlertDialog(
-        onDismissRequest = { if (!isBusy) onDismiss() },
-        title = { Text("发起移出投票") },
-        text = {
-            Column(
-                modifier = Modifier.verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Text(
-                    "将发起移出「${member.displayName}（${member.maskedPhone}）」的投票，须超过 50% 其他室友同意才会执行，执行后会自动轮换寝室加密密钥。",
-                    fontSize = 13.sp,
-                    lineHeight = 18.sp
-                )
-                OutlinedTextField(
-                    value = reason,
-                    onValueChange = { if (it.length <= 40) reason = it },
-                    label = { Text("移出原因（选填，如：换寝室）") },
-                    singleLine = true,
-                    enabled = !isBusy,
-                    modifier = Modifier.fillMaxWidth()
-                )
-            }
-        },
-        confirmButton = {
-            Button(
-                onClick = { onConfirm(reason.trim()) },
-                enabled = !isBusy,
-                colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
-            ) {
-                Text("发起投票")
-            }
+            ) { Text(if (isBusy) "处理中…" else dialog.confirmText) }
         },
         dismissButton = {
             TextButton(onClick = onDismiss, enabled = !isBusy) { Text("取消") }
@@ -732,64 +785,13 @@ internal fun ConfirmKickProposalDialog(
     )
 }
 
-@Composable
-internal fun ConfirmLeaveDormDialog(
-    dormName: String,
-    isBusy: Boolean,
-    onDismiss: () -> Unit,
-    onConfirmLeave: () -> Unit
-) {
-    AlertDialog(
-        onDismissRequest = { if (!isBusy) onDismiss() },
-        title = { Text("确认退出「$dormName」？") },
-        text = {
-            Column(
-                modifier = Modifier.verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                Text("退出后将立即执行以下操作：", fontSize = 13.sp, fontWeight = FontWeight.Medium)
-                Text("1. 停止与该寝室的账号池同步，你的加密凭据会从服务端移除，其余室友下次同步时也会自动移除你的账号；", fontSize = 12.sp, lineHeight = 17.sp)
-                Text("2. 你本机代签列表中归属该寝室的全部室友账号（含建寝前曾手动添加过的同寝室友）及寝室标签将一并清理；", fontSize = 12.sp, lineHeight = 17.sp)
-                Text(
-                    "3. 安全提示：若因换寝室或信任变更退出，建议修改一次学习通密码，使旧凭证在对方设备彻底失效。",
-                    fontSize = 12.sp,
-                    lineHeight = 17.sp,
-                    color = MaterialTheme.colorScheme.error
-                )
-            }
-        },
-        confirmButton = {
-            Button(
-                onClick = onConfirmLeave,
-                enabled = !isBusy,
-                colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
-            ) {
-                Text("确认退出并清理")
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss, enabled = !isBusy) { Text("取消") }
+private fun copySensitiveToClipboard(context: Context, label: String, text: String) {
+    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
+    val clip = ClipData.newPlainText(label, text)
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        clip.description.extras = PersistableBundle().apply {
+            putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true)
         }
-    )
-}
-
-@Composable
-internal fun PostLeaveSecurityTipDialog(
-    removedCount: Int,
-    onDismiss: () -> Unit
-) {
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("已退出寝室") },
-        text = {
-            Text(
-                "已从本机清理 $removedCount 个寝室同步账号，并通知服务端撤销你的寝室成员身份与加密密文。\n\n为了彻底防止旧凭据被离线留存，如有安全顾虑，建议前往学习通修改一次登录密码。",
-                fontSize = 13.sp,
-                lineHeight = 19.sp
-            )
-        },
-        confirmButton = {
-            Button(onClick = onDismiss) { Text("我知道了") }
-        }
-    )
+    }
+    cm.setPrimaryClip(clip)
 }

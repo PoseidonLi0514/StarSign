@@ -8,7 +8,6 @@ import io.starsign.app.api.ChaoxingOtherUserHelper
 import io.starsign.app.datastore.ChaoxingFaceRecognitionConfigure
 import io.starsign.app.datastore.ChaoxingOtherUserSession
 import io.starsign.app.datastore.ChaoxingSignFakerDataStore
-import io.starsign.app.datastore.DormLocalState
 import io.starsign.app.datastore.OtherUserTagType
 import io.starsign.app.entity.ChaoxingOtherUserSharedEntity
 import io.starsign.app.logging.DiagnosticLevel
@@ -17,16 +16,19 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlin.random.Random
 
-internal data class DormDecryptedRoommate(
-    val memberId: String,
+internal data class DormDecryptedAccount(
+    val accountId: String,
+    val ownerMemberId: String?,
+    val sourceType: String,
     val displayName: String,
     val expectedMaskedPhone: String,
+    val expectedPhoneHash: String,
     val payloadVersion: Long,
     val payload: DormAccountPayload
 )
 
-internal data class DormMemberSyncFailure(
-    val memberId: String,
+internal data class DormAccountSyncFailure(
+    val accountId: String,
     val displayName: String,
     val message: String
 )
@@ -35,55 +37,60 @@ internal data class DormSyncReport(
     val syncedCount: Int = 0,
     val newlyImportedCount: Int = 0,
     val removedCount: Int = 0,
-    val failedMembers: List<DormMemberSyncFailure> = emptyList()
+    val failedAccounts: List<DormAccountSyncFailure> = emptyList()
 )
 
 /**
- * 寝室账号池本地同步、按手机号去重与退出全清引擎：
- * - 自动维护寝室专属标签（便于签到页一键筛选整间寝室）
- * - 通过 memberId -> phoneNumber 精准映射清理离群室友，绝不误删暂时未解密或旧密钥版本的在群室友
- * - 同步前强制校验明文手机号脱敏值与服务端 maskedPhone 一致，防恶意室友劫持本地其他账号
- * - 先裁剪室友已撤销的旧人脸再下载新人脸，确保更换人脸时不被 MAX_FACE_IMAGES 配额阻塞
- * - 室友离寝或本人退寝/被移出时按选项 A 彻底清理寝室成员账号与对应缓存
+ * 寝室共享账号池本地同步与来源区分清理引擎（v2）：
+ * - 遍历统一 `accounts` 池完成验密导入/原地刷新并维护寝室专属标签；
+ * - 强制校验解密手机号与服务端 `maskedPhone` 及 `phoneHash` 双重一致，防止跨槽位或恶意手机号替换；
+ * - 严格维护 `isFromDorm` 来源不变量：
+ *   - `isFromDorm == true`：仅由寝室首次导入的新账号，离群或退寝时自动删除账号及人脸缓存；
+ *   - `isFromDorm == false`：入寝前已手动扫码加过的本地账号，永不覆写为 `true`，离群或退寝时仅摘除寝室标签，完整保留原账号。
  */
 internal class DormAccountSyncEngine(
     private val context: Context,
     private val dataStore: DataStore<ChaoxingSignFakerDataStore>
 ) {
-    suspend fun syncRoommates(
+    suspend fun syncAccounts(
         dormId: String,
         dormName: String,
+        roomKey: ByteArray,
         myPhoneNumber: String,
-        activeMemberIds: Set<String>,
-        roommates: List<DormDecryptedRoommate>,
-        hasUnresolvedActiveMembers: Boolean = false
+        activeAccountIds: Set<String>,
+        decryptedAccounts: List<DormDecryptedAccount>,
+        hasUnresolvedActiveAccounts: Boolean = false
     ): DormSyncReport {
         val tagId = ensureManagedDormTag(dormName)
-        // 先完成手机号必填与脱敏尾号一致性校验，再将通过校验的手机号纳入在群集合，防止恶意室友阻断离群清理
-        val (verifiedRoommates, preCheckFailures) = partitionVerifiedRoommates(roommates, myPhoneNumber)
+        val (verifiedAccounts, preCheckFailures) = partitionVerifiedAccounts(
+            accounts = decryptedAccounts,
+            roomKey = roomKey,
+            dormId = dormId,
+            myPhoneNumber = myPhoneNumber
+        )
         preCheckFailures.forEach { failure ->
             DormDiagnosticLog.logSync(
-                message = "室友账号前置校验被拦截: ${failure.message}",
+                message = "寝室账号前置校验被拦截: ${failure.message}",
                 level = DiagnosticLevel.WARN,
                 dormId = dormId,
                 fields = mapOf(
-                    "targetMemberId" to failure.memberId,
+                    "accountId" to failure.accountId,
                     "maskedName" to DormDiagnosticLog.maskName(failure.displayName)
                 )
             )
         }
-        val currentDecryptedPhones = verifiedRoommates.mapTo(HashSet()) { it.payload.phoneNumber }
-        val effectiveHasUnresolved = hasUnresolvedActiveMembers || preCheckFailures.isNotEmpty()
+        val currentDecryptedPhones = verifiedAccounts.mapTo(HashSet()) { it.payload.phoneNumber.trim() }
+        val hasEffectiveUnresolved = hasUnresolvedActiveAccounts || preCheckFailures.isNotEmpty()
 
-        // 1) 精准清理已不在服务端成员列表中的离群成员账号（绝不误删在群但暂未解密的室友）
+        // 1) 按 accountId -> phone 映射精准清理已从账号池移除的槽位（来源区分：仅删 isFromDorm == true）
         var removedPhones = emptySet<String>()
         dataStore.updateData { current ->
-            val (updated, removed) = removeDepartedDormMembers(
+            val (updated, removed) = removeDepartedDormAccounts(
                 data = current,
                 dormId = dormId,
-                activeMemberIds = activeMemberIds,
+                activeAccountIds = activeAccountIds,
                 currentDecryptedPhones = currentDecryptedPhones,
-                hasUnresolvedActiveMembers = effectiveHasUnresolved
+                hasUnresolvedActiveAccounts = hasEffectiveUnresolved
             )
             removedPhones = removed
             updated
@@ -93,22 +100,23 @@ internal class DormAccountSyncEngine(
             ChaoxingFaceHelper.storedFaceRecognitionImages.invalidate()
         }
 
-        // 2) 顺序同步每个活跃室友账号并做原地去重，避免瞬间并发登录触发超星风控
+        // 2) 顺序同步每个活跃账号（跳过已最新条目，避免高频重登触发超星风控）
         var syncedCount = 0
         var newlyImportedCount = 0
         val failures = preCheckFailures.toMutableList()
-        val updatedPayloadVersions = LinkedHashMap<String, Long>()
-        val syncedMemberPhones = LinkedHashMap<String, String>()
+        val syncedAccountPhones = LinkedHashMap<String, String>()
         var hasPerformedNetworkLogin = false
         var hasModifiedFaceConfig = false
 
-        for (roommate in verifiedRoommates) {
-            val payload = roommate.payload
+        for (account in verifiedAccounts) {
+            val payload = account.payload
+            val phone = payload.phoneNumber.trim()
             val sanitizedFaceIds = ChaoxingFaceHelper.sanitizeFaceObjectIds(payload.faceObjectIds)
 
-            val memberOutcome = runCatching {
+            val outcome = runCatching {
                 val snapshot = dataStore.data.first()
-                val existing = snapshot.otherUsersList.firstOrNull { it.phoneNumber == payload.phoneNumber }
+                val existing = snapshot.otherUsersList.firstOrNull { it.phoneNumber.trim() == phone }
+                val isNewlyImported = existing == null
                 val isLocalSessionFresh = isExistingSessionUpToDate(
                     context = context,
                     snapshot = snapshot,
@@ -121,37 +129,28 @@ internal class DormAccountSyncEngine(
                     dataStore.updateData { current ->
                         markUserAsDormSynced(
                             data = current,
-                            phoneNumber = payload.phoneNumber,
+                            phoneNumber = phone,
                             dormId = dormId,
                             managedTagId = tagId,
-                            displayName = payload.userName.ifBlank { roommate.displayName },
+                            displayName = payload.userName.ifBlank { account.displayName },
                             allowedFaceObjectIds = sanitizedFaceIds,
+                            isNewlyImported = false,
                             isClearObsoleteSession = true
                         )
                     }
                     hasModifiedFaceConfig = true
                     syncedCount++
-                    updatedPayloadVersions[roommate.memberId] = roommate.payloadVersion
-                    syncedMemberPhones[roommate.memberId] = payload.phoneNumber
+                    syncedAccountPhones[account.accountId] = phone
                     return@runCatching
-                }
-
-                // 关键：仅对已归属当前寝室的本地记录在重登前裁剪旧人脸（腾出 MAX_FACE_IMAGES 配额），
-                // 绝不在验密前修改非寝室手动账号的人脸配置
-                if (existing != null && existing.isFromDorm && existing.dormId == dormId) {
-                    dataStore.updateData { current ->
-                        trimUnsharedFaceImagesInStore(current, payload.phoneNumber, sanitizedFaceIds)
-                    }
-                    hasModifiedFaceConfig = true
                 }
 
                 if (hasPerformedNetworkLogin) {
                     delay(250L)
                 }
                 val sharedEntity = ChaoxingOtherUserSharedEntity(
-                    phoneNumber = payload.phoneNumber,
+                    phoneNumber = phone,
                     encryptedPassword = payload.encryptedPassword,
-                    userName = payload.userName.ifBlank { roommate.displayName },
+                    userName = payload.userName.ifBlank { account.displayName },
                     faceObjectIds = sanitizedFaceIds,
                     deviceCode = payload.deviceCode,
                     uniqueId = payload.uniqueId,
@@ -163,72 +162,67 @@ internal class DormAccountSyncEngine(
                     if (throwable is CancellationException) throw throwable
                 }
 
-                val isOk = importResult.isSuccess ||
+                val isAlreadyExisted =
                     importResult.exceptionOrNull() is ChaoxingOtherUserHelper.AlreadyExistedOtherUserException
+                val isOk = importResult.isSuccess || isAlreadyExisted
 
                 if (isOk) {
                     hasPerformedNetworkLogin = true
-                    if (existing == null) newlyImportedCount++
+                    // 若并发期间该账号已由本地手动扫码写入（AlreadyExisted），绝不将其覆写为 isFromDorm = true
+                    val isEffectiveNewlyImported = isNewlyImported && !isAlreadyExisted
+                    if (isEffectiveNewlyImported) newlyImportedCount++
                     dataStore.updateData { current ->
                         markUserAsDormSynced(
                             data = current,
-                            phoneNumber = payload.phoneNumber,
+                            phoneNumber = phone,
                             dormId = dormId,
                             managedTagId = tagId,
-                            displayName = payload.userName.ifBlank { roommate.displayName },
+                            displayName = payload.userName.ifBlank { account.displayName },
                             allowedFaceObjectIds = sanitizedFaceIds,
+                            isNewlyImported = isEffectiveNewlyImported,
                             isClearObsoleteSession = true
                         )
                     }
                     hasModifiedFaceConfig = true
                     syncedCount++
-                    updatedPayloadVersions[roommate.memberId] = roommate.payloadVersion
-                    syncedMemberPhones[roommate.memberId] = payload.phoneNumber
+                    syncedAccountPhones[account.accountId] = phone
                 } else {
                     val failureErr = importResult.exceptionOrNull()
-                    val reason = failureErr?.message
-                        ?.takeIf { it.isNotBlank() }
-                        ?: "账号登录验证失败"
+                    val reason = failureErr?.message?.takeIf { it.isNotBlank() } ?: "账号登录验证失败"
                     DormDiagnosticLog.logSync(
                         message = "同步室友超星账号登录失败",
                         level = DiagnosticLevel.WARN,
                         dormId = dormId,
                         fields = mapOf(
-                            "targetMemberId" to roommate.memberId,
-                            "maskedName" to DormDiagnosticLog.maskName(roommate.displayName),
+                            "accountId" to account.accountId,
+                            "maskedName" to DormDiagnosticLog.maskName(account.displayName),
                             "exceptionType" to (failureErr?.javaClass?.simpleName ?: ""),
                             "reason" to DormDiagnosticLog.sanitizeDormErrorReason(reason)
                         )
                     )
-                    failures.add(
-                        DormMemberSyncFailure(
-                            memberId = roommate.memberId,
-                            displayName = roommate.displayName,
-                            message = reason
-                        )
-                    )
+                    failures.add(DormAccountSyncFailure(account.accountId, account.displayName, reason))
                 }
             }.onFailure { throwable ->
                 if (throwable is CancellationException) throw throwable
             }
 
-            memberOutcome.exceptionOrNull()?.let { unexpected ->
+            outcome.exceptionOrNull()?.let { unexpected ->
                 DormDiagnosticLog.logSync(
-                    message = "室友账号同步过程发生异常",
+                    message = "寝室账号同步过程发生异常",
                     level = DiagnosticLevel.WARN,
                     dormId = dormId,
                     fields = mapOf(
-                        "targetMemberId" to roommate.memberId,
-                        "maskedName" to DormDiagnosticLog.maskName(roommate.displayName),
+                        "accountId" to account.accountId,
+                        "maskedName" to DormDiagnosticLog.maskName(account.displayName),
                         "exceptionType" to unexpected.javaClass.simpleName,
                         "reason" to DormDiagnosticLog.sanitizeDormErrorReason(unexpected)
                     )
                 )
                 failures.add(
-                    DormMemberSyncFailure(
-                        memberId = roommate.memberId,
-                        displayName = roommate.displayName,
-                        message = unexpected.message?.takeIf { it.isNotBlank() } ?: "室友账号同步异常"
+                    DormAccountSyncFailure(
+                        accountId = account.accountId,
+                        displayName = account.displayName,
+                        message = unexpected.message?.takeIf { it.isNotBlank() } ?: "寝室账号同步异常"
                     )
                 )
             }
@@ -238,31 +232,19 @@ internal class DormAccountSyncEngine(
             ChaoxingFaceHelper.storedFaceRecognitionImages.invalidate()
         }
 
-        // 3) 持久化活跃成员映射与已同步版本号（保留暂未解密的在群成员映射，避免下次被误判）
+        // 3) 持久化 accountId -> phone 映射与最近同步时间戳
         dataStore.updateData { current ->
-            val mergedMemberPhones = LinkedHashMap<String, String>()
-            current.dormState.syncedMemberPhonesMap.forEach { (mid, phone) ->
-                if (mid in activeMemberIds && phone.isNotBlank()) {
-                    mergedMemberPhones[mid] = phone
+            val mergedPhones = LinkedHashMap<String, String>()
+            current.dormState.syncedAccountPhonesMap.forEach { (aid, phone) ->
+                if (aid in activeAccountIds && phone.isNotBlank()) {
+                    mergedPhones[aid] = phone
                 }
             }
-            mergedMemberPhones.putAll(syncedMemberPhones)
-
-            val mergedVersions = LinkedHashMap<String, Long>()
-            current.dormState.syncedMemberPayloadVersionsMap.forEach { (mid, ver) ->
-                if (mid in activeMemberIds) {
-                    mergedVersions[mid] = ver
-                }
-            }
-            mergedVersions.putAll(updatedPayloadVersions)
+            mergedPhones.putAll(syncedAccountPhones)
 
             val nextDormState = current.dormState.toBuilder()
-                .clearSyncedMemberPhones()
-                .putAllSyncedMemberPhones(mergedMemberPhones)
-                .clearSyncedPhoneNumbers()
-                .addAllSyncedPhoneNumbers(mergedMemberPhones.values.toSet().sorted())
-                .clearSyncedMemberPayloadVersions()
-                .putAllSyncedMemberPayloadVersions(mergedVersions)
+                .clearSyncedAccountPhones()
+                .putAllSyncedAccountPhones(mergedPhones)
                 .setLastSyncTimestamp(System.currentTimeMillis())
                 .build()
             current.toBuilder().setDormState(nextDormState).build()
@@ -272,35 +254,11 @@ internal class DormAccountSyncEngine(
             syncedCount = syncedCount,
             newlyImportedCount = newlyImportedCount,
             removedCount = removedPhones.size,
-            failedMembers = failures
+            failedAccounts = failures
         )
     }
 
-    /** 即使本机暂未解出当前版本寝室密钥，也按服务端成员名单精准清理已离群室友账号。 */
-    suspend fun removeDepartedMembersOnly(
-        dormId: String,
-        activeMemberIds: Set<String>
-    ): Int {
-        var removedPhones = emptySet<String>()
-        dataStore.updateData { current ->
-            val (updated, removed) = removeDepartedDormMembers(
-                data = current,
-                dormId = dormId,
-                activeMemberIds = activeMemberIds,
-                currentDecryptedPhones = emptySet(),
-                hasUnresolvedActiveMembers = true
-            )
-            removedPhones = removed
-            updated
-        }
-        removedPhones.forEach { ChaoxingHttpRequesterPool.invalidate(it) }
-        if (removedPhones.isNotEmpty()) {
-            ChaoxingFaceHelper.storedFaceRecognitionImages.invalidate()
-        }
-        return removedPhones.size
-    }
-
-    /** 退出寝室或被移出寝室后按选法 A 一刀切清理全部寝室成员账号与寝室标签。 */
+    /** 退出、被移出或解散寝室后按来源区分清理：删除 `isFromDorm == true`，保留原手动账号并仅摘除寝室标签。 */
     suspend fun cleanupAfterDormExit(dormId: String): Int {
         var removedPhones = emptySet<String>()
         dataStore.updateData { current ->
@@ -340,7 +298,7 @@ internal class DormAccountSyncEngine(
         if (!payload.uniqueId.isNullOrBlank() && existing.uniqueId != payload.uniqueId.trim()) return false
         if (!payload.deviceModel.isNullOrBlank() && existing.deviceModel != payload.deviceModel.trim()) return false
 
-        val localFaces = snapshot.faceRecognitionConfiguresMap[payload.phoneNumber]?.imagesList.orEmpty()
+        val localFaces = snapshot.faceRecognitionConfiguresMap[payload.phoneNumber.trim()]?.imagesList.orEmpty()
         return sanitizedFaceIds.all { objectId ->
             val hasRecord = localFaces.any { it.objectId == objectId }
             val file = ChaoxingFaceHelper.getFaceImageFile(context, objectId)
@@ -349,48 +307,38 @@ internal class DormAccountSyncEngine(
     }
 }
 
-/** 同步前前置校验室友手机号必填、不与本机主账号冲突且脱敏形态匹配服务端档案，拦截恶意替换与清理阻断。 */
-internal fun partitionVerifiedRoommates(
-    roommates: List<DormDecryptedRoommate>,
+/** 同步前双重校验：手机号必填、不与本机主账号冲突、脱敏形态与盲哈希 phoneHash 均匹配服务端记录。 */
+internal fun partitionVerifiedAccounts(
+    accounts: List<DormDecryptedAccount>,
+    roomKey: ByteArray,
+    dormId: String,
     myPhoneNumber: String
-): Pair<List<DormDecryptedRoommate>, List<DormMemberSyncFailure>> {
-    val verified = ArrayList<DormDecryptedRoommate>(roommates.size)
-    val failures = ArrayList<DormMemberSyncFailure>()
-    for (roommate in roommates) {
-        val phone = roommate.payload.phoneNumber.trim()
+): Pair<List<DormDecryptedAccount>, List<DormAccountSyncFailure>> {
+    val verified = ArrayList<DormDecryptedAccount>(accounts.size)
+    val failures = ArrayList<DormAccountSyncFailure>()
+    val myTrimmed = myPhoneNumber.trim()
+    for (account in accounts) {
+        val phone = account.payload.phoneNumber.trim()
         when {
-            phone.isEmpty() -> {
-                failures.add(
-                    DormMemberSyncFailure(
-                        memberId = roommate.memberId,
-                        displayName = roommate.displayName,
-                        message = "室友账号密文缺少手机号，已拦截同步"
-                    )
-                )
-            }
+            phone.isEmpty() -> failures.add(
+                DormAccountSyncFailure(account.accountId, account.displayName, "密文缺少手机号，已拦截同步")
+            )
 
-            myPhoneNumber.isNotBlank() && phone == myPhoneNumber -> {
-                failures.add(
-                    DormMemberSyncFailure(
-                        memberId = roommate.memberId,
-                        displayName = roommate.displayName,
-                        message = "室友账号手机号与本机主账号冲突，已拦截同步"
-                    )
-                )
-            }
+            myTrimmed.isNotEmpty() && phone == myTrimmed -> failures.add(
+                DormAccountSyncFailure(account.accountId, account.displayName, "账号手机号与本机主账号冲突，已拦截同步")
+            )
 
-            roommate.expectedMaskedPhone.isNotBlank() &&
-                DormCrypto.maskPhoneNumber(phone) != roommate.expectedMaskedPhone -> {
-                failures.add(
-                    DormMemberSyncFailure(
-                        memberId = roommate.memberId,
-                        displayName = roommate.displayName,
-                        message = "账号手机号与室友身份脱敏尾号不一致，已拦截同步"
-                    )
-                )
-            }
+            account.expectedMaskedPhone.isBlank() ||
+                DormCrypto.maskPhoneNumber(phone) != account.expectedMaskedPhone.trim() -> failures.add(
+                DormAccountSyncFailure(account.accountId, account.displayName, "明文手机号与脱敏尾号不一致或缺失，已拦截同步")
+            )
 
-            else -> verified.add(roommate)
+            account.expectedPhoneHash.isBlank() ||
+                DormCrypto.computePhoneHash(roomKey, dormId, phone) != account.expectedPhoneHash.trim().lowercase() -> failures.add(
+                DormAccountSyncFailure(account.accountId, account.displayName, "明文手机号与盲哈希不一致或缺失，已拦截同步")
+            )
+
+            else -> verified.add(account)
         }
     }
     return verified to failures
@@ -422,9 +370,7 @@ internal fun ensureDormTagInStore(
         val currentTag = data.tagsLibraryList[existingIndex]
         if (currentTag.name == expectedName) return data to existingId
         val updatedTag = currentTag.toBuilder().setName(expectedName).build()
-        val updated = data.toBuilder()
-            .setTagsLibrary(existingIndex, updatedTag)
-            .build()
+        val updated = data.toBuilder().setTagsLibrary(existingIndex, updatedTag).build()
         return updated to existingId
     }
 
@@ -445,7 +391,7 @@ internal fun ensureDormTagInStore(
     return updated to newId
 }
 
-/** 按最新允许共享的人脸清单裁剪本地指定室友的失效旧人脸配置（不触碰主账号配置）。 */
+/** 按最新允许共享的人脸清单裁剪本地寝室导入账号的失效旧人脸配置（不触碰主账号配置）。 */
 internal fun trimUnsharedFaceImagesInStore(
     data: ChaoxingSignFakerDataStore,
     phoneNumber: String,
@@ -469,7 +415,11 @@ internal fun trimUnsharedFaceImagesInStore(
     return builder.build()
 }
 
-/** 原地为已导入或去重合并后的室友打上寝室归属、防二次转发标记及寝室标签，并按最新共享清单裁剪人脸照片索引。 */
+/**
+ * 原地为已导入或去重合并后的室友关联寝室归属与标签：
+ * - 若为寝室首次新导入（[isNewlyImported] == true），标记 `isFromDorm = true` 并裁剪失效人脸；
+ * - 若为入寝前本地已存在的手动账号（`isFromDorm == false`），永不覆写 `isFromDorm`，仅关联 `dormId` 与寝室标签。
+ */
 internal fun markUserAsDormSynced(
     data: ChaoxingSignFakerDataStore,
     phoneNumber: String,
@@ -477,147 +427,161 @@ internal fun markUserAsDormSynced(
     managedTagId: Int,
     displayName: String,
     allowedFaceObjectIds: List<String>,
+    isNewlyImported: Boolean,
     isClearObsoleteSession: Boolean = false
 ): ChaoxingSignFakerDataStore {
-    val index = data.otherUsersList.indexOfFirst { it.phoneNumber == phoneNumber }
+    val normalizedPhone = phoneNumber.trim()
+    val index = data.otherUsersList.indexOfFirst { it.phoneNumber.trim() == normalizedPhone }
     if (index < 0) return data
     val currentUser = data.otherUsersList[index]
+    val nextIsFromDorm = if (isNewlyImported) true else currentUser.isFromDorm
     val nextTags = LinkedHashSet(currentUser.tagsList)
     if (managedTagId > 0) {
         nextTags.add(managedTagId)
     }
     val updatedUser = currentUser.toBuilder()
-        .setIsFromDorm(true)
+        .setIsFromDorm(nextIsFromDorm)
         .setDormId(dormId)
         .apply {
-            if (displayName.isNotBlank()) {
+            // 原手动添加室友保留用户自定义备注名，仅对寝室导入或空名称条目刷新展示名
+            if (displayName.isNotBlank() && (nextIsFromDorm || currentUser.name.isBlank())) {
                 setName(displayName)
             }
-            if (isClearObsoleteSession) {
-                setIsObsoleteSession(false)
-            }
+            if (isClearObsoleteSession) setIsObsoleteSession(false)
         }
         .clearTags()
         .addAllTags(nextTags)
         .build()
 
     val withUpdatedUser = data.toBuilder().setOtherUsers(index, updatedUser).build()
-    return trimUnsharedFaceImagesInStore(withUpdatedUser, phoneNumber, allowedFaceObjectIds)
+    return if (nextIsFromDorm) {
+        trimUnsharedFaceImagesInStore(withUpdatedUser, currentUser.phoneNumber, allowedFaceObjectIds)
+    } else {
+        withUpdatedUser
+    }
 }
 
 /**
- * 精准清理已离开或被移出寝室的成员账号：
- * - 优先使用 dormState.syncedMemberPhones（memberId -> phoneNumber）仅删除已不在 activeMemberIds 中的离群成员，
- *   彻底避免因单次解密失败或旧 keyVersion 暂未重传而误删仍在寝室中的室友。
- * - 若为旧版升级（syncedMemberPhones 为空），仅在所有在群成员均成功解密时按手机号兜底清理。
+ * 精准清理已从寝室账号池移除的成员/托管账号（按来源区分）：
+ * - `isFromDorm == true`：删除账号及人脸配置；
+ * - `isFromDorm == false`：完整保留原手动账号，仅摘除 `dormId` 与寝室托管标签。
  */
-internal fun removeDepartedDormMembers(
+internal fun removeDepartedDormAccounts(
     data: ChaoxingSignFakerDataStore,
     dormId: String,
-    activeMemberIds: Set<String>,
+    activeAccountIds: Set<String>,
     currentDecryptedPhones: Set<String> = emptySet(),
-    hasUnresolvedActiveMembers: Boolean = false
+    hasUnresolvedActiveAccounts: Boolean = false
 ): Pair<ChaoxingSignFakerDataStore, Set<String>> {
-    val memberPhonesMap = data.dormState.syncedMemberPhonesMap
-    val phonesToRemove = LinkedHashSet<String>()
-    val loginPhone = data.loginSession.phoneNumber
+    if (dormId.isBlank()) return data to emptySet()
+    val trackedMap = data.dormState.syncedAccountPhonesMap
+    val stillActiveTrackedPhones = trackedMap.entries
+        .filter { (aid, _) -> aid in activeAccountIds }
+        .mapTo(HashSet()) { it.value }
 
-    if (memberPhonesMap.isNotEmpty()) {
-        val stillActivePhones = LinkedHashSet<String>(currentDecryptedPhones)
-        memberPhonesMap.forEach { (mid, phone) ->
-            if (mid in activeMemberIds && phone.isNotBlank()) {
-                stillActivePhones.add(phone)
-            }
+    val departedPhones = LinkedHashSet<String>()
+    trackedMap.forEach { (aid, phone) ->
+        if (aid !in activeAccountIds && phone.isNotBlank() && phone !in stillActiveTrackedPhones && phone !in currentDecryptedPhones) {
+            departedPhones.add(phone)
         }
-        memberPhonesMap.forEach { (mid, phone) ->
-            if (mid !in activeMemberIds && phone.isNotBlank() && phone !in stillActivePhones && phone != loginPhone) {
-                phonesToRemove.add(phone)
-            }
-        }
-        // 当全部在群成员都已解析完成时，顺带回收历史上未记录 memberId 的孤儿寝室账号
-        if (!hasUnresolvedActiveMembers && dormId.isNotEmpty()) {
-            data.otherUsersList.forEach { user ->
-                if (user.dormId == dormId && user.phoneNumber !in stillActivePhones && user.phoneNumber != loginPhone) {
-                    phonesToRemove.add(user.phoneNumber)
-                }
-            }
-        }
-    } else if (!hasUnresolvedActiveMembers) {
-        val trackedPhones = data.dormState.syncedPhoneNumbersList.toSet()
+    }
+    if (!hasUnresolvedActiveAccounts) {
         data.otherUsersList.forEach { user ->
-            val isBelongingToDorm = user.phoneNumber in trackedPhones ||
-                (dormId.isNotEmpty() && user.dormId == dormId)
-            if (isBelongingToDorm && user.phoneNumber !in currentDecryptedPhones && user.phoneNumber != loginPhone) {
-                phonesToRemove.add(user.phoneNumber)
+            if (user.dormId == dormId && user.phoneNumber !in currentDecryptedPhones && user.phoneNumber !in stillActiveTrackedPhones) {
+                departedPhones.add(user.phoneNumber)
             }
         }
     }
+    if (departedPhones.isEmpty()) return data to emptySet()
 
-    val departedMemberIds = memberPhonesMap.keys.filter { it !in activeMemberIds }
-    if (phonesToRemove.isEmpty() && departedMemberIds.isEmpty()) {
-        return data to emptySet()
-    }
+    val managedTagId = data.dormState.managedTagId
+    val removedPhones = LinkedHashSet<String>()
+    val retainedUsers = ArrayList<ChaoxingOtherUserSession>(data.otherUsersCount)
+    var hasAnyUserChange = false
 
-    val retainedUsers = data.otherUsersList.filterNot { it.phoneNumber in phonesToRemove }
-    val dormBuilder = data.dormState.toBuilder()
-    departedMemberIds.forEach { mid ->
-        dormBuilder.removeSyncedMemberPhones(mid)
-        dormBuilder.removeSyncedMemberPayloadVersions(mid)
-    }
-    if (phonesToRemove.isNotEmpty()) {
-        val retainedPhones = data.dormState.syncedPhoneNumbersList.filterNot { it in phonesToRemove }
-        dormBuilder.clearSyncedPhoneNumbers().addAllSyncedPhoneNumbers(retainedPhones)
+    for (user in data.otherUsersList) {
+        if (user.phoneNumber !in departedPhones) {
+            retainedUsers.add(user)
+            continue
+        }
+        hasAnyUserChange = true
+        if (user.isFromDorm) {
+            removedPhones.add(user.phoneNumber)
+        } else {
+            val cleanedTags = if (managedTagId > 0) user.tagsList.filterNot { it == managedTagId } else user.tagsList
+            retainedUsers.add(
+                user.toBuilder()
+                    .setDormId("")
+                    .clearTags()
+                    .addAllTags(cleanedTags)
+                    .build()
+            )
+        }
     }
 
     val builder = data.toBuilder()
-        .clearOtherUsers()
-        .addAllOtherUsers(retainedUsers)
-        .setDormState(dormBuilder.build())
-    phonesToRemove.forEach { phone ->
-        if (phone != loginPhone) {
+    if (hasAnyUserChange) {
+        builder.clearOtherUsers().addAllOtherUsers(retainedUsers)
+    }
+    removedPhones.forEach { phone ->
+        if (phone != data.loginSession.phoneNumber) {
             builder.removeFaceRecognitionConfigures(phone)
         }
     }
-    return builder.build() to phonesToRemove
+
+    val nextPhonesMap = LinkedHashMap<String, String>()
+    trackedMap.forEach { (aid, phone) ->
+        if (aid in activeAccountIds && phone.isNotBlank()) {
+            nextPhonesMap[aid] = phone
+        }
+    }
+    builder.setDormState(
+        data.dormState.toBuilder()
+            .clearSyncedAccountPhones()
+            .putAllSyncedAccountPhones(nextPhonesMap)
+            .build()
+    )
+    return builder.build() to removedPhones
 }
 
 /**
- * 选法 A 退出全清：
- * 本人退出寝室或被移出寝室时，清除全部归属该寝室的代签成员（含入寝前曾手动添加过的同寝室友），
- * 移除寝室自动标签，并重置本地寝室状态（保留设备 E2EE 密钥身份以便日后重新加入）。
+ * 退出、被移出或解散寝室后的来源区分清理：
+ * - 删除所有 `isFromDorm == true` 且归属本寝室的账号及其人脸缓存；
+ * - 完整保留所有 `isFromDorm == false` 的原手动账号，仅摘除寝室标签并清空 `dormId`；
+ * - 删除寝室专属托管标签并复位本地 `dormState` 成员状态。
  */
 internal fun applyDormExitCleanup(
     data: ChaoxingSignFakerDataStore,
     dormId: String
 ): Pair<ChaoxingSignFakerDataStore, Set<String>> {
-    val targetDormId = dormId.ifBlank { data.dormState.dormId }
-    val trackedPhones = LinkedHashSet<String>(data.dormState.syncedPhoneNumbersList).apply {
-        addAll(data.dormState.syncedMemberPhonesMap.values)
-    }
     val managedTagId = data.dormState.managedTagId
-    val phonesToRemove = LinkedHashSet<String>()
+    val trackedPhones = data.dormState.syncedAccountPhonesMap.values.filter { it.isNotBlank() }.toSet()
+    val removedPhones = LinkedHashSet<String>()
+    val retainedUsers = ArrayList<ChaoxingOtherUserSession>(data.otherUsersCount)
 
-    data.otherUsersList.forEach { user ->
-        val isDormUser = user.phoneNumber in trackedPhones ||
-            user.isFromDorm ||
-            (targetDormId.isNotEmpty() && user.dormId == targetDormId)
-        if (isDormUser) {
-            phonesToRemove.add(user.phoneNumber)
+    for (user in data.otherUsersList) {
+        val isBelongingToDorm = (dormId.isNotBlank() && user.dormId == dormId) ||
+            user.phoneNumber in trackedPhones ||
+            (managedTagId > 0 && managedTagId in user.tagsList)
+
+        if (!isBelongingToDorm) {
+            retainedUsers.add(user)
+            continue
+        }
+
+        if (user.isFromDorm) {
+            removedPhones.add(user.phoneNumber)
+        } else {
+            val cleanedTags = if (managedTagId > 0) user.tagsList.filterNot { it == managedTagId } else user.tagsList
+            retainedUsers.add(
+                user.toBuilder()
+                    .setDormId("")
+                    .clearTags()
+                    .addAllTags(cleanedTags)
+                    .build()
+            )
         }
     }
-
-    val retainedUsers = data.otherUsersList
-        .filterNot { it.phoneNumber in phonesToRemove }
-        .map { user ->
-            if (managedTagId > 0 && managedTagId in user.tagsList) {
-                user.toBuilder()
-                    .clearTags()
-                    .addAllTags(user.tagsList.filterNot { it == managedTagId })
-                    .build()
-            } else {
-                user
-            }
-        }
 
     val retainedTags = if (managedTagId > 0) {
         data.tagsLibraryList.filterNot { it.id == managedTagId }
@@ -625,28 +589,33 @@ internal fun applyDormExitCleanup(
         data.tagsLibraryList
     }
 
-    val preservedIdentity = DormLocalState.newBuilder()
-        .setMemberId(data.dormState.memberId)
-        .setAuthSecret(data.dormState.authSecret)
-        .setEcPublicKeyB64(data.dormState.ecPublicKeyB64)
-        .setEcPrivateKeyB64(data.dormState.ecPrivateKeyB64)
-        .setIsAttachFacePhotos(data.dormState.isAttachFacePhotos)
-        .setIsFacePreferenceInitialized(data.dormState.isFacePreferenceInitialized)
-        .addAllSelectedFaceObjectIds(data.dormState.selectedFaceObjectIdsList)
-        .setMembershipStatus(DormRules.STATUS_NONE)
-        .build()
-
     val builder = data.toBuilder()
         .clearOtherUsers()
         .addAllOtherUsers(retainedUsers)
         .clearTagsLibrary()
         .addAllTagsLibrary(retainedTags)
-        .setDormState(preservedIdentity)
 
-    phonesToRemove.forEach { phone ->
+    removedPhones.forEach { phone ->
         if (phone != data.loginSession.phoneNumber) {
             builder.removeFaceRecognitionConfigures(phone)
         }
     }
-    return builder.build() to phonesToRemove
+
+    val nextDormState = data.dormState.toBuilder()
+        .setDormId("")
+        .setDormName("")
+        .setMembershipStatus(DormRules.STATUS_NONE)
+        .setRoomKeyB64("")
+        .setManagedTagId(0)
+        .setMembershipEpoch(0L)
+        .setPendingRequestId("")
+        .setMaxMembers(DormRules.DEFAULT_MAX_MEMBERS)
+        .setIsLocked(false)
+        .setRole("")
+        .setOwnerPhoneNumber("")
+        .setLastSyncedPayloadHash("")
+        .clearSyncedAccountPhones()
+        .build()
+
+    return builder.setDormState(nextDormState).build() to removedPhones
 }
