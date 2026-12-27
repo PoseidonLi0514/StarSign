@@ -45,11 +45,11 @@ message ChaoxingSignFakerDataStore{
 }
 
 message DormLocalState{
-  // v1 非对称密钥、建寝大厅与旧版本映射字段编号保留，避免反序列化旧 DataStore 冲突
-  reserved 3, 4, 8, 11, 18, 19, 24, 25, 26;
+  // v1 非对称密钥、建寝大厅与废弃映射字段编号保留，避免反序列化旧 DataStore 冲突
+  reserved 3, 4, 8, 11, 18, 19, 24, 25, 26, 29;
   reserved "ecPublicKeyB64", "ecPrivateKeyB64", "keyVersion", "syncedPhoneNumbers",
            "lobbyCode", "lobbyExpiresAtMs", "syncedMemberPayloadVersions",
-           "lastKeyVersionSynced", "syncedMemberPhones";
+           "lastKeyVersionSynced", "syncedMemberPhones", "syncedAccountVersions";
 
   string memberId = 1;
   string authSecret = 2;
@@ -70,7 +70,6 @@ message DormLocalState{
   string ownerPhoneNumber = 23;
   uint64 membershipEpoch = 27;
   map<string, string> syncedAccountPhones = 28;
-  map<string, uint64> syncedAccountVersions = 29;
 }
 
 message ChaoxingIMGroupClass{

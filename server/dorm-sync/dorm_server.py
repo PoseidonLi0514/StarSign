@@ -153,7 +153,6 @@ class DormHttpServer(ThreadingHTTPServer):
 
 class DormRequestHandler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
-    timeout = REQUEST_TIMEOUT_SEC
     server: DormHttpServer
 
     def setup(self) -> None:
@@ -419,18 +418,16 @@ class DormRequestHandler(BaseHTTPRequestHandler):
                         raise ApiError(400, "INVALID_PARAM", "ifEpoch 参数非法")
                     if_epoch = int(raw_epoch)
                 if_dorm_id = query["ifDormId"][0].strip() if query.get("ifDormId") else None
-                not_modified, payload, server_time_ms = store.get_my_state(
+                not_modified_epoch, state_dict, server_time_ms = store.get_my_state(
                     member_id,
                     auth_secret,
                     if_epoch=if_epoch,
                     if_dorm_id=if_dorm_id,
                 )
-                if not_modified:
-                    assert isinstance(payload, int)
-                    self._send_not_modified(payload, server_time_ms)
-                else:
-                    assert isinstance(payload, dict)
-                    self._send_json(200, payload)
+                if not_modified_epoch is not None:
+                    self._send_not_modified(not_modified_epoch, server_time_ms)
+                elif state_dict is not None:
+                    self._send_json(200, state_dict)
                 return
 
             # 3) POST /v2/dorms

@@ -80,7 +80,7 @@ internal class DormAccountSyncEngine(
             )
         }
         val currentDecryptedPhones = verifiedAccounts.mapTo(HashSet()) { it.payload.phoneNumber.trim() }
-        val effectiveHasUnresolved = hasUnresolvedActiveAccounts || preCheckFailures.isNotEmpty()
+        val hasEffectiveUnresolved = hasUnresolvedActiveAccounts || preCheckFailures.isNotEmpty()
 
         // 1) 按 accountId -> phone 映射精准清理已从账号池移除的槽位（来源区分：仅删 isFromDorm == true）
         var removedPhones = emptySet<String>()
@@ -90,7 +90,7 @@ internal class DormAccountSyncEngine(
                 dormId = dormId,
                 activeAccountIds = activeAccountIds,
                 currentDecryptedPhones = currentDecryptedPhones,
-                hasUnresolvedActiveAccounts = effectiveHasUnresolved
+                hasUnresolvedActiveAccounts = hasEffectiveUnresolved
             )
             removedPhones = removed
             updated
@@ -104,7 +104,6 @@ internal class DormAccountSyncEngine(
         var syncedCount = 0
         var newlyImportedCount = 0
         val failures = preCheckFailures.toMutableList()
-        val updatedVersions = LinkedHashMap<String, Long>()
         val syncedAccountPhones = LinkedHashMap<String, String>()
         var hasPerformedNetworkLogin = false
         var hasModifiedFaceConfig = false
@@ -141,7 +140,6 @@ internal class DormAccountSyncEngine(
                     }
                     hasModifiedFaceConfig = true
                     syncedCount++
-                    updatedVersions[account.accountId] = account.payloadVersion
                     syncedAccountPhones[account.accountId] = phone
                     return@runCatching
                 }
@@ -187,7 +185,6 @@ internal class DormAccountSyncEngine(
                     }
                     hasModifiedFaceConfig = true
                     syncedCount++
-                    updatedVersions[account.accountId] = account.payloadVersion
                     syncedAccountPhones[account.accountId] = phone
                 } else {
                     val failureErr = importResult.exceptionOrNull()
@@ -235,7 +232,7 @@ internal class DormAccountSyncEngine(
             ChaoxingFaceHelper.storedFaceRecognitionImages.invalidate()
         }
 
-        // 3) 持久化 accountId -> phone / payloadVersion 增量状态
+        // 3) 持久化 accountId -> phone 映射与最近同步时间戳
         dataStore.updateData { current ->
             val mergedPhones = LinkedHashMap<String, String>()
             current.dormState.syncedAccountPhonesMap.forEach { (aid, phone) ->
@@ -245,19 +242,9 @@ internal class DormAccountSyncEngine(
             }
             mergedPhones.putAll(syncedAccountPhones)
 
-            val mergedVersions = LinkedHashMap<String, Long>()
-            current.dormState.syncedAccountVersionsMap.forEach { (aid, ver) ->
-                if (aid in activeAccountIds) {
-                    mergedVersions[aid] = ver
-                }
-            }
-            mergedVersions.putAll(updatedVersions)
-
             val nextDormState = current.dormState.toBuilder()
                 .clearSyncedAccountPhones()
                 .putAllSyncedAccountPhones(mergedPhones)
-                .clearSyncedAccountVersions()
-                .putAllSyncedAccountVersions(mergedVersions)
                 .setLastSyncTimestamp(System.currentTimeMillis())
                 .build()
             current.toBuilder().setDormState(nextDormState).build()
@@ -548,18 +535,10 @@ internal fun removeDepartedDormAccounts(
             nextPhonesMap[aid] = phone
         }
     }
-    val nextVersionsMap = LinkedHashMap<String, Long>()
-    data.dormState.syncedAccountVersionsMap.forEach { (aid, ver) ->
-        if (aid in activeAccountIds) {
-            nextVersionsMap[aid] = ver
-        }
-    }
     builder.setDormState(
         data.dormState.toBuilder()
             .clearSyncedAccountPhones()
             .putAllSyncedAccountPhones(nextPhonesMap)
-            .clearSyncedAccountVersions()
-            .putAllSyncedAccountVersions(nextVersionsMap)
             .build()
     )
     return builder.build() to removedPhones
@@ -581,11 +560,11 @@ internal fun applyDormExitCleanup(
     val retainedUsers = ArrayList<ChaoxingOtherUserSession>(data.otherUsersCount)
 
     for (user in data.otherUsersList) {
-        val belongsToDorm = (dormId.isNotBlank() && user.dormId == dormId) ||
+        val isBelongingToDorm = (dormId.isNotBlank() && user.dormId == dormId) ||
             user.phoneNumber in trackedPhones ||
             (managedTagId > 0 && managedTagId in user.tagsList)
 
-        if (!belongsToDorm) {
+        if (!isBelongingToDorm) {
             retainedUsers.add(user)
             continue
         }
@@ -636,7 +615,6 @@ internal fun applyDormExitCleanup(
         .setOwnerPhoneNumber("")
         .setLastSyncedPayloadHash("")
         .clearSyncedAccountPhones()
-        .clearSyncedAccountVersions()
         .build()
 
     return builder.setDormState(nextDormState).build() to removedPhones

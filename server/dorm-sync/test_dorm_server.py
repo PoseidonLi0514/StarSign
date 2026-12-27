@@ -1104,6 +1104,179 @@ class DormServerV2Test(unittest.TestCase):
         )
         self.assertEqual(st_peer, 429)
 
+    # ====================== 9. P3 补齐：并发竞态、HTTP Framing、IDOR 负向矩阵与事件裁剪 ======================
+
+    def test_concurrent_joins_respect_max_members_and_max_uses(self) -> None:
+        from concurrent.futures import ThreadPoolExecutor
+
+        owner = self.new_member("cOwn")
+        dorm_id, room_key, _ = self.create_sample_dorm(owner, max_members=4)
+        _, inv, _ = self.request("POST", f"/v2/dorms/{dorm_id}/invites", member=owner, body={"maxUses": 3})
+        assert inv is not None
+        code = inv["inviteCode"]
+
+        applicants = [(self.new_member(f"cm{i}"), f"1392222000{i}", f"并发室友{i}") for i in range(6)]
+
+        def attempt(item: tuple[tuple[str, str], str, str]) -> int:
+            member, phone, name = item
+            st, _, _ = self.request(
+                "POST",
+                "/v2/dorms/invites/join",
+                member=member,
+                body={
+                    "dormId": dorm_id,
+                    "inviteCode": code,
+                    "account": make_encrypted_account(room_key, dorm_id, phone, name),
+                },
+            )
+            return st
+
+        with ThreadPoolExecutor(max_workers=6) as pool:
+            statuses = list(pool.map(attempt, applicants))
+
+        self.assertEqual(statuses.count(200), 3, statuses)
+        self.assertEqual(statuses.count(409), 3, statuses)
+        st, state, _ = self.request("GET", "/v2/me/state", member=owner)
+        self.assertEqual(st, 200)
+        assert state is not None
+        self.assertEqual(state["dorm"]["memberCount"], 4)
+        self.assertEqual(state["dorm"]["activeAccountCount"], 4)
+
+    def test_http_framing_idor_revoke_and_event_cap(self) -> None:
+        owner = self.new_member("fOwn")
+        mate = self.new_member("fMate")
+        outsider = self.new_member("fOut")
+        dorm_id, room_key, _ = self.create_sample_dorm(
+            owner,
+            max_members=6,
+            pre_imports=[("13899990001", "托管室友")],
+        )
+        _, inv, _ = self.request("POST", f"/v2/dorms/{dorm_id}/invites", member=owner, body={"maxUses": 4})
+        assert inv is not None
+        invite_id = inv["invite"]["inviteId"]
+        code = inv["inviteCode"]
+
+        # mate 加入，提交 1 条待审推荐
+        st, joined, _ = self.request(
+            "POST",
+            "/v2/dorms/invites/join",
+            member=mate,
+            body={
+                "dormId": dorm_id,
+                "inviteCode": code,
+                "account": make_encrypted_account(room_key, dorm_id, "13899990002", "普通室友"),
+            },
+        )
+        self.assertEqual(st, 200, joined)
+        assert joined is not None
+        unclaimed_id = next(a["accountId"] for a in joined["accounts"] if a["ownerMemberId"] is None)
+
+        st, nom_res, _ = self.request(
+            "POST",
+            f"/v2/dorms/{dorm_id}/nominations",
+            member=mate,
+            body={"accounts": [make_encrypted_account(room_key, dorm_id, "13899990003", "待审推荐")]},
+        )
+        self.assertEqual(st, 200, nom_res)
+        assert nom_res is not None
+        nom_id = nom_res["state"]["pendingNominations"][0]["accountId"]
+
+        # 群主不能通过 DELETE /accounts/{id} 删除待审推荐，应走推荐审批接口
+        st, _, _ = self.request("DELETE", f"/v2/dorms/{dorm_id}/accounts/{nom_id}", member=owner)
+        self.assertEqual(st, 400)
+
+        # 非群主 IDOR 负向矩阵
+        st, _, _ = self.request("DELETE", f"/v2/dorms/{dorm_id}/accounts/{unclaimed_id}", member=mate)
+        self.assertEqual(st, 403)
+        st, _, _ = self.request(
+            "POST",
+            f"/v2/dorms/{dorm_id}/nominations/{nom_id}/decide",
+            member=mate,
+            body={"decision": "APPROVE"},
+        )
+        self.assertEqual(st, 403)
+
+        # 生成审批邀请让 outsider 申请，验证非群主审批 403、他人跨用户取消 404，以及主动 revoke_invite 生效
+        _, app_inv, _ = self.request(
+            "POST", f"/v2/dorms/{dorm_id}/invites", member=owner, body={"requiresApproval": True}
+        )
+        assert app_inv is not None
+        st, req_state, _ = self.request(
+            "POST",
+            "/v2/dorms/invites/join",
+            member=outsider,
+            body={
+                "dormId": dorm_id,
+                "inviteCode": app_inv["inviteCode"],
+                "account": make_encrypted_account(room_key, dorm_id, "13899990004", "外部申请人"),
+            },
+        )
+        self.assertEqual(st, 200)
+        assert req_state is not None
+        req_id = req_state["pendingRequest"]["requestId"]
+
+        st, _, _ = self.request(
+            "POST", f"/v2/dorms/{dorm_id}/requests/{req_id}/decide", member=mate, body={"decision": "APPROVE"}
+        )
+        self.assertEqual(st, 403)
+        st, _, _ = self.request("POST", f"/v2/dorms/requests/{req_id}/cancel", member=mate)
+        self.assertEqual(st, 404)
+
+        # 手动作废邀请码成功路径
+        st, after_revoke, _ = self.request(
+            "DELETE", f"/v2/dorms/{dorm_id}/invites/{app_inv['invite']['inviteId']}", member=owner
+        )
+        self.assertEqual(st, 200)
+        assert after_revoke is not None
+        self.assertIsNone(after_revoke["activeInvite"])
+        st, _, _ = self.request(
+            "POST", "/v2/dorms/invites/preview", body={"dormId": dorm_id, "inviteCode": app_inv["inviteCode"]}
+        )
+        self.assertEqual(st, 404)
+
+        # 错误 X-Member-Secret 必须返回 401 AUTH_FAILED
+        st, err, _ = self.request("GET", "/v2/me/state", member=(owner[0], "wrong_secret_value_1234567890"))
+        self.assertEqual(st, 401)
+        assert err is not None
+        self.assertEqual(err["error"], "AUTH_FAILED")
+
+        # HTTP Framing 校验：GET 携带 body、非法 JSON、非对象 JSON、超长 body（413）与 Transfer-Encoding
+        def raw_http(method: str, path: str, raw_body: bytes, extra: dict[str, str] | None = None) -> int:
+            conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
+            try:
+                hdrs = {"X-App-Token": self.app_token, "X-Member-Id": owner[0], "X-Member-Secret": owner[1]}
+                if extra:
+                    hdrs.update(extra)
+                conn.request(method, path, body=raw_body, headers=hdrs)
+                resp = conn.getresponse()
+                resp.read()
+                return resp.status
+            finally:
+                conn.close()
+
+        self.assertEqual(raw_http("GET", "/v2/me/state", b"{}"), 400)
+        self.assertEqual(raw_http("POST", f"/v2/dorms/{dorm_id}/invites", b"not-json"), 400)
+        self.assertEqual(raw_http("POST", f"/v2/dorms/{dorm_id}/invites", b"[1,2,3]"), 400)
+        self.assertEqual(
+            raw_http("POST", f"/v2/dorms/{dorm_id}/invites", b"x", {"Content-Length": str(600 * 1024)}),
+            413,
+        )
+        self.assertIn(
+            raw_http("POST", f"/v2/dorms/{dorm_id}/invites", b"{}", {"Transfer-Encoding": "chunked"}),
+            (400, 501),
+        )
+
+        # 验证事件日志上限裁剪（每寝室最多 50 条）
+        with self.store._tx() as conn:
+            base_ts = now_ms()
+            for idx in range(60):
+                self.store._add_event_locked(conn, dorm_id, "TEST_EVT", "测试", f"事件 {idx}", base_ts + idx)
+        st, state_ev, _ = self.request("GET", "/v2/me/state", member=owner)
+        self.assertEqual(st, 200)
+        assert state_ev is not None
+        self.assertEqual(len(state_ev["events"]), 50)
+        self.assertEqual(invite_id, inv["invite"]["inviteId"])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -311,10 +311,12 @@ def clean_encrypted_account_input(raw: Any, field_prefix: str = "account") -> di
 
 
 def build_tls_context(cert_path: str, key_path: str) -> ssl.SSLContext:
-    """构建仅允许 TLS 1.2+ 且禁用压缩与弱套件的服务端 SSLContext。"""
+    """构建仅允许 TLS 1.2+ 且禁用压缩、重协商与弱套件的服务端 SSLContext。"""
     ssl_ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     ssl_ctx.minimum_version = ssl.TLSVersion.TLSv1_2
     ssl_ctx.options |= ssl.OP_NO_COMPRESSION
+    if hasattr(ssl, "OP_NO_RENEGOTIATION"):
+        ssl_ctx.options |= ssl.OP_NO_RENEGOTIATION
     ssl_ctx.set_ciphers(
         "ECDHE+AESGCM:ECDHE+CHACHA20:DHE+AESGCM:DHE+CHACHA20:!aNULL:!eNULL:!MD5:!DSS:!RC4:!3DES"
     )

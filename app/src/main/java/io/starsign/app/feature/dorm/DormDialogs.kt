@@ -52,6 +52,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -79,6 +80,64 @@ private fun DialogInlineErrorBanner(errorMessage: String?) {
             color = MaterialTheme.colorScheme.onErrorContainer,
             modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
         )
+    }
+}
+
+/** 复用的整数步进器行（人数上限 / 邀请次数上限）。 */
+@Composable
+private fun DormIntStepperRow(
+    label: String,
+    value: Int,
+    minValue: Int,
+    maxValue: Int,
+    isBusy: Boolean,
+    onValueChange: (Int) -> Unit
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Text(label, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            OutlinedButton(
+                onClick = { if (value > minValue) onValueChange(value - 1) },
+                enabled = !isBusy && value > minValue
+            ) { Text("-") }
+            OutlinedButton(
+                onClick = { if (value < maxValue) onValueChange(value + 1) },
+                enabled = !isBusy && value < maxValue
+            ) { Text("+") }
+        }
+    }
+}
+
+/** 复用的本地候选室友多选行（带无障碍 Checkbox 语义与过期凭据提示）。 */
+@Composable
+private fun CandidateRoommateCheckRow(
+    candidate: DormCandidateOtherUser,
+    isChecked: Boolean,
+    isEnabled: Boolean,
+    onToggle: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(enabled = isEnabled, role = Role.Checkbox, onClick = onToggle)
+            .padding(vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Checkbox(checked = isChecked, onCheckedChange = null, enabled = isEnabled)
+        Spacer(Modifier.width(6.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(candidate.displayName, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+            val obsoleteTip = if (candidate.isObsoleteSession) " · 凭据可能已过期" else ""
+            Text(
+                text = "${candidate.maskedPhone} · ${if (candidate.faceCount > 0) "${candidate.faceCount}张人脸" else "无人脸"}$obsoleteTip",
+                fontSize = 11.sp,
+                color = if (candidate.isObsoleteSession) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
     }
 }
 
@@ -124,30 +183,19 @@ internal fun CreateDormDialog(
                     modifier = Modifier.fillMaxWidth()
                 )
 
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Text("人数上限：$maxMembers 人", fontSize = 14.sp, fontWeight = FontWeight.Medium)
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        OutlinedButton(
-                            onClick = {
-                                if (maxMembers > DormRules.MIN_MAX_MEMBERS) {
-                                    maxMembers--
-                                    if (selectedPhones.size > maxMembers - 1) {
-                                        selectedPhones = selectedPhones.take(maxMembers - 1).toSet()
-                                    }
-                                }
-                            },
-                            enabled = !isBusy && maxMembers > DormRules.MIN_MAX_MEMBERS
-                        ) { Text("-") }
-                        OutlinedButton(
-                            onClick = { if (maxMembers < DormRules.MAX_MAX_MEMBERS) maxMembers++ },
-                            enabled = !isBusy && maxMembers < DormRules.MAX_MAX_MEMBERS
-                        ) { Text("+") }
+                DormIntStepperRow(
+                    label = "人数上限：$maxMembers 人",
+                    value = maxMembers,
+                    minValue = DormRules.MIN_MAX_MEMBERS,
+                    maxValue = DormRules.MAX_MAX_MEMBERS,
+                    isBusy = isBusy,
+                    onValueChange = { next ->
+                        maxMembers = next
+                        if (selectedPhones.size > next - 1) {
+                            selectedPhones = selectedPhones.take(next - 1).toSet()
+                        }
                     }
-                }
+                )
 
                 if (candidates.isNotEmpty()) {
                     Text(
@@ -164,35 +212,18 @@ internal fun CreateDormDialog(
                         key(candidate.phoneNumber) {
                             val isChecked = candidate.phoneNumber in selectedPhones
                             val canCheck = isChecked || selectedPhones.size < maxSelectable
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable(enabled = !isBusy && canCheck) {
-                                        selectedPhones = if (isChecked) {
-                                            selectedPhones - candidate.phoneNumber
-                                        } else {
-                                            selectedPhones + candidate.phoneNumber
-                                        }
+                            CandidateRoommateCheckRow(
+                                candidate = candidate,
+                                isChecked = isChecked,
+                                isEnabled = !isBusy && canCheck,
+                                onToggle = {
+                                    selectedPhones = if (isChecked) {
+                                        selectedPhones - candidate.phoneNumber
+                                    } else {
+                                        selectedPhones + candidate.phoneNumber
                                     }
-                                    .padding(vertical = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Checkbox(
-                                    checked = isChecked,
-                                    onCheckedChange = null,
-                                    enabled = !isBusy && canCheck
-                                )
-                                Spacer(Modifier.width(6.dp))
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(candidate.displayName, fontSize = 14.sp)
-                                    val obsoleteTip = if (candidate.isObsoleteSession) " · 凭据可能已过期" else ""
-                                    Text(
-                                        text = "${candidate.maskedPhone} · ${if (candidate.faceCount > 0) "${candidate.faceCount}张人脸" else "无人脸"}$obsoleteTip",
-                                        fontSize = 11.sp,
-                                        color = if (candidate.isObsoleteSession) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
                                 }
-                            }
+                            )
                         }
                     }
                 }
@@ -249,23 +280,14 @@ internal fun CreateInviteOptionsDialog(
                     }
                 }
 
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Text("可用次数上限：$maxUses 次", fontSize = 14.sp)
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        OutlinedButton(
-                            onClick = { if (maxUses > 1) maxUses-- },
-                            enabled = !isBusy && maxUses > 1
-                        ) { Text("-") }
-                        OutlinedButton(
-                            onClick = { if (maxUses < 20) maxUses++ },
-                            enabled = !isBusy && maxUses < 20
-                        ) { Text("+") }
-                    }
-                }
+                DormIntStepperRow(
+                    label = "可用次数上限：$maxUses 次",
+                    value = maxUses,
+                    minValue = 1,
+                    maxValue = 20,
+                    isBusy = isBusy,
+                    onValueChange = { maxUses = it }
+                )
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -608,31 +630,18 @@ internal fun SelectLocalRoommatesDialog(
                         key(candidate.phoneNumber) {
                             val isChecked = candidate.phoneNumber in selectedPhones
                             val canCheck = isChecked || selectedPhones.size < maxSelectable
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable(enabled = !isBusy && canCheck) {
-                                        selectedPhones = if (isChecked) {
-                                            selectedPhones - candidate.phoneNumber
-                                        } else {
-                                            selectedPhones + candidate.phoneNumber
-                                        }
+                            CandidateRoommateCheckRow(
+                                candidate = candidate,
+                                isChecked = isChecked,
+                                isEnabled = !isBusy && canCheck,
+                                onToggle = {
+                                    selectedPhones = if (isChecked) {
+                                        selectedPhones - candidate.phoneNumber
+                                    } else {
+                                        selectedPhones + candidate.phoneNumber
                                     }
-                                    .padding(vertical = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Checkbox(checked = isChecked, onCheckedChange = null, enabled = !isBusy && canCheck)
-                                Spacer(Modifier.width(6.dp))
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(candidate.displayName, fontSize = 14.sp, fontWeight = FontWeight.Medium)
-                                    val obsoleteTip = if (candidate.isObsoleteSession) " · 凭据可能已过期" else ""
-                                    Text(
-                                        text = "${candidate.maskedPhone} · ${if (candidate.faceCount > 0) "${candidate.faceCount}张人脸" else "无人脸"}$obsoleteTip",
-                                        fontSize = 11.sp,
-                                        color = if (candidate.isObsoleteSession) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
                                 }
-                            }
+                            )
                         }
                     }
                 }
@@ -682,23 +691,14 @@ internal fun EditDormSettingsDialog(
                     enabled = !isBusy,
                     modifier = Modifier.fillMaxWidth()
                 )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Text("人数上限：$maxMembers 人", fontSize = 14.sp)
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        OutlinedButton(
-                            onClick = { if (maxMembers > minBound) maxMembers-- },
-                            enabled = !isBusy && maxMembers > minBound
-                        ) { Text("-") }
-                        OutlinedButton(
-                            onClick = { if (maxMembers < DormRules.MAX_MAX_MEMBERS) maxMembers++ },
-                            enabled = !isBusy && maxMembers < DormRules.MAX_MAX_MEMBERS
-                        ) { Text("+") }
-                    }
-                }
+                DormIntStepperRow(
+                    label = "人数上限：$maxMembers 人",
+                    value = maxMembers,
+                    minValue = minBound,
+                    maxValue = DormRules.MAX_MAX_MEMBERS,
+                    isBusy = isBusy,
+                    onValueChange = { maxMembers = it }
+                )
             }
         },
         confirmButton = {
@@ -746,7 +746,7 @@ internal fun TransferOwnerDialog(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clickable(enabled = !isBusy) { selectedId = member.memberId }
+                                .clickable(enabled = !isBusy, role = Role.RadioButton) { selectedId = member.memberId }
                                 .padding(vertical = 4.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {

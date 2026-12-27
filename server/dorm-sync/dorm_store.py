@@ -83,7 +83,7 @@ class DormStore:
             str(db_path),
             check_same_thread=False,
             isolation_level=None,
-            timeout=10.0,
+            timeout=5.0,
         )
         self._conn.row_factory = sqlite3.Row
         try:
@@ -125,7 +125,6 @@ class DormStore:
             self._conn.execute("PRAGMA journal_mode = WAL")
             self._conn.execute("PRAGMA synchronous = NORMAL")
             self._conn.execute("PRAGMA busy_timeout = 5000")
-            self._conn.execute("PRAGMA foreign_keys = ON")
 
             existing_tables = [
                 row[0]
@@ -665,6 +664,30 @@ class DormStore:
         if active_count + 1 > int(dorm["max_members"]):
             raise ApiError(409, "DORM_FULL", "寝室活跃账号名额已满，请联系群主调高人数上限或清理未认领账号")
 
+        account_id = self._insert_account_locked(
+            conn,
+            dorm_id=dorm_id,
+            account_in=account_in,
+            owner_member_id=member_id,
+            source_type="SELF",
+            uploaded_by_member_id=member_id,
+            status="ACTIVE",
+            now=now,
+        )
+        return account_id, False
+
+    def _insert_account_locked(
+        self,
+        conn: sqlite3.Connection,
+        *,
+        dorm_id: str,
+        account_in: dict[str, Any],
+        owner_member_id: str | None,
+        source_type: str,
+        uploaded_by_member_id: str,
+        status: str,
+        now: int,
+    ) -> str:
         account_id = f"acc_{secrets.token_hex(10)}"
         conn.execute(
             """
@@ -673,14 +696,16 @@ class DormStore:
                 uploaded_by_member_id, status, display_name, masked_phone,
                 has_face_photos, iv_b64, ciphertext_b64, payload_version,
                 created_at_ms, updated_at_ms
-            ) VALUES (?, ?, ?, ?, 'SELF', ?, 'ACTIVE', ?, ?, ?, ?, ?, 1, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
             """,
             (
                 account_id,
                 dorm_id,
-                phone_hash,
-                member_id,
-                member_id,
+                account_in["phone_hash"],
+                owner_member_id,
+                source_type,
+                uploaded_by_member_id,
+                status,
                 account_in["display_name"],
                 account_in["masked_phone"],
                 account_in["has_face_photos"],
@@ -690,7 +715,60 @@ class DormStore:
                 now,
             ),
         )
-        return account_id, False
+        return account_id
+
+    def _remove_member_records_locked(
+        self, conn: sqlite3.Connection, dorm_id: str, member_id: str
+    ) -> None:
+        conn.execute("DELETE FROM dorm_members WHERE dorm_id = ? AND member_id = ?", (dorm_id, member_id))
+        conn.execute("DELETE FROM dorm_accounts WHERE dorm_id = ? AND owner_member_id = ?", (dorm_id, member_id))
+        conn.execute(
+            """
+            DELETE FROM dorm_accounts
+            WHERE dorm_id = ? AND status = 'PENDING_NOMINATION' AND uploaded_by_member_id = ?
+            """,
+            (dorm_id, member_id),
+        )
+
+    def _ensure_dorm_join_slot_locked(
+        self, conn: sqlite3.Connection, dorm: sqlite3.Row, phone_hash: str
+    ) -> None:
+        cid = dorm["dorm_id"]
+        member_count, active_account_count = self._count_dorm_occupancy_locked(conn, cid)
+        max_members = int(dorm["max_members"])
+        if member_count >= max_members:
+            raise ApiError(409, "DORM_FULL", "该寝室成员人数已满")
+        existing_acc = conn.execute(
+            "SELECT owner_member_id, status FROM dorm_accounts WHERE dorm_id = ? AND phone_hash = ?",
+            (cid, phone_hash),
+        ).fetchone()
+        if existing_acc is not None and existing_acc["owner_member_id"] is not None:
+            raise ApiError(409, "PHONE_ALREADY_CLAIMED", "该手机号已由寝室其他成员认领")
+        will_reuse_active_slot = existing_acc is not None and existing_acc["status"] == "ACTIVE"
+        if not will_reuse_active_slot and active_account_count + 1 > max_members:
+            raise ApiError(409, "DORM_FULL", "寝室活跃账号名额已满，请联系群主调高人数上限或清理未认领账号")
+
+    @staticmethod
+    def _empty_state_dict(
+        now: int,
+        *,
+        status: str = "NONE",
+        pending_request: dict[str, Any] | None = None,
+        recent_notice: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        return {
+            "status": status,
+            "serverTimeMs": now,
+            "dorm": None,
+            "members": [],
+            "accounts": [],
+            "pendingJoinRequests": [],
+            "pendingNominations": [],
+            "pendingRequest": pending_request,
+            "activeInvite": None,
+            "events": [],
+            "recentNotice": recent_notice,
+        }
 
     def _dissolve_dorm_locked(self, conn: sqlite3.Connection, dorm_id: str) -> None:
         conn.execute("DELETE FROM dorm_events WHERE dorm_id = ?", (dorm_id,))
@@ -732,19 +810,13 @@ class DormStore:
             "createdAtMs": int(invite["created_at_ms"]),
         }
 
-    def _build_state_locked(
+    def _build_state_dict_locked(
         self,
         conn: sqlite3.Connection,
         member_id: str,
         now: int,
-        *,
-        if_epoch: int | None = None,
-        if_dorm_id: str | None = None,
-    ) -> tuple[bool, dict[str, Any] | int]:
-        """
-        构建 GET /v2/me/state 快照。
-        返回 (is_not_modified, epoch_or_state_dict)。
-        """
+    ) -> dict[str, Any]:
+        """构建完整 GET /v2/me/state 快照字典（供所有变更接口与全量查询复用）。"""
         self._cleanup_global_if_needed_locked(conn, now)
 
         membership = conn.execute(
@@ -760,14 +832,6 @@ class DormStore:
                 conn.execute("DELETE FROM dorm_members WHERE member_id = ?", (member_id,))
             else:
                 epoch = int(dorm["membership_epoch"])
-                if (
-                    if_epoch is not None
-                    and if_dorm_id is not None
-                    and if_dorm_id == dorm_id
-                    and epoch == if_epoch
-                ):
-                    return True, epoch
-
                 is_owner = membership["role"] == "OWNER"
                 member_rows = conn.execute(
                     """
@@ -913,7 +977,7 @@ class DormStore:
                     for row in event_rows
                 ]
 
-                return False, {
+                return {
                     "status": "ACTIVE",
                     "serverTimeMs": now,
                     "dorm": {
@@ -965,15 +1029,10 @@ class DormStore:
                 if pending_row["joined_dorm_name"] is not None:
                     self._bump_epoch_locked(conn, pending_row["dorm_id"], now)
             else:
-                return False, {
-                    "status": "PENDING",
-                    "serverTimeMs": now,
-                    "dorm": None,
-                    "members": [],
-                    "accounts": [],
-                    "pendingJoinRequests": [],
-                    "pendingNominations": [],
-                    "pendingRequest": {
+                return self._empty_state_dict(
+                    now,
+                    status="PENDING",
+                    pending_request={
                         "requestId": pending_row["request_id"],
                         "dormId": pending_row["dorm_id"],
                         "dormName": pending_row["joined_dorm_name"],
@@ -981,10 +1040,7 @@ class DormStore:
                         "expiresAtMs": int(pending_row["expires_at_ms"]),
                         "createdAtMs": int(pending_row["created_at_ms"]),
                     },
-                    "activeInvite": None,
-                    "events": [],
-                    "recentNotice": None,
-                }
+                )
 
         # NONE 状态：查询一条尚未消费的拒绝/过期通知
         notice_row = conn.execute(
@@ -1020,19 +1076,7 @@ class DormStore:
                 "createdAtMs": int(notice_row["resolved_at_ms"] or notice_row["created_at_ms"]),
             }
 
-        return False, {
-            "status": "NONE",
-            "serverTimeMs": now,
-            "dorm": None,
-            "members": [],
-            "accounts": [],
-            "pendingJoinRequests": [],
-            "pendingNominations": [],
-            "pendingRequest": None,
-            "activeInvite": None,
-            "events": [],
-            "recentNotice": recent_notice,
-        }
+        return self._empty_state_dict(now, status="NONE", recent_notice=recent_notice)
 
     # ====================== 公开业务接口 ======================
 
@@ -1057,8 +1101,7 @@ class DormStore:
                 on_new_registration=on_new_registration,
                 now=now,
             )
-            _, state = self._build_state_locked(conn, identity["member_id"], now)
-            assert isinstance(state, dict)
+            state = self._build_state_dict_locked(conn, identity["member_id"], now)
             return state
 
     def get_my_state(
@@ -1068,7 +1111,7 @@ class DormStore:
         *,
         if_epoch: int | None = None,
         if_dorm_id: str | None = None,
-    ) -> tuple[bool, dict[str, Any] | int, int]:
+    ) -> tuple[int | None, dict[str, Any] | None, int]:
         now = now_ms()
         # 稳态 304 只读快速路径：不触发 BEGIN IMMEDIATE 写盘事务，仅在 epoch 一致且无待过期项时短路返回
         if if_epoch is not None and if_dorm_id:
@@ -1116,18 +1159,26 @@ class DormStore:
                                 is not None
                             )
                             if not has_due_expiration:
-                                return True, if_epoch, now
+                                return if_epoch, None, now
 
         with self._tx() as conn:
             identity = self._auth_locked(conn, raw_member_id, raw_auth_secret, allow_register=False, now=now)
-            not_modified, payload = self._build_state_locked(
-                conn,
-                identity["member_id"],
-                now,
-                if_epoch=if_epoch,
-                if_dorm_id=if_dorm_id,
-            )
-            return not_modified, payload, now
+            member_id = identity["member_id"]
+            if if_epoch is not None and if_dorm_id:
+                self._cleanup_global_if_needed_locked(conn, now)
+                membership = conn.execute(
+                    "SELECT dorm_id FROM dorm_members WHERE member_id = ?",
+                    (member_id,),
+                ).fetchone()
+                if membership is not None and membership["dorm_id"] == if_dorm_id:
+                    self._cleanup_dorm_expirations_locked(conn, if_dorm_id, now)
+                    dorm = conn.execute(
+                        "SELECT membership_epoch FROM dorms WHERE dorm_id = ?",
+                        (if_dorm_id,),
+                    ).fetchone()
+                    if dorm is not None and int(dorm["membership_epoch"]) == if_epoch:
+                        return if_epoch, None, now
+            return None, self._build_state_dict_locked(conn, member_id, now), now
 
     def create_dorm(
         self,
@@ -1215,56 +1266,26 @@ class DormStore:
                 (dorm_id, member_id, identity["display_name"], identity["masked_phone"], now),
             )
 
-            self_acc_id = f"acc_{secrets.token_hex(10)}"
-            conn.execute(
-                """
-                INSERT INTO dorm_accounts (
-                    account_id, dorm_id, phone_hash, owner_member_id, source_type,
-                    uploaded_by_member_id, status, display_name, masked_phone,
-                    has_face_photos, iv_b64, ciphertext_b64, payload_version,
-                    created_at_ms, updated_at_ms
-                ) VALUES (?, ?, ?, ?, 'SELF', ?, 'ACTIVE', ?, ?, ?, ?, ?, 1, ?, ?)
-                """,
-                (
-                    self_acc_id,
-                    dorm_id,
-                    self_account["phone_hash"],
-                    member_id,
-                    member_id,
-                    self_account["display_name"],
-                    self_account["masked_phone"],
-                    self_account["has_face_photos"],
-                    self_account["iv_b64"],
-                    self_account["ciphertext_b64"],
-                    now,
-                    now,
-                ),
+            self._insert_account_locked(
+                conn,
+                dorm_id=dorm_id,
+                account_in=self_account,
+                owner_member_id=member_id,
+                source_type="SELF",
+                uploaded_by_member_id=member_id,
+                status="ACTIVE",
+                now=now,
             )
-
             for pre_acc in pre_imports_list:
-                acc_id = f"acc_{secrets.token_hex(10)}"
-                conn.execute(
-                    """
-                    INSERT INTO dorm_accounts (
-                        account_id, dorm_id, phone_hash, owner_member_id, source_type,
-                        uploaded_by_member_id, status, display_name, masked_phone,
-                        has_face_photos, iv_b64, ciphertext_b64, payload_version,
-                        created_at_ms, updated_at_ms
-                    ) VALUES (?, ?, ?, NULL, 'PREIMPORTED', ?, 'ACTIVE', ?, ?, ?, ?, ?, 1, ?, ?)
-                    """,
-                    (
-                        acc_id,
-                        dorm_id,
-                        pre_acc["phone_hash"],
-                        member_id,
-                        pre_acc["display_name"],
-                        pre_acc["masked_phone"],
-                        pre_acc["has_face_photos"],
-                        pre_acc["iv_b64"],
-                        pre_acc["ciphertext_b64"],
-                        now,
-                        now,
-                    ),
+                self._insert_account_locked(
+                    conn,
+                    dorm_id=dorm_id,
+                    account_in=pre_acc,
+                    owner_member_id=None,
+                    source_type="PREIMPORTED",
+                    uploaded_by_member_id=member_id,
+                    status="ACTIVE",
+                    now=now,
                 )
 
             extra_tip = f"并预导入了 {len(pre_imports_list)} 位室友" if pre_imports_list else ""
@@ -1276,8 +1297,7 @@ class DormStore:
                 f"{identity['display_name']} 创建了寝室「{dorm_name}」{extra_tip}",
                 now,
             )
-            _, state = self._build_state_locked(conn, member_id, now)
-            assert isinstance(state, dict)
+            state = self._build_state_dict_locked(conn, member_id, now)
             return state
 
     def update_settings(
@@ -1352,8 +1372,7 @@ class DormStore:
                     now,
                 )
 
-            _, state = self._build_state_locked(conn, identity["member_id"], now)
-            assert isinstance(state, dict)
+            state = self._build_state_dict_locked(conn, identity["member_id"], now)
             return state
 
     def leave_dorm(self, raw_member_id: Any, raw_auth_secret: Any, dorm_id: str) -> dict[str, Any]:
@@ -1364,15 +1383,7 @@ class DormStore:
             cid = dorm["dorm_id"]
             member_id = identity["member_id"]
 
-            conn.execute("DELETE FROM dorm_members WHERE dorm_id = ? AND member_id = ?", (cid, member_id))
-            conn.execute("DELETE FROM dorm_accounts WHERE dorm_id = ? AND owner_member_id = ?", (cid, member_id))
-            conn.execute(
-                """
-                DELETE FROM dorm_accounts
-                WHERE dorm_id = ? AND status = 'PENDING_NOMINATION' AND uploaded_by_member_id = ?
-                """,
-                (cid, member_id),
-            )
+            self._remove_member_records_locked(conn, cid, member_id)
 
             next_owner = conn.execute(
                 """
@@ -1416,8 +1427,7 @@ class DormStore:
                     )
                 self._bump_epoch_locked(conn, cid, now)
 
-            _, state = self._build_state_locked(conn, member_id, now)
-            assert isinstance(state, dict)
+            state = self._build_state_dict_locked(conn, member_id, now)
             return state
 
     def dissolve_dorm(self, raw_member_id: Any, raw_auth_secret: Any, dorm_id: str) -> dict[str, Any]:
@@ -1426,8 +1436,7 @@ class DormStore:
             identity = self._auth_locked(conn, raw_member_id, raw_auth_secret, allow_register=False, now=now)
             dorm, _ = self._require_member_locked(conn, dorm_id, identity["member_id"], require_owner=True)
             self._dissolve_dorm_locked(conn, dorm["dorm_id"])
-            _, state = self._build_state_locked(conn, identity["member_id"], now)
-            assert isinstance(state, dict)
+            state = self._build_state_dict_locked(conn, identity["member_id"], now)
             return state
 
     def transfer_owner(
@@ -1469,8 +1478,7 @@ class DormStore:
                 f"{identity['display_name']} 将群主转让给了 {target['display_name']}",
                 now,
             )
-            _, state = self._build_state_locked(conn, identity["member_id"], now)
-            assert isinstance(state, dict)
+            state = self._build_state_dict_locked(conn, identity["member_id"], now)
             return state
 
     def kick_member(
@@ -1491,15 +1499,7 @@ class DormStore:
                 raise ApiError(404, "MEMBER_NOT_FOUND", "目标成员不在本寝室中")
 
             cid = dorm["dorm_id"]
-            conn.execute("DELETE FROM dorm_members WHERE dorm_id = ? AND member_id = ?", (cid, target_id))
-            conn.execute("DELETE FROM dorm_accounts WHERE dorm_id = ? AND owner_member_id = ?", (cid, target_id))
-            conn.execute(
-                """
-                DELETE FROM dorm_accounts
-                WHERE dorm_id = ? AND status = 'PENDING_NOMINATION' AND uploaded_by_member_id = ?
-                """,
-                (cid, target_id),
-            )
+            self._remove_member_records_locked(conn, cid, target_id)
             # 移出成员时自动作废当前有效邀请码，防止被踢成员凭原链接直接重进
             conn.execute("UPDATE invites SET is_revoked = 1 WHERE dorm_id = ? AND is_revoked = 0", (cid,))
             self._bump_epoch_locked(conn, cid, now)
@@ -1511,8 +1511,7 @@ class DormStore:
                 f"群主 {identity['display_name']} 移出了成员 {target['display_name']}",
                 now,
             )
-            _, state = self._build_state_locked(conn, identity["member_id"], now)
-            assert isinstance(state, dict)
+            state = self._build_state_dict_locked(conn, identity["member_id"], now)
             return state
 
     def upsert_self_account(
@@ -1548,8 +1547,7 @@ class DormStore:
                     f"{identity['display_name']} 自动认领并接管了托管账号",
                     now,
                 )
-            _, state = self._build_state_locked(conn, identity["member_id"], now)
-            assert isinstance(state, dict)
+            state = self._build_state_dict_locked(conn, identity["member_id"], now)
             return state
 
     def preimport_accounts(
@@ -1635,29 +1633,15 @@ class DormStore:
                     _, active_count = self._count_dorm_occupancy_locked(conn, cid)
                     if active_count + 1 > max_members:
                         raise ApiError(409, "DORM_FULL", f"寝室活跃账号名额已满（上限 {max_members}）")
-                    acc_id = f"acc_{secrets.token_hex(10)}"
-                    conn.execute(
-                        """
-                        INSERT INTO dorm_accounts (
-                            account_id, dorm_id, phone_hash, owner_member_id, source_type,
-                            uploaded_by_member_id, status, display_name, masked_phone,
-                            has_face_photos, iv_b64, ciphertext_b64, payload_version,
-                            created_at_ms, updated_at_ms
-                        ) VALUES (?, ?, ?, NULL, 'PREIMPORTED', ?, 'ACTIVE', ?, ?, ?, ?, ?, 1, ?, ?)
-                        """,
-                        (
-                            acc_id,
-                            cid,
-                            phone_hash,
-                            identity["member_id"],
-                            item["display_name"],
-                            item["masked_phone"],
-                            item["has_face_photos"],
-                            item["iv_b64"],
-                            item["ciphertext_b64"],
-                            now,
-                            now,
-                        ),
+                    self._insert_account_locked(
+                        conn,
+                        dorm_id=cid,
+                        account_in=item,
+                        owner_member_id=None,
+                        source_type="PREIMPORTED",
+                        uploaded_by_member_id=identity["member_id"],
+                        status="ACTIVE",
+                        now=now,
                     )
                     imported_count += 1
 
@@ -1677,8 +1661,7 @@ class DormStore:
                     now,
                 )
 
-            _, state = self._build_state_locked(conn, identity["member_id"], now)
-            assert isinstance(state, dict)
+            state = self._build_state_dict_locked(conn, identity["member_id"], now)
             return {
                 "importedCount": imported_count,
                 "updatedCount": updated_count,
@@ -1715,8 +1698,7 @@ class DormStore:
                 f"群主移除了未认领的托管账号 {account['display_name']}（{account['masked_phone']}）",
                 now,
             )
-            _, state = self._build_state_locked(conn, identity["member_id"], now)
-            assert isinstance(state, dict)
+            state = self._build_state_dict_locked(conn, identity["member_id"], now)
             return state
 
     def create_nominations(
@@ -1784,29 +1766,15 @@ class DormStore:
                 if pending_nom_count + submitted_count >= self.max_pending_per_dorm:
                     raise ApiError(409, "PENDING_LIMIT_REACHED", "待审批推荐导入数量已达上限，请等待群主处理")
 
-                acc_id = f"acc_{secrets.token_hex(10)}"
-                conn.execute(
-                    """
-                    INSERT INTO dorm_accounts (
-                        account_id, dorm_id, phone_hash, owner_member_id, source_type,
-                        uploaded_by_member_id, status, display_name, masked_phone,
-                        has_face_photos, iv_b64, ciphertext_b64, payload_version,
-                        created_at_ms, updated_at_ms
-                    ) VALUES (?, ?, ?, NULL, 'NOMINATED', ?, 'PENDING_NOMINATION', ?, ?, ?, ?, ?, 1, ?, ?)
-                    """,
-                    (
-                        acc_id,
-                        cid,
-                        phone_hash,
-                        identity["member_id"],
-                        item["display_name"],
-                        item["masked_phone"],
-                        item["has_face_photos"],
-                        item["iv_b64"],
-                        item["ciphertext_b64"],
-                        now,
-                        now,
-                    ),
+                self._insert_account_locked(
+                    conn,
+                    dorm_id=cid,
+                    account_in=item,
+                    owner_member_id=None,
+                    source_type="NOMINATED",
+                    uploaded_by_member_id=identity["member_id"],
+                    status="PENDING_NOMINATION",
+                    now=now,
                 )
                 submitted_count += 1
 
@@ -1821,8 +1789,7 @@ class DormStore:
                     now,
                 )
 
-            _, state = self._build_state_locked(conn, identity["member_id"], now)
-            assert isinstance(state, dict)
+            state = self._build_state_dict_locked(conn, identity["member_id"], now)
             return {
                 "submittedCount": submitted_count,
                 "skippedCount": skipped_count,
@@ -1887,8 +1854,7 @@ class DormStore:
                 )
 
             self._bump_epoch_locked(conn, cid, now)
-            _, state = self._build_state_locked(conn, identity["member_id"], now)
-            assert isinstance(state, dict)
+            state = self._build_state_dict_locked(conn, identity["member_id"], now)
             return state
 
     def create_invite(
@@ -1964,8 +1930,7 @@ class DormStore:
             )
 
             invite_row = conn.execute("SELECT * FROM invites WHERE invite_id = ?", (invite_id,)).fetchone()
-            _, state = self._build_state_locked(conn, identity["member_id"], now)
-            assert isinstance(state, dict)
+            state = self._build_state_dict_locked(conn, identity["member_id"], now)
             return {
                 "inviteCode": invite_code,
                 "invite": self._serialize_invite_locked(invite_row),
@@ -1996,8 +1961,7 @@ class DormStore:
                     "群主作废了当前邀请链接",
                     now,
                 )
-            _, state = self._build_state_locked(conn, identity["member_id"], now)
-            assert isinstance(state, dict)
+            state = self._build_state_dict_locked(conn, identity["member_id"], now)
             return state
 
     def preview_invite(self, dorm_id_raw: Any, invite_code_raw: Any) -> dict[str, Any]:
@@ -2059,21 +2023,7 @@ class DormStore:
             self._ensure_not_in_any_dorm_or_pending_locked(conn, member_id, now)
             self._clear_old_notices_for_member_locked(conn, member_id, now)
 
-            member_count, active_account_count = self._count_dorm_occupancy_locked(conn, cid)
-            max_members = int(dorm["max_members"])
-            if member_count >= max_members:
-                raise ApiError(409, "DORM_FULL", "该寝室成员人数已满")
-
-            existing_acc = conn.execute(
-                "SELECT owner_member_id, status FROM dorm_accounts WHERE dorm_id = ? AND phone_hash = ?",
-                (cid, account_in["phone_hash"]),
-            ).fetchone()
-            if existing_acc is not None and existing_acc["owner_member_id"] is not None:
-                raise ApiError(409, "PHONE_ALREADY_CLAIMED", "该手机号已由寝室其他成员认领")
-
-            will_reuse_active_slot = existing_acc is not None and existing_acc["status"] == "ACTIVE"
-            if not will_reuse_active_slot and active_account_count + 1 > max_members:
-                raise ApiError(409, "DORM_FULL", "寝室活跃账号名额已满，请联系群主调高人数上限或清理未认领账号")
+            self._ensure_dorm_join_slot_locked(conn, dorm, account_in["phone_hash"])
 
             if int(invite["requires_approval"]) == 0:
                 # 免审批一步直进：单事务完成成员入寝 + 自动认领/写入加密账号
@@ -2161,8 +2111,7 @@ class DormStore:
                     now,
                 )
 
-            _, state = self._build_state_locked(conn, member_id, now)
-            assert isinstance(state, dict)
+            state = self._build_state_dict_locked(conn, member_id, now)
             return state
 
     def decide_join_request(
@@ -2239,20 +2188,7 @@ class DormStore:
                     if invite_row is not None and int(invite_row["used_count"]) >= int(invite_row["max_uses"]):
                         raise ApiError(409, "INVITE_EXHAUSTED", "该邀请链接使用次数已达上限，请重新生成邀请或拒绝申请")
 
-                    member_count, active_account_count = self._count_dorm_occupancy_locked(conn, cid)
-                    max_members = int(dorm["max_members"])
-                    if member_count >= max_members:
-                        raise ApiError(409, "DORM_FULL", "寝室成员人数已满，请先调高人数上限")
-
-                    existing_acc = conn.execute(
-                        "SELECT owner_member_id, status FROM dorm_accounts WHERE dorm_id = ? AND phone_hash = ?",
-                        (cid, req["phone_hash"]),
-                    ).fetchone()
-                    if existing_acc is not None and existing_acc["owner_member_id"] is not None:
-                        raise ApiError(409, "PHONE_ALREADY_CLAIMED", "申请人手机号已由其他成员认领")
-                    will_reuse_active_slot = existing_acc is not None and existing_acc["status"] == "ACTIVE"
-                    if not will_reuse_active_slot and active_account_count + 1 > max_members:
-                        raise ApiError(409, "DORM_FULL", "寝室活跃账号名额已满，请先调高人数上限或移除未认领账号")
+                    self._ensure_dorm_join_slot_locked(conn, dorm, req["phone_hash"])
 
                     # 单事务内激活成员并写入/认领申请人提交的加密账号，同时清空请求表密文
                     conn.execute(
@@ -2298,8 +2234,7 @@ class DormStore:
                     self._add_event_locked(conn, cid, "JOIN_APPROVED", identity["display_name"], summary, now)
 
             if not applicant_already_in_dorm:
-                _, state = self._build_state_locked(conn, identity["member_id"], now)
-                assert isinstance(state, dict)
+                state = self._build_state_dict_locked(conn, identity["member_id"], now)
                 return state
 
         raise ApiError(409, "APPLICANT_ALREADY_IN_DORM", "申请人已加入其他寝室，已自动清理该申请")
@@ -2340,6 +2275,5 @@ class DormStore:
                 f"{identity['display_name']} 取消了入群申请",
                 now,
             )
-            _, state = self._build_state_locked(conn, identity["member_id"], now)
-            assert isinstance(state, dict)
+            state = self._build_state_dict_locked(conn, identity["member_id"], now)
             return state

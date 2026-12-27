@@ -78,7 +78,7 @@ internal class DormRepository(
     private val dataStore: DataStore<ChaoxingSignFakerDataStore>,
     private val apiClient: DormApiClient = DormApiClient(),
     private val syncEngine: DormAccountSyncEngine = DormAccountSyncEngine(context, dataStore)
-) {
+) : DormSyncGateway {
     private val json = Json {
         encodeDefaults = true
         ignoreUnknownKeys = true
@@ -90,7 +90,7 @@ internal class DormRepository(
     val serverConfigStatus: DormServerConfigStatus
         get() = apiClient.configStatus
 
-    val isServerConfigured: Boolean
+    override val isServerConfigured: Boolean
         get() = apiClient.isConfigured
 
     val superlinkBaseUrl: String
@@ -137,12 +137,6 @@ internal class DormRepository(
         }
     }
 
-    suspend fun isLocalAccountReadyForDorm(): Boolean {
-        val snapshot = dataStore.data.first()
-        return snapshot.loginSession.phoneNumber.isNotBlank() &&
-            snapshot.loginSession.password.isNotBlank()
-    }
-
     /** 列出当前可用于“预导入”或“推荐导入”的本地手动室友（排除自己、已有寝室导入账号与已在池中的账号）。 */
     suspend fun listCandidateOtherUsersForDorm(
         existingAccounts: List<DormAccountDto> = emptyList(),
@@ -166,7 +160,7 @@ internal class DormRepository(
     }
 
     /** 轻量条件拉取入口（优先携带 ifEpoch 触发 304 短路），供 DormAutoSyncCoordinator 后台静默调用。 */
-    suspend fun syncIfChanged(): DormRefreshOutcome = refreshAndSync(forceFull = false)
+    override suspend fun syncIfChanged(): DormRefreshOutcome = refreshAndSync(forceFull = false)
 
     /** 刷新寝室状态并执行本地账号池解密、去重同步或退寝清理。 */
     suspend fun refreshAndSync(forceFull: Boolean = true): DormRefreshOutcome = stateMutex.withLock {
@@ -231,7 +225,7 @@ internal class DormRepository(
     }
 
     /** 当本机主账号密码、人脸选择或设备信息发生变化且处于 ACTIVE 无账号错配状态时，静默加密上传。 */
-    suspend fun uploadSelfAccountIfDirty(): Boolean = stateMutex.withLock {
+    override suspend fun uploadSelfAccountIfDirty(): Boolean = stateMutex.withLock {
         uploadSelfAccountIfDirtyInternal(shouldCommitEpoch = true) != null
     }
 

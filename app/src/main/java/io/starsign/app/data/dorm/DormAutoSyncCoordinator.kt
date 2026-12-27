@@ -32,9 +32,15 @@ import java.util.concurrent.atomic.AtomicReference
  *    - 监听主账号密码、已选人脸与虚拟设备信息变化，仅在 `ACTIVE && !isAccountMismatch` 时防抖 1.5 秒加密上传；
  * 3. 所有后台异常仅写入脱敏 `DormDiagnosticLog`，不弹打扰性 Toast，并严格向上传播 `CancellationException`。
  */
+internal interface DormSyncGateway {
+    val isServerConfigured: Boolean
+    suspend fun syncIfChanged(): DormRefreshOutcome
+    suspend fun uploadSelfAccountIfDirty(): Boolean
+}
+
 internal class DormAutoSyncCoordinator(
     private val dataStore: DataStore<ChaoxingSignFakerDataStore>,
-    private val repository: DormRepository,
+    private val repository: DormSyncGateway,
     private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
     private val clockMs: () -> Long = { System.nanoTime() / 1_000_000L }
 ) {
