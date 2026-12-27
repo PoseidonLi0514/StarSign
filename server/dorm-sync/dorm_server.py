@@ -62,6 +62,7 @@ MAX_TOTAL_DORMS = int(os.environ.get("DORM_MAX_TOTAL_DORMS", str(MAX_TOTAL_DORMS
 MAX_PENDING_PER_DORM = int(os.environ.get("DORM_MAX_PENDING_PER_DORM", str(MAX_PENDING_PER_DORM_DEFAULT)))
 MAX_WORKERS = int(os.environ.get("DORM_MAX_WORKERS", "64"))
 REQUEST_TIMEOUT_SEC = float(os.environ.get("DORM_REQUEST_TIMEOUT_SEC", "10"))
+KEEPALIVE_TIMEOUT_SEC = float(os.environ.get("DORM_KEEPALIVE_TIMEOUT_SEC", "15"))
 MAX_KEEPALIVE_REQUESTS = int(os.environ.get("DORM_MAX_KEEPALIVE_REQUESTS", "30"))
 TRUSTED_PROXIES_RAW = os.environ.get("DORM_TRUSTED_PROXIES", "")
 
@@ -89,6 +90,7 @@ class DormHttpServer(ThreadingHTTPServer):
         register_limit_per_min: int = REGISTER_LIMIT_PER_MIN,
         max_workers: int = MAX_WORKERS,
         request_timeout: float = REQUEST_TIMEOUT_SEC,
+        keepalive_timeout: float = KEEPALIVE_TIMEOUT_SEC,
         trusted_proxies: str | set[str] | list[str] | None = TRUSTED_PROXIES_RAW,
         ssl_context: ssl.SSLContext | None = None,
     ) -> None:
@@ -103,6 +105,7 @@ class DormHttpServer(ThreadingHTTPServer):
         self.store = store
         self.app_token = app_token
         self.request_timeout = request_timeout
+        self.keepalive_timeout = keepalive_timeout
         self.trusted_proxies = parse_trusted_proxies(trusted_proxies)
         self.shutting_down = False
         self.general_limiter = SlidingWindowRateLimiter(rate_limit_per_min)
@@ -158,18 +161,43 @@ class DormRequestHandler(BaseHTTPRequestHandler):
     def setup(self) -> None:
         self.timeout = self.server.request_timeout
         self._requests_handled = 0
+        self._awaiting_keepalive_request = False
         self.headers = None  # type: ignore[assignment]
         super().setup()
 
     def handle_one_request(self) -> None:
         self.headers = None  # type: ignore[assignment]
         self._requests_handled = getattr(self, "_requests_handled", 0) + 1
+        is_keepalive_wait = self._requests_handled > 1
+        self._awaiting_keepalive_request = is_keepalive_wait
+        try:
+            self.connection.settimeout(
+                self.server.keepalive_timeout if is_keepalive_wait else self.server.request_timeout
+            )
+        except OSError:
+            pass
         try:
             super().handle_one_request()
         finally:
+            self._awaiting_keepalive_request = False
             if self.server.shutting_down or self._requests_handled >= MAX_KEEPALIVE_REQUESTS:
                 self.close_connection = True
             self.headers = None  # type: ignore[assignment]
+
+    def parse_request(self) -> bool:
+        # 已收到新请求行，退出 Keep-Alive 空闲等待并切回严格的单请求读超时
+        self._awaiting_keepalive_request = False
+        try:
+            self.connection.settimeout(self.server.request_timeout)
+        except OSError:
+            pass
+        return super().parse_request()
+
+    def log_error(self, format: str, *args: Any) -> None:
+        # 复用的 Keep-Alive 连接空闲到期属于正常关闭，不再向日志刷屏 Request timed out
+        if getattr(self, "_awaiting_keepalive_request", False) and format == "Request timed out: %r":
+            return
+        super().log_error(format, *args)
 
     def version_string(self) -> str:
         return "StarSign-Dorm/2"
@@ -241,6 +269,13 @@ class DormRequestHandler(BaseHTTPRequestHandler):
                     self.send_header(key, value)
             if self.close_connection:
                 self.send_header("Connection", "close")
+            else:
+                remaining_keepalive = max(0, MAX_KEEPALIVE_REQUESTS - getattr(self, "_requests_handled", 0))
+                self.send_header("Connection", "keep-alive")
+                self.send_header(
+                    "Keep-Alive",
+                    f"timeout={max(1, int(self.server.keepalive_timeout))}, max={remaining_keepalive}",
+                )
             self.end_headers()
             if send_body:
                 self.wfile.write(raw)
@@ -257,6 +292,13 @@ class DormRequestHandler(BaseHTTPRequestHandler):
             self.send_header("X-Server-Time-Ms", str(server_time_ms))
             if self.close_connection:
                 self.send_header("Connection", "close")
+            else:
+                remaining_keepalive = max(0, MAX_KEEPALIVE_REQUESTS - getattr(self, "_requests_handled", 0))
+                self.send_header("Connection", "keep-alive")
+                self.send_header(
+                    "Keep-Alive",
+                    f"timeout={max(1, int(self.server.keepalive_timeout))}, max={remaining_keepalive}",
+                )
             self.end_headers()
         except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, TimeoutError, ssl.SSLError, OSError):
             self.close_connection = True

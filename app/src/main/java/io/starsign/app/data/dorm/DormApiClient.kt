@@ -17,14 +17,21 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
 import java.io.ByteArrayInputStream
+import java.io.EOFException
+import java.net.ConnectException
+import java.net.NoRouteToHostException
 import java.net.Proxy
+import java.net.SocketException
 import java.security.KeyStore
 import java.security.SecureRandom
 import java.security.cert.CertificateFactory
 import java.security.cert.X509Certificate
 import java.util.Base64
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
+import kotlin.coroutines.coroutineContext
 import javax.net.ssl.HostnameVerifier
 import javax.net.ssl.SSLContext
 import javax.net.ssl.TrustManagerFactory
@@ -60,7 +67,8 @@ internal class DormApiClient internal constructor(
     certPem: String,
     rawSuperlinkBaseUrl: String = "",
     private val isAllowCleartextLoopbackForTests: Boolean = false,
-    private val isConfigBase64Malformed: Boolean = false
+    private val isConfigBase64Malformed: Boolean = false,
+    private val idlePoolEvictThresholdMs: Long = DEFAULT_IDLE_POOL_EVICT_THRESHOLD_MS
 ) {
     constructor() : this(
         rawEndpoint = decodeBase64Utf8OrNull(BuildConfig.DORM_ENDPOINT_B64).orEmpty(),
@@ -97,6 +105,9 @@ internal class DormApiClient internal constructor(
     private var clientInitError: String? = null
 
     private val clientInitLock = Any()
+
+    // 记录最近一次正常完成请求的墙钟时间戳，用于后台休眠或空闲超窗后主动清理僵尸 Keep-Alive 连接
+    private val lastRequestCompletedMs = AtomicLong(0L)
 
     val configStatus: DormServerConfigStatus
         get() = when {
@@ -144,30 +155,26 @@ internal class DormApiClient internal constructor(
                 .get()
                 .build()
 
-            val call = client.newCall(request)
-            val cancelHandle = coroutineContext.job.invokeOnCompletion { cause ->
-                if (cause is CancellationException) call.cancel()
-            }
-            try {
-                call.execute().use { response ->
-                    val elapsedMs = (System.nanoTime() - startedNs) / 1_000_000L
-                    if (response.code == 304) {
-                        val epoch = response.header("X-Dorm-Epoch")?.toLongOrNull() ?: (ifEpoch ?: 0L)
-                        val serverTimeMs = response.header("X-Server-Time-Ms")?.toLongOrNull()
-                            ?: System.currentTimeMillis()
-                        DormDiagnosticLog.logApiSuccess("GET", pathSegments, 304, elapsedMs)
-                        return@use DormStateFetchResult.NotModified(epoch = epoch, serverTimeMs = serverTimeMs)
-                    }
-                    val rawBody = response.body.string()
-                    if (!response.isSuccessful) {
-                        throw parseApiError(response.code, rawBody)
-                    }
-                    val decoded = json.decodeFromString<DormMeStateResponse>(rawBody)
-                    DormDiagnosticLog.logApiSuccess("GET", pathSegments, response.code, elapsedMs)
-                    DormStateFetchResult.Full(decoded)
+            executeCall(
+                client = client,
+                request = request,
+                isRetryStaleSocket = true
+            ) { response ->
+                val elapsedMs = (System.nanoTime() - startedNs) / 1_000_000L
+                if (response.code == 304) {
+                    val epoch = response.header("X-Dorm-Epoch")?.toLongOrNull() ?: (ifEpoch ?: 0L)
+                    val serverTimeMs = response.header("X-Server-Time-Ms")?.toLongOrNull()
+                        ?: System.currentTimeMillis()
+                    DormDiagnosticLog.logApiSuccess("GET", pathSegments, 304, elapsedMs)
+                    return@executeCall DormStateFetchResult.NotModified(epoch = epoch, serverTimeMs = serverTimeMs)
                 }
-            } finally {
-                cancelHandle.dispose()
+                val rawBody = response.body.string()
+                if (!response.isSuccessful) {
+                    throw parseApiError(response.code, rawBody)
+                }
+                val decoded = json.decodeFromString<DormMeStateResponse>(rawBody)
+                DormDiagnosticLog.logApiSuccess("GET", pathSegments, response.code, elapsedMs)
+                DormStateFetchResult.Full(decoded)
             }
         }.onFailure { throwable ->
             if (throwable is CancellationException) throw throwable
@@ -359,23 +366,20 @@ internal class DormApiClient internal constructor(
                 else -> builder.method(method, (jsonBody ?: "{}").toRequestBody(MEDIA_TYPE_JSON))
             }
 
-            val call = client.newCall(builder.build())
-            val cancelHandle = coroutineContext.job.invokeOnCompletion { cause ->
-                if (cause is CancellationException) call.cancel()
-            }
-            try {
-                call.execute().use { response ->
-                    val rawBody = response.body.string()
-                    if (!response.isSuccessful) {
-                        throw parseApiError(response.code, rawBody)
-                    }
-                    val decoded = json.decodeFromString<T>(rawBody)
-                    val elapsedMs = (System.nanoTime() - startedNs) / 1_000_000L
-                    DormDiagnosticLog.logApiSuccess(method, pathSegments, response.code, elapsedMs)
-                    decoded
+            val isIdempotentRetryable = method == "GET" || method == "PUT"
+            executeCall(
+                client = client,
+                request = builder.build(),
+                isRetryStaleSocket = isIdempotentRetryable
+            ) { response ->
+                val rawBody = response.body.string()
+                if (!response.isSuccessful) {
+                    throw parseApiError(response.code, rawBody)
                 }
-            } finally {
-                cancelHandle.dispose()
+                val decoded = json.decodeFromString<T>(rawBody)
+                val elapsedMs = (System.nanoTime() - startedNs) / 1_000_000L
+                DormDiagnosticLog.logApiSuccess(method, pathSegments, response.code, elapsedMs)
+                decoded
             }
         }.onFailure { throwable ->
             if (throwable is CancellationException) throw throwable
@@ -385,6 +389,64 @@ internal class DormApiClient internal constructor(
             val elapsedMs = (System.nanoTime() - startedNs) / 1_000_000L
             DormDiagnosticLog.logApiError(method, pathSegments, elapsedMs, throwable)
         }.getOrThrow()
+    }
+
+    /**
+     * 统一执行 OkHttp 请求：
+     * - 发起前若空闲时间超过安全阈值，主动驱逐池内陈旧空闲连接（不影响并发在途请求），避免服务端关闭空闲连接后出现 EOFException；
+     * - 对幂等请求（GET / PUT），若仍偶发命中被对端或移动网络断开的僵尸连接，清空空闲池后透明重试 1 次。
+     */
+    private suspend fun <R> executeCall(
+        client: OkHttpClient,
+        request: Request,
+        isRetryStaleSocket: Boolean,
+        block: (Response) -> R
+    ): R {
+        evictIdlePoolIfStale(client)
+        var attempt = 0
+        while (true) {
+            attempt++
+            val call = client.newCall(request)
+            val cancelHandle = coroutineContext.job.invokeOnCompletion { cause ->
+                if (cause is CancellationException) call.cancel()
+            }
+            val result = runCatching {
+                try {
+                    call.execute().use { response ->
+                        val parsed = block(response)
+                        lastRequestCompletedMs.set(System.currentTimeMillis())
+                        parsed
+                    }
+                } finally {
+                    cancelHandle.dispose()
+                }
+            }.onFailure { throwable ->
+                if (throwable is CancellationException) throw throwable
+                if (!coroutineContext.isActive) {
+                    throw CancellationException("寝室同步请求已取消", throwable)
+                }
+                if (throwable is DormApiException) {
+                    lastRequestCompletedMs.set(System.currentTimeMillis())
+                }
+            }
+
+            if (result.isSuccess) return result.getOrThrow()
+            val error = result.exceptionOrNull()!!
+            if (isRetryStaleSocket && attempt == 1 && isStaleSocketFailure(error)) {
+                client.connectionPool.evictAll()
+                continue
+            }
+            throw error
+        }
+    }
+
+    private fun evictIdlePoolIfStale(client: OkHttpClient) {
+        val prevMs = lastRequestCompletedMs.get()
+        if (prevMs <= 0L) return
+        val elapsedMs = System.currentTimeMillis() - prevMs
+        if (elapsedMs < 0L || elapsedMs >= idlePoolEvictThresholdMs) {
+            client.connectionPool.evictAll()
+        }
     }
 
     private fun parseApiError(httpCode: Int, rawBody: String): DormApiException {
@@ -445,7 +507,8 @@ internal class DormApiClient internal constructor(
             .retryOnConnectionFailure(false)
             .followRedirects(false)
             .followSslRedirects(false)
-            .connectionPool(ConnectionPool(4, 2, TimeUnit.MINUTES))
+            // 服务端空闲 Keep-Alive 超时较短（旧版 10s / 新版 15s），客户端须更早主动回收空闲连接
+            .connectionPool(ConnectionPool(4, 6, TimeUnit.SECONDS))
 
         if (certPem.isNotEmpty()) {
             val targetHost = targetUrl.host
@@ -482,9 +545,21 @@ internal class DormApiClient internal constructor(
     }
 
     companion object {
+        private const val DEFAULT_IDLE_POOL_EVICT_THRESHOLD_MS = 5_000L
         private val MEDIA_TYPE_JSON = "application/json; charset=utf-8".toMediaType()
         private val LOOPBACK_HOSTS = setOf("127.0.0.1", "localhost", "::1")
         private val FORBIDDEN_DOT_SEGMENTS = setOf(".", "..", "%2e", "%2e%2e")
+
+        /** 判断是否为复用已失效 Keep-Alive 连接导致的瞬断（排除建连失败与普通业务/超时异常）。 */
+        internal fun isStaleSocketFailure(throwable: Throwable): Boolean =
+            generateSequence(throwable) { it.cause }
+                .take(12)
+                .any { cause ->
+                    cause is EOFException ||
+                        (cause is SocketException &&
+                            cause !is ConnectException &&
+                            cause !is NoRouteToHostException)
+                }
 
         internal fun fromBase64Config(
             endpointB64: String,

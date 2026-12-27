@@ -386,6 +386,7 @@ class ChaoxingHttpClient internal constructor(
             otherUserSession: ChaoxingOtherUserSession? = null,
             isRetryAfterRelogin: Boolean = false,
             virtualDeviceProfile: ChaoxingDeviceInfoHelper.VirtualDeviceProfile? = null,
+            isOtherUserAccount: Boolean = otherUserSession != null,
         ): Pair<ChaoxingUserEntity, Int> =
             withContext(Dispatchers.IO) {
                 var userInfoResponse: String? = null
@@ -457,9 +458,11 @@ class ChaoxingHttpClient internal constructor(
                                 jsonResult.getString("clientId")?.takeIf { it.isNotEmpty() },
                                 parseFidList(jsonResult)
                             )
+                            var isMatchedMainLoginSession = false
                             context.chaoxingDataStore.updateData { dataStore ->
+                                isMatchedMainLoginSession = dataStore.loginSession.phoneNumber == phoneNumber
                                 dataStore.toBuilder().apply {
-                                    if (loginSession.phoneNumber == phoneNumber) {
+                                    if (!isOtherUserAccount && isMatchedMainLoginSession) {
                                         if (loginSession.name != name ||
                                             !loginSession.hasPuid() || loginSession.puid != puid
                                         ) {
@@ -489,20 +492,22 @@ class ChaoxingHttpClient internal constructor(
                                     }
                                 }.build()
                             }
-                            if (otherUserSession == null) {
+                            // 仅当明确为主账号且匹配当前登录会话时刷新全局日志上下文，避免导入/校验代签账号污染 acct=self
+                            val isEffectiveOtherUser = isOtherUserAccount || !isMatchedMainLoginSession
+                            if (!isEffectiveOtherUser) {
                                 DiagnosticLogger.updateAccountContext(name, phoneNumber, puid)
                             }
                             DiagnosticLogger.logFetch(
                                 subCategory = "fetch.user_info",
                                 message = "获取用户信息成功",
                                 account = DiagnosticLogSanitizer.formatAccountSummary(
-                                    role = if (otherUserSession == null) "self" else "other",
+                                    role = if (isEffectiveOtherUser) "other" else "self",
                                     rawName = name,
                                     phoneNumber = phoneNumber,
                                     puid = puid
                                 ),
                                 fields = mapOf(
-                                    "isOtherUser" to (otherUserSession != null),
+                                    "isOtherUser" to isEffectiveOtherUser,
                                     "isRetryAfterRelogin" to isRetryAfterRelogin,
                                     "primaryFid" to (userEntity.fidList.firstOrNull()?.first ?: 0),
                                     "schoolCount" to userEntity.fidList.size,
@@ -708,7 +713,8 @@ class ChaoxingHttpClient internal constructor(
                                 tempOkHttpClient,
                                 context,
                                 phoneNumber,
-                                virtualDeviceProfile = virtualDeviceProfile
+                                virtualDeviceProfile = virtualDeviceProfile,
+                                isOtherUserAccount = !isLoginIdentity,
                             ).first.name,
                             uniqueId = knownUniqueId,
                             deviceModel = knownDeviceModel,

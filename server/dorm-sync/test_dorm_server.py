@@ -1452,6 +1452,61 @@ class DormServerV2Test(unittest.TestCase):
         finally:
             migrated_store.close()
 
+    def test_keepalive_headers_and_silent_idle_timeout(self) -> None:
+        import contextlib
+        import io
+        import time
+
+        ka_server = DormHttpServer(
+            ("127.0.0.1", 0),
+            self.store,
+            self.app_token,
+            request_timeout=1.0,
+            keepalive_timeout=0.15,
+            trusted_proxies="127.0.0.1",
+        )
+        ka_thread = threading.Thread(target=ka_server.serve_forever, daemon=True)
+        ka_thread.start()
+        stderr_buf = io.StringIO()
+        member_id = f"mem_{secrets.token_hex(12)}"
+        member_secret = secrets.token_urlsafe(24)
+        base_headers = {
+            "X-App-Token": self.app_token,
+            "X-Member-Id": member_id,
+            "X-Member-Secret": member_secret,
+            "Content-Type": "application/json",
+        }
+        reg_payload = json.dumps({"displayName": "保活测试", "maskedPhone": "138****0001"}).encode("utf-8")
+        try:
+            with contextlib.redirect_stderr(stderr_buf):
+                conn = http.client.HTTPConnection("127.0.0.1", ka_server.server_port, timeout=3)
+                try:
+                    # 连续两次真实 /v2/* 请求复用 Keep-Alive 连接，应携带 Keep-Alive 头且递减 max
+                    conn.request("POST", "/v2/identities/register", body=reg_payload, headers=base_headers)
+                    resp1 = conn.getresponse()
+                    resp1.read()
+                    self.assertEqual(resp1.status, 200)
+                    self.assertEqual((resp1.getheader("Connection") or "").lower(), "keep-alive")
+                    self.assertIn("max=29", resp1.getheader("Keep-Alive") or "")
+
+                    conn.request("GET", "/v2/me/state", headers=base_headers)
+                    resp2 = conn.getresponse()
+                    resp2.read()
+                    self.assertEqual(resp2.status, 200)
+                    self.assertEqual((resp2.getheader("Connection") or "").lower(), "keep-alive")
+                    self.assertIn("max=28", resp2.getheader("Keep-Alive") or "")
+
+                    # 保持空闲超过 keepalive_timeout，服务端应静默关闭而非刷屏 Request timed out
+                    time.sleep(0.35)
+                finally:
+                    conn.close()
+        finally:
+            ka_server.shutdown()
+            ka_server.server_close()
+            ka_thread.join(timeout=3)
+
+        self.assertNotIn("Request timed out", stderr_buf.getvalue())
+
 
 if __name__ == "__main__":
     unittest.main()
