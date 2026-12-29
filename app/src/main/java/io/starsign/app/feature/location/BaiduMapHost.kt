@@ -68,11 +68,19 @@ fun BaiduMapHost(
             lifecycleOwner.lifecycle.removeObserver(observer)
         }
     }
-    AndroidView(
-        factory = { session.mapView },
-        modifier = modifier,
-        onRelease = { session.release() }
-    )
+    val nativeMapView = session.nativeMapView
+    if (session.isFallbackMapMode || nativeMapView == null) {
+        FallbackTileMapView(
+            session = session,
+            modifier = modifier
+        )
+    } else {
+        AndroidView(
+            factory = { nativeMapView },
+            modifier = modifier,
+            onRelease = { session.release() }
+        )
+    }
 }
 
 /**
