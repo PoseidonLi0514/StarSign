@@ -80,6 +80,8 @@ import io.starsign.app.feature.location.LOCATION_ADDRESS_UNSPECIFIED
 import io.starsign.app.feature.location.LocationPermissionPlaceholder
 import io.starsign.app.feature.location.LocationSubmitRejection
 import io.starsign.app.feature.location.MapSatelliteToggleFab
+import io.starsign.app.feature.location.calculateHaversineDistanceMeters
+import io.starsign.app.feature.location.isValidMapCoordinate
 import io.starsign.app.feature.location.validateLocationSubmission
 import io.starsign.app.utilities.LocalSnackbarHostState
 import io.starsign.app.utilities.chaoxingDataStore
@@ -349,11 +351,20 @@ fun GetLocationComponent(
                         return@Button
                     }
                     if (targetRange != null && targetCenter != null) {
-                        if (CoordUtil.getDistance(
+                        val distanceMeters = runCatching {
+                            CoordUtil.getDistance(
                                 CoordUtil.ll2point(clickedPosition),
                                 CoordUtil.ll2point(targetCenter)
-                            ) > targetRange
-                        ) {
+                            )
+                        }.getOrElse {
+                            calculateHaversineDistanceMeters(
+                                clickedPosition.latitude,
+                                clickedPosition.longitude,
+                                targetCenter.latitude,
+                                targetCenter.longitude
+                            )
+                        }
+                        if (distanceMeters > targetRange) {
                             snackbarHost.displaySnackbar("位置超出范围", coroutineScope)
                             hapticFeedback.performHapticFeedback(HapticFeedbackType.Reject)
                             return@Button
@@ -559,8 +570,15 @@ fun GetLocationComponent(
                 Spacer(modifier = Modifier.height(8.dp))
                 FloatingActionButton(onClick = {
                     hapticFeedback.performHapticFeedback(HapticFeedbackType.ContextClick)
-                    dialogLongitude = clickedPosition.longitude.toString()
-                    dialogLatitude = clickedPosition.latitude.toString()
+                    val initialCoordinate = if (
+                        isValidMapCoordinate(clickedPosition.latitude, clickedPosition.longitude)
+                    ) {
+                        clickedPosition
+                    } else {
+                        BaiduMapSession.DEFAULT_CAMPUS_CENTER
+                    }
+                    dialogLongitude = initialCoordinate.longitude.toString()
+                    dialogLatitude = initialCoordinate.latitude.toString()
                     dialogAddress = clickedName
                     dialogOriginalName = clickedName
                     isShowDialog = true
