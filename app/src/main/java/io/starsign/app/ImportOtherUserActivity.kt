@@ -71,7 +71,10 @@ class ImportOtherUserActivity : ComponentActivity() {
                     Toast.makeText(applicationContext, message, Toast.LENGTH_LONG).show()
                 }
             }
-            StarSignTheme(dynamicColor = appPreferences.isUseDynamicColor) {
+            StarSignTheme(
+                dynamicColor = appPreferences.isUseDynamicColor,
+                customSeedColorArgb = appPreferences.customThemeSeedColorArgb
+            ) {
             Scaffold { innerPadding ->
                 Column(
                     modifier = Modifier

@@ -15,7 +15,10 @@ import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
 
 private val StarSignDarkColorScheme = darkColorScheme(
@@ -93,25 +96,56 @@ private val StarSignLightColorScheme = lightColorScheme(
 val LocalStarSignCardPalette = staticCompositionLocalOf { StarSignLightCardPalette }
 
 /**
- * StarSign 全局 Material 3 主题：默认使用定制的星空金紫配色，
- * Android 12+ 可在设置页切换开启系统 Dynamic Color 动态取色。
+ * 标记当前是否正在渲染全屏自定义背景图；为 true 时，各页面容器自动避免绘制不透明底色并提升卡片可读性。
+ */
+val LocalHasCustomBackground = compositionLocalOf { false }
+
+/**
+ * StarSign 全局 Material 3 主题：
+ * - Android 12+ 开启系统动态取色时优先跟随系统壁纸取色；
+ * - 否则若设置了 [customSeedColorArgb]，基于 OKLCH 派生完整明暗配色板与特色卡片配色；
+ * - 其余情况使用手工精调的 StarSign 星空金紫默认主题。
  */
 @Composable
 fun StarSignTheme(
     darkTheme: Boolean = isSystemInDarkTheme(),
     dynamicColor: Boolean = false,
+    customSeedColorArgb: Int? = null,
     content: @Composable () -> Unit
 ) {
+    val isDynamicActive = dynamicColor && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
     val colorScheme = when {
-        dynamicColor && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> {
+        isDynamicActive -> {
             val context = LocalContext.current
             if (darkTheme) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
+        }
+
+        customSeedColorArgb != null -> {
+            remember(customSeedColorArgb, darkTheme) {
+                buildCustomColorScheme(customSeedColorArgb, darkTheme)
+            }
         }
 
         darkTheme -> StarSignDarkColorScheme
         else -> StarSignLightColorScheme
     }
-    val cardPalette = if (darkTheme) StarSignDarkCardPalette else StarSignLightCardPalette
+    val cardPalette = when {
+        isDynamicActive -> {
+            val primaryArgb = colorScheme.primary.toArgb()
+            remember(primaryArgb, darkTheme) {
+                buildCustomCardPalette(primaryArgb, darkTheme)
+            }
+        }
+
+        customSeedColorArgb != null -> {
+            remember(customSeedColorArgb, darkTheme) {
+                buildCustomCardPalette(customSeedColorArgb, darkTheme)
+            }
+        }
+
+        darkTheme -> StarSignDarkCardPalette
+        else -> StarSignLightCardPalette
+    }
 
     CompositionLocalProvider(LocalStarSignCardPalette provides cardPalette) {
         MaterialTheme(

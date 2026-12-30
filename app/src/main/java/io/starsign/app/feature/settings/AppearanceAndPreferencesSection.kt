@@ -37,19 +37,17 @@ import io.starsign.app.components.SnackbarAlertDialog
 import io.starsign.app.data.settings.AppPreferences
 
 /**
- * 常规偏好与外观区块：包含设备码图标开关、外部查询权限开关、自动更新开关及 Android 12+ 动态取色开关。
+ * 常规偏好区块：包含设备码图标开关、外部查询权限开关与自动更新开关。
  */
 @Composable
 internal fun AppearanceAndPreferencesSection(
     preferences: AppPreferences,
-    isDynamicColorSupported: Boolean,
     isExternalProviderTipsVisible: Boolean,
     onIgnoreConsistentDeviceCodeChange: (Boolean) -> Unit,
     onAllowExternalProviderChange: (Boolean) -> Unit,
     onShowExternalProviderTips: () -> Unit,
     onDismissExternalProviderTips: () -> Unit,
-    onAutoCheckUpdateChange: (Boolean) -> Unit,
-    onUseDynamicColorChange: (Boolean) -> Unit
+    onAutoCheckUpdateChange: (Boolean) -> Unit
 ) {
     val hapticFeedback = LocalHapticFeedback.current
 
@@ -108,22 +106,6 @@ internal fun AppearanceAndPreferencesSection(
             onAutoCheckUpdateChange(checked)
         }
     )
-
-    // 仅 Android 12+ 系统支持 Material You 动态取色，低版本隐藏该外观开关。
-    if (isDynamicColorSupported) {
-        Spacer(modifier = Modifier.height(2.dp))
-        SettingToggleRow(
-            iconRes = R.drawable.ic_palette,
-            title = "跟随系统动态取色",
-            subtitle = "关闭时使用 StarSign 星空金紫主题",
-            titleLineHeight = 16.sp,
-            checked = preferences.isUseDynamicColor,
-            onCheckedChange = { checked ->
-                hapticFeedback.performHapticFeedback(HapticFeedbackType.ContextClick)
-                onUseDynamicColorChange(checked)
-            }
-        )
-    }
 }
 
 @Composable

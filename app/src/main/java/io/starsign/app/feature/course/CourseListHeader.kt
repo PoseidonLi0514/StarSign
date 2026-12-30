@@ -41,6 +41,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.starsign.app.R
 import io.starsign.app.components.NewFeatureTipsCard
+import io.starsign.app.ui.theme.LocalHasCustomBackground
 
 /**
  * 课程页顶部快捷入口：从群聊列表查找签到 + 扫描签到二维码快速跳转。
@@ -163,9 +164,15 @@ internal fun CourseSearchBar(
     onQueryChange: (String) -> Unit
 ) {
     val hapticFeedback = LocalHapticFeedback.current
+    val hasCustomBackground = LocalHasCustomBackground.current
     Column(modifier = Modifier.fillMaxWidth()) {
         Surface(
-            color = MaterialTheme.colorScheme.background,
+            color = if (hasCustomBackground) {
+                MaterialTheme.colorScheme.surface.copy(alpha = 0.84f)
+            } else {
+                MaterialTheme.colorScheme.background
+            },
+            shape = RoundedCornerShape(18.dp),
             modifier = Modifier.fillMaxWidth()
         ) {
             OutlinedTextField(

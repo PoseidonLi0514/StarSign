@@ -45,6 +45,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -242,7 +243,10 @@ fun StarSignApp(
         }.crossfade(true).build()
     }
 
-    StarSignTheme(dynamicColor = appPreferences.isUseDynamicColor) {
+    StarSignTheme(
+        dynamicColor = appPreferences.isUseDynamicColor,
+        customSeedColorArgb = appPreferences.customThemeSeedColorArgb
+    ) {
         CompositionLocalProvider(
             LocalSnackbarHostState provides snackbarHostState,
             LocalImageLoader provides imageLoader,
@@ -289,26 +293,43 @@ fun StarSignApp(
                     )
                 }
             }
-            Scaffold(
-                snackbarHost = {
-                    SnackbarHost(
-                        hostState = snackbarHostState,
-                        modifier = Modifier.zIndex(9999f)
-                    )
-                },
-                bottomBar = {
-                    StarSignBottomBar(
-                        navController = navController,
-                        isStartupReady = startDestination != null
-                    )
-                }
-            ) { innerPadding ->
-                Column(
-                    modifier = Modifier
-                        .background(MaterialTheme.colorScheme.background)
-                        .padding(innerPadding)
-                        .fillMaxSize()
-                ) {
+            AppBackgroundHost(
+                backgroundImagePath = appPreferences.customBackgroundImagePath,
+                scrimAlpha = appPreferences.customBackgroundScrimAlpha,
+                blurDp = appPreferences.customBackgroundBlurDp,
+                imageLoader = imageLoader
+            ) { isCustomBackgroundActive ->
+                Scaffold(
+                    containerColor = if (isCustomBackgroundActive) {
+                        Color.Transparent
+                    } else {
+                        MaterialTheme.colorScheme.background
+                    },
+                    snackbarHost = {
+                        SnackbarHost(
+                            hostState = snackbarHostState,
+                            modifier = Modifier.zIndex(9999f)
+                        )
+                    },
+                    bottomBar = {
+                        StarSignBottomBar(
+                            navController = navController,
+                            isStartupReady = startDestination != null
+                        )
+                    }
+                ) { innerPadding ->
+                    Column(
+                        modifier = Modifier
+                            .background(
+                                if (isCustomBackgroundActive) {
+                                    Color.Transparent
+                                } else {
+                                    MaterialTheme.colorScheme.background
+                                }
+                            )
+                            .padding(innerPadding)
+                            .fillMaxSize()
+                    ) {
                     if (startDestination == null) {
                         CenterCircularProgressIndicator(isDelay = false)
                     } else {
@@ -408,6 +429,7 @@ fun StarSignApp(
                         }
                     }
                 }
+            }
             }
         }
     }

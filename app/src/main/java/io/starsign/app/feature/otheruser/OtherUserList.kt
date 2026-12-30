@@ -7,6 +7,7 @@
 package io.starsign.app.feature.otheruser
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.isSystemInDarkTheme
@@ -56,6 +57,7 @@ import androidx.compose.ui.zIndex
 import io.starsign.app.R
 import io.starsign.app.data.dorm.DormCrypto
 import io.starsign.app.feature.otheruser.tags.tagColor
+import io.starsign.app.ui.theme.LocalHasCustomBackground
 import io.starsign.app.ui.theme.Orange
 import sh.calvin.reorderable.ReorderableColumn
 
@@ -73,10 +75,21 @@ internal fun OtherUserList(
     tips: @Composable () -> Unit
 ) {
     val haptic = LocalHapticFeedback.current
+    val hasCustomBackground = LocalHasCustomBackground.current
     val latestOnMove by rememberUpdatedState(onMove)
     val latestAutoScroll by rememberUpdatedState(autoScroll)
     Column(
-        modifier = Modifier.fillMaxWidth().padding(8.dp, 5.dp, 8.dp, 8.dp)
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(8.dp, 5.dp, 8.dp, 8.dp)
+            .background(
+                color = if (hasCustomBackground) {
+                    MaterialTheme.colorScheme.surface.copy(alpha = 0.78f)
+                } else {
+                    Color.Transparent
+                },
+                shape = RoundedCornerShape(8.dp)
+            )
             .border(BorderStroke(2.dp, MaterialTheme.colorScheme.primary), RoundedCornerShape(8.dp)),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {

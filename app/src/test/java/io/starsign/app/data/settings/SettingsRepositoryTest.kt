@@ -131,6 +131,51 @@ class SettingsRepositoryTest {
         }
     }
 
+    @Test
+    fun customThemeColorAndBackgroundPreferencesPersistAndClampCorrectly() = runBlocking {
+        withTestFile { file ->
+            openStore(file) { store ->
+                val repository = SettingsRepository(store)
+                repository.setUseDynamicColor(true)
+                assertTrue(repository.preferences.first().isUseDynamicColor)
+
+                // 选择手动主题色后自动关闭动态取色，且补全不透明 Alpha 通道
+                repository.setCustomThemeSeedColor(0x001E6FD9)
+                val afterTheme = repository.preferences.first()
+                assertFalse(afterTheme.isUseDynamicColor)
+                assertEquals(0xFF1E6FD9.toInt(), afterTheme.customThemeSeedColorArgb)
+
+                // 设置背景路径、遮罩与模糊，并验证越界值自动裁剪
+                repository.setCustomBackgroundImagePath(" appearance/app_background_1.jpg ")
+                repository.setCustomBackgroundScrimAlpha(0.02f)
+                repository.setCustomBackgroundBlurDp(99f)
+                val afterBg = repository.preferences.first()
+                assertTrue(afterBg.hasCustomBackground)
+                assertEquals("appearance/app_background_1.jpg", afterBg.customBackgroundImagePath)
+                assertEquals(MIN_BACKGROUND_SCRIM_ALPHA, afterBg.customBackgroundScrimAlpha, 0.0001f)
+                assertEquals(MAX_BACKGROUND_BLUR_DP, afterBg.customBackgroundBlurDp, 0.0001f)
+            }
+
+            // 重新打开 DataStore 验证持久化，再测试恢复默认
+            openStore(file) { store ->
+                val repository = SettingsRepository(store)
+                val reopened = repository.preferences.first()
+                assertEquals(0xFF1E6FD9.toInt(), reopened.customThemeSeedColorArgb)
+                assertEquals("appearance/app_background_1.jpg", reopened.customBackgroundImagePath)
+
+                repository.setCustomThemeSeedColor(null)
+                repository.clearCustomBackground()
+                val cleared = repository.preferences.first()
+                assertEquals(null, cleared.customThemeSeedColorArgb)
+                assertFalse(cleared.isUseDynamicColor)
+                assertFalse(cleared.hasCustomBackground)
+                assertEquals("", cleared.customBackgroundImagePath)
+                assertEquals(DEFAULT_BACKGROUND_SCRIM_ALPHA, cleared.customBackgroundScrimAlpha, 0.0001f)
+                assertEquals(0f, cleared.customBackgroundBlurDp, 0.0001f)
+            }
+        }
+    }
+
     private suspend fun withTestFile(block: suspend (File) -> Unit) {
         val root = generateSequence(File("").absoluteFile) { it.parentFile }
             .first { File(it, "settings.gradle").exists() }

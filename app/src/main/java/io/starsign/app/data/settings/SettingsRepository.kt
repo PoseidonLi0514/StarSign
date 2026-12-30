@@ -31,6 +31,49 @@ class SettingsRepository(
         updatePreferences { setIsUseDynamicColor(isEnabled) }
     }
 
+    /**
+     * 设置自定义主题种子色；传入 null 表示恢复 StarSign 默认星空金紫主题。
+     * 手动选择主题色时自动关闭系统动态取色，确保所选颜色立即生效。
+     */
+    suspend fun setCustomThemeSeedColor(argb: Int?) {
+        val normalized = argb?.let { it or 0xFF000000.toInt() } ?: 0
+        updatePreferences {
+            setCustomThemeSeedColorArgb(normalized)
+            setIsUseDynamicColor(false)
+        }
+    }
+
+    suspend fun setCustomBackgroundImagePath(relativePath: String) {
+        updatePreferences {
+            setCustomBackgroundImagePath(relativePath.trim())
+        }
+    }
+
+    suspend fun setCustomBackgroundScrimAlpha(alpha: Float) {
+        val clamped = alpha.coerceIn(MIN_BACKGROUND_SCRIM_ALPHA, MAX_BACKGROUND_SCRIM_ALPHA)
+        updatePreferences {
+            setCustomBackgroundScrimAlpha(clamped)
+        }
+    }
+
+    suspend fun setCustomBackgroundBlurDp(blurDp: Float) {
+        val clamped = blurDp.coerceIn(0f, MAX_BACKGROUND_BLUR_DP)
+        updatePreferences {
+            setCustomBackgroundBlurDp(clamped)
+        }
+    }
+
+    /**
+     * 恢复默认纯色背景：清空背景图路径并复位遮罩与模糊参数，便于下次换图从均衡默认值起步。
+     */
+    suspend fun clearCustomBackground() {
+        updatePreferences {
+            clearCustomBackgroundImagePath()
+            setCustomBackgroundScrimAlpha(DEFAULT_BACKGROUND_SCRIM_ALPHA)
+            setCustomBackgroundBlurDp(0f)
+        }
+    }
+
     suspend fun setAutoCheckUpdateEnabled(isEnabled: Boolean) {
         updatePreferences { setIsDisableAutoCheckUpdate(!isEnabled) }
     }

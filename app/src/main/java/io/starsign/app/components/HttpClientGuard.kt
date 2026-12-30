@@ -30,6 +30,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.style.TextAlign
@@ -42,6 +43,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import io.starsign.app.R
 import io.starsign.app.api.ChaoxingHttpClient
+import io.starsign.app.ui.theme.LocalHasCustomBackground
 import io.starsign.app.utilities.chaoxingDataStore
 import io.starsign.app.utilities.getThisOrCauseNetworkExceptionMessage
 
@@ -55,10 +57,17 @@ fun httpClientGuard(onNavigateBack: () -> Unit): ChaoxingHttpClient? {
     val currentClient = client ?: ChaoxingHttpClient.instance
     if (currentClient != null) return currentClient
 
+    val hasCustomBackground = LocalHasCustomBackground.current
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background)
+            .background(
+                if (hasCustomBackground) {
+                    Color.Transparent
+                } else {
+                    MaterialTheme.colorScheme.background
+                }
+            )
             .padding(24.dp),
         contentAlignment = Alignment.Center
     ) {

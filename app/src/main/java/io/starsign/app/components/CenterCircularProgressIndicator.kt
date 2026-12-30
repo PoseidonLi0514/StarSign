@@ -19,6 +19,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import io.starsign.app.ui.theme.LocalHasCustomBackground
 import kotlinx.coroutines.delay
 import kotlin.time.Duration.Companion.milliseconds
 
@@ -35,10 +37,17 @@ fun CenterCircularProgressIndicator(
             isShow = true
         }
     }
+    val hasCustomBackground = LocalHasCustomBackground.current
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background)
+            .background(
+                if (hasCustomBackground) {
+                    Color.Transparent
+                } else {
+                    MaterialTheme.colorScheme.background
+                }
+            )
     ) {
         if (isShow) {
             CircularProgressIndicator(
