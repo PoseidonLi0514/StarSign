@@ -47,6 +47,7 @@ import io.starsign.app.screen.OtherUserGraphDestination
 import io.starsign.app.screen.SettingGraphDestination
 import io.starsign.app.screen.SignGraphDestination
 import io.starsign.app.screen.WelcomeDestination
+import io.starsign.app.ui.theme.LocalHasCustomBackground
 import io.starsign.app.utilities.logUnexpectedError
 
 private val TOP_LEVEL_DESTINATIONS = listOf(
@@ -95,6 +96,7 @@ fun StarSignBottomBar(
         shouldShowBottomBar(currentDestination)
     }
 
+    val hasCustomBackground = LocalHasCustomBackground.current
     AnimatedVisibility(
         visible = isBottomBarVisible,
         enter = expandVertically(),
@@ -103,7 +105,13 @@ fun StarSignBottomBar(
         BottomNavigation(
             modifier = Modifier
                 .shadow(14.dp, clip = false)
-                .background(MaterialTheme.colorScheme.primaryContainer)
+                .background(
+                    if (hasCustomBackground) {
+                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.88f)
+                    } else {
+                        MaterialTheme.colorScheme.primaryContainer
+                    }
+                )
                 .navigationBarsPadding(),
             backgroundColor = Color.Transparent,
             contentColor = MaterialTheme.colorScheme.onPrimaryContainer,

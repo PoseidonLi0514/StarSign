@@ -126,6 +126,14 @@ message Preferences{
   string diagnosticDeviceAlias = 14;
   string diagnosticInstallId = 15;
   uint32 diagnosticAliasPromptCount = 16;
+  // 自定义主题种子色（32 位 ARGB；0 表示使用 StarSign 默认星空金紫主题）
+  uint32 customThemeSeedColorArgb = 17;
+  // 自定义背景图片相对路径（位于应用私有 filesDir 下；空字符串表示关闭自定义背景）
+  string customBackgroundImagePath = 18;
+  // 背景遮罩不透明度（范围 0.15..0.88；<= 0 表示使用默认遮罩强度）
+  float customBackgroundScrimAlpha = 19;
+  // 背景模糊半径（dp，范围 0..24；0 表示不模糊）
+  float customBackgroundBlurDp = 20;
 }
 
 message ChaoxingCourseClass{

@@ -23,6 +23,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
@@ -30,6 +31,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.starsign.app.R
+import io.starsign.app.ui.theme.LocalHasCustomBackground
 import io.starsign.app.utilities.getThisOrCauseNetworkExceptionMessage
 
 @Composable
@@ -37,10 +39,17 @@ fun NetworkExceptionComponent(
     exception: Throwable,
     onRetry: () -> Unit
 ) {
+    val hasCustomBackground = LocalHasCustomBackground.current
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background)
+            .background(
+                if (hasCustomBackground) {
+                    Color.Transparent
+                } else {
+                    MaterialTheme.colorScheme.background
+                }
+            )
     ) {
         val networkExceptionTips = remember(exception) {
             exception.getThisOrCauseNetworkExceptionMessage()

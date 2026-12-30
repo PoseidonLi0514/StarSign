@@ -8,12 +8,17 @@ package io.starsign.app.screen
 
 import android.content.Intent
 import android.os.Build
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -23,6 +28,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.unit.dp
@@ -38,12 +44,14 @@ import io.starsign.app.api.ChaoxingHttpClient
 import io.starsign.app.api.LocalOaidReader
 import io.starsign.app.api.LocalOaidStatus
 import io.starsign.app.components.AppUpdateDialog
+import io.starsign.app.data.settings.BackgroundImageStorage
 import io.starsign.app.data.settings.SettingsRepository
 import io.starsign.app.feature.settings.AccountSection
 import io.starsign.app.feature.settings.AppearanceAndPreferencesSection
 import io.starsign.app.feature.settings.DebugCommandDialog
 import io.starsign.app.feature.settings.DeveloperSection
 import io.starsign.app.feature.settings.DiagnosticLogSection
+import io.starsign.app.feature.settings.PersonalizationSection
 import io.starsign.app.feature.settings.SettingsAccountInfo
 import io.starsign.app.logging.DiagnosticLogSanitizer
 import io.starsign.app.logging.DiagnosticLogger
@@ -52,6 +60,7 @@ import io.starsign.app.feature.settings.SettingsUiState
 import io.starsign.app.feature.settings.SignoffConfirmDialog
 import io.starsign.app.feature.settings.UpdateSection
 import io.starsign.app.shell.LocalAppPreferences
+import io.starsign.app.ui.theme.LocalHasCustomBackground
 import io.starsign.app.update.AppUpdateCheckResult
 import io.starsign.app.update.AppUpdateManager
 import io.starsign.app.utilities.LocalImageLoader
@@ -187,7 +196,7 @@ fun SettingScreen(
 
     Column(
         modifier = Modifier
-            .padding(16.dp, 4.dp, 16.dp, 0.dp)
+            .padding(16.dp, 4.dp, 16.dp, 16.dp)
             .verticalScroll(rememberScrollState())
     ) {
         AccountSection(
@@ -235,6 +244,44 @@ fun SettingScreen(
             },
             onRequestSignoff = { isShowSignoffDialog = true },
             onNavigateFavoriteLocation = naviToFavoriteLocationSetting
+        )
+        Spacer(modifier = Modifier.height(8.dp))
+
+        PersonalizationSection(
+            preferences = uiState.preferences,
+            imageLoader = imageLoader,
+            isDynamicColorSupported = uiState.isDynamicColorSupported,
+            onUseDynamicColorChange = { checked ->
+                launchPreferenceWrite {
+                    settingsRepository.setUseDynamicColor(checked)
+                }
+            },
+            onSelectThemeSeedColor = { seedArgb ->
+                launchPreferenceWrite {
+                    settingsRepository.setCustomThemeSeedColor(seedArgb)
+                }
+            },
+            onSaveBackgroundBitmap = { croppedBitmap ->
+                val relativePath = BackgroundImageStorage.saveBackgroundBitmap(
+                    context = context.applicationContext,
+                    sourceBitmap = croppedBitmap
+                )
+                settingsRepository.setCustomBackgroundImagePath(relativePath)
+            },
+            onBackgroundScrimAlphaChange = { scrimAlpha ->
+                launchPreferenceWrite {
+                    settingsRepository.setCustomBackgroundScrimAlpha(scrimAlpha)
+                }
+            },
+            onBackgroundBlurDpChange = { blurDp ->
+                launchPreferenceWrite {
+                    settingsRepository.setCustomBackgroundBlurDp(blurDp)
+                }
+            },
+            onClearBackgroundImage = {
+                settingsRepository.clearCustomBackground()
+                BackgroundImageStorage.deleteAllBackgroundFiles(context.applicationContext)
+            }
         )
         Spacer(modifier = Modifier.height(8.dp))
 
@@ -305,193 +352,209 @@ fun SettingScreen(
             onVersionInfoClick = { isCommandDialogVisible = true }
         )
 
-        Column(modifier = Modifier.zIndex(1f)) {
-            Spacer(modifier = Modifier.height(8.dp))
-            AppearanceAndPreferencesSection(
-                preferences = uiState.preferences,
-                isDynamicColorSupported = uiState.isDynamicColorSupported,
-                isExternalProviderTipsVisible = isExternalProviderInformationTipsDialogVisible,
-                onIgnoreConsistentDeviceCodeChange = { checked ->
-                    launchPreferenceWrite {
-                        settingsRepository.setIgnoreConsistentDeviceCodeComponents(checked)
-                    }
-                },
-                onAllowExternalProviderChange = { checked ->
-                    launchPreferenceWrite {
-                        settingsRepository.setAllowExternalProviderFetchInformation(checked)
-                    }
-                },
-                onShowExternalProviderTips = {
-                    isExternalProviderInformationTipsDialogVisible = true
-                },
-                onDismissExternalProviderTips = {
-                    isExternalProviderInformationTipsDialogVisible = false
-                },
-                onAutoCheckUpdateChange = { checked ->
-                    launchPreferenceWrite {
-                        settingsRepository.setAutoCheckUpdateEnabled(checked)
-                    }
-                },
-                onUseDynamicColorChange = { checked ->
-                    launchPreferenceWrite {
-                        settingsRepository.setUseDynamicColor(checked)
-                    }
-                }
-            )
-            Spacer(modifier = Modifier.height(2.dp))
-            DiagnosticLogSection(
-                isUploadEnabled = uiState.preferences.isDiagnosticLogUploadEnabled,
-                isEndpointConfigured = DiagnosticLogger.isUploadEndpointConfigured,
-                deviceAlias = uiState.preferences.diagnosticDeviceAlias,
-                fallbackDisplayLabel = DiagnosticLogSanitizer.resolveDeviceDisplayLabel(
-                    deviceAlias = "",
-                    rawAccountName = displayUserEntity?.name,
-                    model = Build.MODEL.orEmpty(),
-                    sdkInt = Build.VERSION.SDK_INT
-                ),
-                queueStats = diagnosticQueueStats,
-                isUploadingNow = isUploadingDiagnosticLogs,
-                onUploadEnabledChange = { checked ->
-                    DiagnosticLogger.updatePreferences(
-                        isEnabled = checked,
-                        alias = uiState.preferences.diagnosticDeviceAlias
-                    )
-                    launchPreferenceWrite {
-                        settingsRepository.setDiagnosticLogUploadEnabled(checked)
-                    }
-                },
-                onDeviceAliasSave = { newAlias ->
-                    DiagnosticLogger.updatePreferences(
-                        isEnabled = uiState.preferences.isDiagnosticLogUploadEnabled,
-                        alias = newAlias
-                    )
-                    launchPreferenceWrite {
-                        settingsRepository.setDiagnosticDeviceAlias(newAlias)
-                    }
-                    snackbarHostState.displaySnackbar(
-                        if (newAlias.isNotBlank()) "已设置日志设备名称：$newAlias" else "已清空备注，将使用脱敏名称",
-                        coroutineScope
-                    )
-                },
-                onUploadNow = {
-                    isUploadingDiagnosticLogs = true
-                    coroutineScope.launch {
-                        runCatching {
-                            DiagnosticLogger.flushNow(isIncludeDebugSnapshots = true)
-                        }.onSuccess { summary ->
-                            isUploadingDiagnosticLogs = false
-                            val msg = when {
-                                !summary.isConfigured -> "当前构建未配置日志上传地址"
-                                summary.failedCount > 0 -> "上传失败：${summary.lastError ?: "网络异常"}"
-                                summary.uploadedBatches == 0 &&
-                                    summary.uploadedCrashes == 0 &&
-                                    summary.uploadedSnapshots == 0 -> "暂无新的待上传日志"
-
-                                else -> "上传完成：批次 ${summary.uploadedBatches}，崩溃 ${summary.uploadedCrashes}，快照 ${summary.uploadedSnapshots}"
-                            }
-                            snackbarHostState.displaySnackbar(msg, coroutineScope)
-                        }.onFailure { throwable ->
-                            isUploadingDiagnosticLogs = false
-                            if (throwable is CancellationException) throw throwable
-                            snackbarHostState.displaySnackbar(
-                                "上传诊断日志失败：${throwable.message ?: throwable.javaClass.simpleName}",
-                                coroutineScope
-                            )
+        val hasCustomBackground = LocalHasCustomBackground.current
+        Spacer(modifier = Modifier.height(8.dp))
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth()
+                .zIndex(1f),
+            shape = RoundedCornerShape(18.dp),
+            color = if (hasCustomBackground) {
+                MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.86f)
+            } else {
+                Color.Transparent
+            },
+            border = if (hasCustomBackground) {
+                BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
+            } else {
+                null
+            }
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(if (hasCustomBackground) 14.dp else 0.dp)
+            ) {
+                AppearanceAndPreferencesSection(
+                    preferences = uiState.preferences,
+                    isExternalProviderTipsVisible = isExternalProviderInformationTipsDialogVisible,
+                    onIgnoreConsistentDeviceCodeChange = { checked ->
+                        launchPreferenceWrite {
+                            settingsRepository.setIgnoreConsistentDeviceCodeComponents(checked)
+                        }
+                    },
+                    onAllowExternalProviderChange = { checked ->
+                        launchPreferenceWrite {
+                            settingsRepository.setAllowExternalProviderFetchInformation(checked)
+                        }
+                    },
+                    onShowExternalProviderTips = {
+                        isExternalProviderInformationTipsDialogVisible = true
+                    },
+                    onDismissExternalProviderTips = {
+                        isExternalProviderInformationTipsDialogVisible = false
+                    },
+                    onAutoCheckUpdateChange = { checked ->
+                        launchPreferenceWrite {
+                            settingsRepository.setAutoCheckUpdateEnabled(checked)
                         }
                     }
-                }
-            )
-            Spacer(modifier = Modifier.height(2.dp))
-        }
+                )
+                Spacer(modifier = Modifier.height(2.dp))
+                DiagnosticLogSection(
+                    isUploadEnabled = uiState.preferences.isDiagnosticLogUploadEnabled,
+                    isEndpointConfigured = DiagnosticLogger.isUploadEndpointConfigured,
+                    deviceAlias = uiState.preferences.diagnosticDeviceAlias,
+                    fallbackDisplayLabel = DiagnosticLogSanitizer.resolveDeviceDisplayLabel(
+                        deviceAlias = "",
+                        rawAccountName = displayUserEntity?.name,
+                        model = Build.MODEL.orEmpty(),
+                        sdkInt = Build.VERSION.SDK_INT
+                    ),
+                    queueStats = diagnosticQueueStats,
+                    isUploadingNow = isUploadingDiagnosticLogs,
+                    onUploadEnabledChange = { checked ->
+                        DiagnosticLogger.updatePreferences(
+                            isEnabled = checked,
+                            alias = uiState.preferences.diagnosticDeviceAlias
+                        )
+                        launchPreferenceWrite {
+                            settingsRepository.setDiagnosticLogUploadEnabled(checked)
+                        }
+                    },
+                    onDeviceAliasSave = { newAlias ->
+                        DiagnosticLogger.updatePreferences(
+                            isEnabled = uiState.preferences.isDiagnosticLogUploadEnabled,
+                            alias = newAlias
+                        )
+                        launchPreferenceWrite {
+                            settingsRepository.setDiagnosticDeviceAlias(newAlias)
+                        }
+                        snackbarHostState.displaySnackbar(
+                            if (newAlias.isNotBlank()) "已设置日志设备名称：$newAlias" else "已清空备注，将使用脱敏名称",
+                            coroutineScope
+                        )
+                    },
+                    onUploadNow = {
+                        isUploadingDiagnosticLogs = true
+                        coroutineScope.launch {
+                            runCatching {
+                                DiagnosticLogger.flushNow(isIncludeDebugSnapshots = true)
+                            }.onSuccess { summary ->
+                                isUploadingDiagnosticLogs = false
+                                val msg = when {
+                                    !summary.isConfigured -> "当前构建未配置日志上传地址"
+                                    summary.failedCount > 0 -> "上传失败：${summary.lastError ?: "网络异常"}"
+                                    summary.uploadedBatches == 0 &&
+                                        summary.uploadedCrashes == 0 &&
+                                        summary.uploadedSnapshots == 0 -> "暂无新的待上传日志"
 
-        DeveloperSection(
-            isDevelopedMode = uiState.preferences.isDevelopedMode,
-            onDevelopedModeChange = { checked ->
-                launchPreferenceWrite {
-                    settingsRepository.setDevelopedMode(checked)
-                }
-            },
-            onResetLearntTooltips = {
-                launchPreferenceWrite {
-                    settingsRepository.clearLearntTooltips()
-                }
-            },
-            onExportRouteLogs = {
-                coroutineScope.launch(Dispatchers.IO) {
-                    runCatching {
-                        SignRouteDebugLogger.exportToDownloads(context)
-                    }.onSuccess { result ->
-                        snackbarHostState.displaySnackbar(
-                            "已导出 ${result.lineCount} 条日志至 ${result.displayPath}",
-                            coroutineScope
-                        )
-                    }.onFailure { throwable ->
-                        if (throwable is CancellationException) throw throwable
-                        snackbarHostState.displaySnackbar(
-                            "导出日志失败：${throwable.message ?: throwable.javaClass.simpleName}",
-                            coroutineScope
-                        )
-                        throwable.logUnexpectedError()
+                                    else -> "上传完成：批次 ${summary.uploadedBatches}，崩溃 ${summary.uploadedCrashes}，快照 ${summary.uploadedSnapshots}"
+                                }
+                                snackbarHostState.displaySnackbar(msg, coroutineScope)
+                            }.onFailure { throwable ->
+                                isUploadingDiagnosticLogs = false
+                                if (throwable is CancellationException) throw throwable
+                                snackbarHostState.displaySnackbar(
+                                    "上传诊断日志失败：${throwable.message ?: throwable.javaClass.simpleName}",
+                                    coroutineScope
+                                )
+                            }
+                        }
                     }
-                }
-            },
-            onClearRouteLogs = {
-                coroutineScope.launch(Dispatchers.IO) {
-                    runCatching {
-                        SignRouteDebugLogger.clear(context)
-                    }.onSuccess {
-                        snackbarHostState.displaySnackbar(
-                            "已清空路由与连接调试日志",
-                            coroutineScope
-                        )
-                    }.onFailure { throwable ->
-                        if (throwable is CancellationException) throw throwable
-                        snackbarHostState.displaySnackbar(
-                            "清空日志失败：${throwable.message ?: throwable.javaClass.simpleName}",
-                            coroutineScope
-                        )
-                        throwable.logUnexpectedError()
+                )
+                Spacer(modifier = Modifier.height(2.dp))
+
+                DeveloperSection(
+                    isDevelopedMode = uiState.preferences.isDevelopedMode,
+                    onDevelopedModeChange = { checked ->
+                        launchPreferenceWrite {
+                            settingsRepository.setDevelopedMode(checked)
+                        }
+                    },
+                    onResetLearntTooltips = {
+                        launchPreferenceWrite {
+                            settingsRepository.clearLearntTooltips()
+                        }
+                    },
+                    onExportRouteLogs = {
+                        coroutineScope.launch(Dispatchers.IO) {
+                            runCatching {
+                                SignRouteDebugLogger.exportToDownloads(context)
+                            }.onSuccess { result ->
+                                snackbarHostState.displaySnackbar(
+                                    "已导出 ${result.lineCount} 条日志至 ${result.displayPath}",
+                                    coroutineScope
+                                )
+                            }.onFailure { throwable ->
+                                if (throwable is CancellationException) throw throwable
+                                snackbarHostState.displaySnackbar(
+                                    "导出日志失败：${throwable.message ?: throwable.javaClass.simpleName}",
+                                    coroutineScope
+                                )
+                                throwable.logUnexpectedError()
+                            }
+                        }
+                    },
+                    onClearRouteLogs = {
+                        coroutineScope.launch(Dispatchers.IO) {
+                            runCatching {
+                                SignRouteDebugLogger.clear(context)
+                            }.onSuccess {
+                                snackbarHostState.displaySnackbar(
+                                    "已清空路由与连接调试日志",
+                                    coroutineScope
+                                )
+                            }.onFailure { throwable ->
+                                if (throwable is CancellationException) throw throwable
+                                snackbarHostState.displaySnackbar(
+                                    "清空日志失败：${throwable.message ?: throwable.javaClass.simpleName}",
+                                    coroutineScope
+                                )
+                                throwable.logUnexpectedError()
+                            }
+                        }
+                    },
+                    onExportUaLogs = {
+                        coroutineScope.launch(Dispatchers.IO) {
+                            runCatching {
+                                UaHeaderDebugLogger.exportToDownloads(context)
+                            }.onSuccess { result ->
+                                snackbarHostState.displaySnackbar(
+                                    "已导出 ${result.lineCount} 条 UA 日志至 ${result.displayPath}",
+                                    coroutineScope
+                                )
+                            }.onFailure { throwable ->
+                                if (throwable is CancellationException) throw throwable
+                                snackbarHostState.displaySnackbar(
+                                    "导出 UA 日志失败：${throwable.message ?: throwable.javaClass.simpleName}",
+                                    coroutineScope
+                                )
+                                throwable.logUnexpectedError()
+                            }
+                        }
+                    },
+                    onClearUaLogs = {
+                        coroutineScope.launch(Dispatchers.IO) {
+                            runCatching {
+                                UaHeaderDebugLogger.clear(context)
+                            }.onSuccess {
+                                snackbarHostState.displaySnackbar(
+                                    "已清空 UA 与请求头调试日志",
+                                    coroutineScope
+                                )
+                            }.onFailure { throwable ->
+                                if (throwable is CancellationException) throw throwable
+                                snackbarHostState.displaySnackbar(
+                                    "清空 UA 日志失败：${throwable.message ?: throwable.javaClass.simpleName}",
+                                    coroutineScope
+                                )
+                                throwable.logUnexpectedError()
+                            }
+                        }
                     }
-                }
-            },
-            onExportUaLogs = {
-                coroutineScope.launch(Dispatchers.IO) {
-                    runCatching {
-                        UaHeaderDebugLogger.exportToDownloads(context)
-                    }.onSuccess { result ->
-                        snackbarHostState.displaySnackbar(
-                            "已导出 ${result.lineCount} 条 UA 日志至 ${result.displayPath}",
-                            coroutineScope
-                        )
-                    }.onFailure { throwable ->
-                        if (throwable is CancellationException) throw throwable
-                        snackbarHostState.displaySnackbar(
-                            "导出 UA 日志失败：${throwable.message ?: throwable.javaClass.simpleName}",
-                            coroutineScope
-                        )
-                        throwable.logUnexpectedError()
-                    }
-                }
-            },
-            onClearUaLogs = {
-                coroutineScope.launch(Dispatchers.IO) {
-                    runCatching {
-                        UaHeaderDebugLogger.clear(context)
-                    }.onSuccess {
-                        snackbarHostState.displaySnackbar(
-                            "已清空 UA 与请求头调试日志",
-                            coroutineScope
-                        )
-                    }.onFailure { throwable ->
-                        if (throwable is CancellationException) throw throwable
-                        snackbarHostState.displaySnackbar(
-                            "清空 UA 日志失败：${throwable.message ?: throwable.javaClass.simpleName}",
-                            coroutineScope
-                        )
-                        throwable.logUnexpectedError()
-                    }
-                }
+                )
             }
-        )
+        }
     }
 }

@@ -63,6 +63,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import io.starsign.app.ui.theme.LocalHasCustomBackground
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
 import kotlinx.coroutines.CancellationException
@@ -188,10 +189,17 @@ fun GroupListScreen(
         Crossfade(isFetchedFailure) { v ->
             when {
                 v == null -> {
+                    val hasCustomBackground = LocalHasCustomBackground.current
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
-                            .background(MaterialTheme.colorScheme.background)
+                            .background(
+                                if (hasCustomBackground) {
+                                    Color.Transparent
+                                } else {
+                                    MaterialTheme.colorScheme.background
+                                }
+                            )
                     ) {
                         Column(
                             modifier = Modifier.align(Alignment.Center),
@@ -255,9 +263,15 @@ fun GroupListScreen(
                     }
                     LazyColumn {
                         stickyHeader(key = "group_search") {
+                            val hasCustomBackground = LocalHasCustomBackground.current
                             Column(modifier = Modifier.fillMaxWidth()) {
                                 Surface(
-                                    color = MaterialTheme.colorScheme.background,
+                                    color = if (hasCustomBackground) {
+                                        MaterialTheme.colorScheme.surface.copy(alpha = 0.84f)
+                                    } else {
+                                        MaterialTheme.colorScheme.background
+                                    },
+                                    shape = RoundedCornerShape(18.dp),
                                     modifier = Modifier.fillMaxWidth()
                                 ) {
                                     OutlinedTextField(
